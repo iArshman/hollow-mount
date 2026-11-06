@@ -285,6 +285,14 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             attachFileHooks(lpparam, pkg, rule)
             attachLowLevelOsHooks(lpparam, pkg, rule)
             attachEnvironmentHooks(lpparam, pkg, rule)
+            // Asynchronously notify Hollow Mount provider so RootStorageShield bind-mounts
+            // this app's Android/data/<pkg>/files/.HollowMount drive if not already mounted.
+            copyExecutor.execute {
+                try {
+                    AndroidAppHelper.currentApplication()?.getExternalFilesDir(null)
+                    callProvider(IsoVaultConfigProvider.METHOD_CHECK_ISOLATED, pkg, null)
+                } catch (_: Throwable) {}
+            }
         } catch (t: Throwable) {
             XposedBridge.log("[IsoVault] Error attaching hooks to $pkg: ${t.message}")
             Log.e(TAG, "Error attaching hooks to $pkg", t)
@@ -1138,6 +1146,9 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         resolvedTarget.parentFile?.mkdirs()
                         if (!resolvedTarget.exists()) resolvedTarget.createNewFile()
                         createdDirect = resolvedTarget.exists()
+                        if (createdDirect) {
+                            IsolationRuleManager.makeWorldAccessibleInVault(resolvedTarget, sandboxRoot)
+                        }
                     } catch (_: Throwable) {}
                     if (!createdDirect) {
                         val rel = relativeToSandbox(sandboxRoot, resolvedTarget)
@@ -1223,6 +1234,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         try {
                             targetFile.parentFile?.mkdirs()
                             if (!targetFile.exists()) targetFile.createNewFile()
+                            IsolationRuleManager.makeWorldAccessibleInVault(targetFile, sandboxRoot)
                             when (methodName) {
                                 "openOutputStream" -> param.result = FileOutputStream(targetFile)
                                 "openFileDescriptor", "openFile" -> {
@@ -1745,7 +1757,9 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
     private fun isSandboxOrInterceptedPath(pkg: String, path: String): Boolean {
         val norm = path.replace("\\", "/")
-        if (norm.startsWith(IsolationRuleManager.CANONICAL_BASE_PATH) ||
+        if (norm.contains("/.HollowMount") ||
+            norm.contains("/.hollow_mount") ||
+            norm.startsWith(IsolationRuleManager.CANONICAL_BASE_PATH) ||
             norm.startsWith(IsolationRuleManager.LEGACY_INTERNAL_BASE_PATH) ||
             norm.startsWith("/data/data/com.hollow.mount/files/HollowMount") ||
             norm.startsWith(IsolationRuleManager.LEGACY_DOWNLOAD_BASE_PATH) ||
@@ -1958,7 +1972,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             XposedHelpers.findAndHookMethod(File::class.java, "listFiles", FileFilter::class.java, listFilesHook)
         } catch (_: Throwable) {}
 
-        // 6. View Only (READ_ONLY) write-block hooks (in-memory, zero IPC)
+        // 6. View Only (READ_ONLY) write-block hooks + inner vault permission relaxer
         val readOnlyWriteGuardHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (isHandlingHook.get() == true) return
@@ -1969,6 +1983,27 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     if (rule.isIsolated && rule.mode == IsolationMode.READ_ONLY && !isWhitelisted(path, rule.whitelistedFolders)) {
                         param.result = false
                     }
+                }
+            }
+
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (isHandlingHook.get() == true || param.result != true) return
+                val methodName = param.method.name
+                if (methodName != "createNewFile" && methodName != "mkdir" && methodName != "mkdirs" && methodName != "renameTo") return
+                val target = if (methodName == "renameTo") {
+                    param.args.firstOrNull() as? File
+                } else {
+                    param.thisObject as? File
+                } ?: return
+                val path = target.path
+                if (!path.contains("/.HollowMount") && !path.contains("/.hollow_mount")) return
+                isHandlingHook.set(true)
+                try {
+                    val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                    IsolationRuleManager.makeWorldAccessibleInVault(target, sandboxRoot)
+                } catch (_: Throwable) {
+                } finally {
+                    isHandlingHook.set(false)
                 }
             }
         }
@@ -2086,7 +2121,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             }
 
             override fun afterHookedMethod(param: MethodHookParam) {
-                if (param.throwable == null || isHandlingHook.get() == true) return
+                if (isHandlingHook.get() == true) return
                 val path = param.args.firstOrNull() as? String ?: return
                 if (!isSandboxOrInterceptedPath(pkg, path)) return
 
@@ -2098,6 +2133,20 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         android.system.OsConstants.O_TRUNC or
                         android.system.OsConstants.O_APPEND
                     )) != 0
+
+                if (param.throwable == null) {
+                    if (isWrite) {
+                        isHandlingHook.set(true)
+                        try {
+                            val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                            IsolationRuleManager.makeWorldAccessibleInVault(File(path), sandboxRoot)
+                        } catch (_: Throwable) {
+                        } finally {
+                            isHandlingHook.set(false)
+                        }
+                    }
+                    return
+                }
 
                 isHandlingHook.set(true)
                 try {
@@ -2146,7 +2195,9 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             val readlinkHook = object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val res = param.result as? String ?: return
-                    if (res.startsWith(IsolationRuleManager.CANONICAL_BASE_PATH) ||
+                    if (res.contains("/.HollowMount/") ||
+                        res.contains("/.hollow_mount/") ||
+                        res.startsWith(IsolationRuleManager.CANONICAL_BASE_PATH) ||
                         res.startsWith(IsolationRuleManager.LEGACY_INTERNAL_BASE_PATH) ||
                         res.startsWith("/data/data/com.hollow.mount/files/HollowMount") ||
                         res.startsWith(IsolationRuleManager.LEGACY_DOWNLOAD_BASE_PATH)
@@ -2308,12 +2359,16 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     /**
-     * Resolves and initializes the hidden drive root (`/storage/emulated/0/Download/.HollowMount/...`)
-     * for [pkg] based on its active [IsolationMode].
+     * Resolves and initializes the app-private bind-mounted drive root
+     * (`/storage/emulated/0/Android/data/<pkg>/files/.HollowMount/...`) for [pkg]
+     * based on its active [IsolationMode].
      */
     private fun getOrCreateSandboxRoot(pkg: String): File {
+        try {
+            AndroidAppHelper.currentApplication()?.getExternalFilesDir(null)
+        } catch (_: Throwable) {}
         val rule = resolveRuleForPackage(pkg)
-        val root = IsolationRuleManager.getCanonicalDriveRoot(pkg, rule.mode)
+        val root = IsolationRuleManager.getAppProcessDriveRoot(pkg, rule.mode)
         return IsolationRuleManager.initializeDriveStructure(root, pkg)
     }
 

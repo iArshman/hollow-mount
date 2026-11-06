@@ -17,25 +17,21 @@ import java.io.File
 object IsolationRuleManager {
 
     const val MODULE_PKG = "com.hollow.mount"
+    const val MANAGER_PKG = "com.hollow.mount"
     const val PREFS_NAME = "isovault_rules"
     const val KEY_PICKER_POLICY = "global_picker_policy"
 
     /**
-     * Canonical single-location hidden storage root (`/storage/emulated/0/Download/.HollowMount`).
-     *
-     * Why `/storage/emulated/0/Download/.HollowMount` with `.nomedia` markers:
-     * 1. Hidden from the phone's Gallery, Google Photos, Photo Picker, and MediaStore (`MediaProvider`
-     *    strictly skips any directory starting with `.` or containing `.nomedia`).
-     * 2. Hidden from standard file manager views by default (dot-folder).
-     * 3. Survives uninstalling or reinstalling Hollow Mount (unlike `/data/user/0/...`).
-     * 4. Native filesystem speed for WhatsApp, Snapchat, and AyuGram without Binder IPC storms or hangs.
+     * Root-shielded canonical storage root (`/storage/emulated/0/Android/data/com.hollow.mount/files/.HollowMount`),
+     * bind-mounted by [com.hollow.mount.isolation.mount.RootStorageShield] to `/data/media/.hollow_mount`.
      */
-    const val CANONICAL_BASE_PATH = "/storage/emulated/0/Download/.HollowMount"
+    const val CANONICAL_BASE_PATH = "/storage/emulated/0/Android/data/com.hollow.mount/files/.HollowMount"
     const val HOLLOW_DRIVE_PATH = "$CANONICAL_BASE_PATH/Hollow_Drive"
     const val SEPARATE_DRIVES_BASE_PATH = "$CANONICAL_BASE_PATH/Drives"
     const val ENCRYPTED_DRIVES_BASE_PATH = "$CANONICAL_BASE_PATH/EncryptedDrives"
 
-    // Legacy locations migrated once in the background
+    // Legacy locations
+    const val LEGACY_DOWNLOAD_DOT_BASE_PATH = "/storage/emulated/0/Download/.HollowMount"
     const val LEGACY_DOWNLOAD_BASE_PATH = "/storage/emulated/0/Download/HollowMount"
     const val LEGACY_INTERNAL_BASE_PATH = "/data/user/0/com.hollow.mount/files/HollowMount"
     const val LEGACY_DOT_BASE_PATH = "/storage/emulated/0/.HollowMount"
@@ -128,7 +124,8 @@ object IsolationRuleManager {
     }
 
     /**
-     * Returns the single canonical physical directory for [pkg] and [mode].
+     * Returns the single canonical physical directory for [pkg] and [mode] inside Hollow Mount's
+     * root-bound tree.
      */
     fun getCanonicalDriveRoot(pkg: String, mode: IsolationMode): File {
         return when (mode) {
@@ -138,6 +135,53 @@ object IsolationRuleManager {
             IsolationMode.SANDBOX_REDIRECT -> File(SEPARATE_DRIVES_BASE_PATH, sanitizePackageName(pkg))
             IsolationMode.ENCRYPTED_VAULT -> File(ENCRYPTED_DRIVES_BASE_PATH, sanitizePackageName(pkg))
         }
+    }
+
+    /**
+     * Returns the target app's own private Scoped Storage mount point
+     * (`/storage/emulated/0/Android/data/<pkg>/files/.HollowMount/...`), which is bind-mounted by
+     * [com.hollow.mount.isolation.mount.RootStorageShield] to `/data/media/.hollow_mount/...`.
+     */
+    fun getAppProcessDriveRoot(pkg: String, mode: IsolationMode): File {
+        val safePkg = sanitizePackageName(pkg)
+        if (safePkg.isEmpty() || safePkg == MODULE_PKG) {
+            return getCanonicalDriveRoot(pkg, mode)
+        }
+        val appBase = "/storage/emulated/0/Android/data/$safePkg/files/.HollowMount"
+        return when (mode) {
+            IsolationMode.SHARED_WORKSPACE,
+            IsolationMode.READ_ONLY,
+            IsolationMode.FAKE_EMPTY -> File(appBase, "Hollow_Drive")
+            IsolationMode.SANDBOX_REDIRECT -> File(appBase, "Separate_Drive")
+            IsolationMode.ENCRYPTED_VAULT -> File(appBase, "Encrypted_Drive")
+        }
+    }
+
+    /**
+     * Ensures newly created files and parent directories inside the bind-mounted vault have
+     * `0666`/`0777` permissions so Hollow Mount and other apps sharing `Hollow_Drive` can read
+     * them immediately without waiting for a root `chmod` pass, while the outer `Android/data/<pkg>`
+     * gate keeps Google Files and other non-enabled apps completely blocked.
+     */
+    @SuppressLint("SetWorldReadable", "SetWorldWritable")
+    fun makeWorldAccessibleInVault(target: File, rootDir: File) {
+        try {
+            var cur: File? = target
+            val rootPath = rootDir.absolutePath
+            var depth = 0
+            while (cur != null && depth < 8) {
+                if (cur.exists()) {
+                    cur.setReadable(true, false)
+                    cur.setWritable(true, false)
+                    if (cur.isDirectory) {
+                        cur.setExecutable(true, false)
+                    }
+                }
+                if (cur.absolutePath == rootPath) break
+                cur = cur.parentFile
+                depth++
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun ensureNoMedia(dir: File) {
@@ -275,6 +319,7 @@ object IsolationRuleManager {
             blockRootPollution = blockRootPollution,
             whitelist = cleanWhitelist.joinToString(",")
         )
+        com.hollow.mount.isolation.mount.RootStorageShield.ensurePackageMountedAsync(packageName)
     }
 
     fun disableRule(
@@ -365,10 +410,37 @@ object IsolationRuleManager {
     fun extractRelative(path: String): String {
         val norm = path.replace("\\", "/")
 
+        // 0. Handle any path inside `/.HollowMount/` or `/.hollow_mount/` (including per-app
+        //    `/Android/data/<pkg>/files/.HollowMount/...` and `/data/media/.hollow_mount/...`)
+        for (marker in listOf("/.HollowMount/", "/.hollow_mount/")) {
+            val idx = norm.indexOf(marker)
+            if (idx >= 0) {
+                val afterMarker = norm.substring(idx + marker.length)
+                for (directSub in listOf("Hollow_Drive/", "Separate_Drive/", "Encrypted_Drive/")) {
+                    if (afterMarker.startsWith(directSub)) {
+                        return sanitizeRelative(afterMarker.removePrefix(directSub))
+                    }
+                    if (afterMarker == directSub.trimEnd('/')) return ""
+                }
+                for (perAppSub in listOf("Drives/", "EncryptedDrives/", "Encrypted/")) {
+                    if (afterMarker.startsWith(perAppSub)) {
+                        val afterBase = afterMarker.removePrefix(perAppSub)
+                        val slashIdx = afterBase.indexOf('/')
+                        return if (slashIdx >= 0) {
+                            sanitizeRelative(afterBase.substring(slashIdx + 1))
+                        } else {
+                            ""
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. If the path is already inside a canonical or legacy HollowMount drive root,
         //    strip the drive root prefix so extractRelative is 100% idempotent.
         val sharedPrefixes = listOf(
             "$HOLLOW_DRIVE_PATH/",
+            "$LEGACY_DOWNLOAD_DOT_BASE_PATH/Hollow_Drive/",
             "$LEGACY_INTERNAL_BASE_PATH/Hollow_Drive/",
             "/data/data/com.hollow.mount/files/HollowMount/Hollow_Drive/",
             "$LEGACY_DOWNLOAD_BASE_PATH/Hollow_Drive/",
@@ -382,6 +454,8 @@ object IsolationRuleManager {
         val perAppBases = listOf(
             "$SEPARATE_DRIVES_BASE_PATH/",
             "$ENCRYPTED_DRIVES_BASE_PATH/",
+            "$LEGACY_DOWNLOAD_DOT_BASE_PATH/Drives/",
+            "$LEGACY_DOWNLOAD_DOT_BASE_PATH/EncryptedDrives/",
             "$LEGACY_INTERNAL_BASE_PATH/Drives/",
             "$LEGACY_INTERNAL_BASE_PATH/EncryptedDrives/",
             "$LEGACY_INTERNAL_BASE_PATH/Encrypted/",

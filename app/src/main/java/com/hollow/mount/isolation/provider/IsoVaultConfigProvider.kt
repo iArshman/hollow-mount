@@ -265,6 +265,9 @@ class IsoVaultConfigProvider : ContentProvider() {
 
         when (method) {
             METHOD_CHECK_ISOLATED -> {
+                if (rule.isolated) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.ensurePackageMountedAsync(pkg)
+                }
                 result.putBoolean("isConfigured", rule.configured)
                 result.putBoolean("isIsolated", rule.isolated)
                 result.putBoolean("explicitlyDisabled", rule.configured && !rule.isolated)

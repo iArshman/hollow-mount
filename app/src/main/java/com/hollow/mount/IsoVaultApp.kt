@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.io.File
 
 class IsoVaultApp : Application() {
 
@@ -48,10 +49,15 @@ class IsoVaultApp : Application() {
 
     private suspend fun republishRules() {
         runHollowCatching("IsoVaultApp") {
+            try {
+                getExternalFilesDir(null)?.let { File(it, ".HollowMount").mkdirs() }
+            } catch (_: Throwable) {}
             IsolationRuleManager.publishPickerPolicy(SettingsStore.load(this).pickerPolicy)
+            val isolatedPkgs = mutableSetOf<String>()
             for (cfg in configRepository.configs.first()) {
                 val whitelist = cfg.whitelistedFolders.split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet()
                 if (cfg.isIsolated) {
+                    isolatedPkgs.add(cfg.packageName)
                     IsolationRuleManager.updateRule(
                         packageName = cfg.packageName,
                         mode = cfg.isolationMode,
@@ -67,6 +73,7 @@ class IsoVaultApp : Application() {
                     )
                 }
             }
+            com.hollow.mount.isolation.mount.RootStorageShield.syncAndMountAsync(isolatedPkgs)
         }
     }
 

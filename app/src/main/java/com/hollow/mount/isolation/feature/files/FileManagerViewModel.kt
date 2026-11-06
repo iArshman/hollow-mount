@@ -148,6 +148,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         const val SEPARATE_DRIVES_BASE_PATH = IsolationRuleManager.SEPARATE_DRIVES_BASE_PATH
 
         fun resolveHollowDriveRoot(context: android.content.Context): File {
+            try { context.getExternalFilesDir(null) } catch (_: Throwable) {}
             val canonicalDrive = IsolationRuleManager.getCanonicalDriveRoot(
                 pkg = context.packageName,
                 mode = com.hollow.mount.isolation.model.IsolationMode.SHARED_WORKSPACE
@@ -179,6 +180,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             packageName: String,
             mode: IsolationMode? = null
         ): File {
+            try { context.getExternalFilesDir(null) } catch (_: Throwable) {}
             val resolvedMode = mode ?: run {
                 val prefs = IsolationRuleManager.getReadableSharedPrefs(context)
                 val saved = prefs.getString("${packageName}_mode", IsolationMode.SANDBOX_REDIRECT.name)

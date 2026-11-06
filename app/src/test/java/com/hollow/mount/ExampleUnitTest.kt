@@ -145,8 +145,8 @@ class ExampleUnitTest {
     @Test
     fun canonicalDriveRootsUnifySharedAndIsolateSeparateApps() {
         assertEquals(
-            "Canonical base path must be a hidden .HollowMount directory inside /storage/emulated/0/Download so it survives uninstall, stays hidden from MediaStore/Gallery, and operates at native filesystem speed",
-            "/storage/emulated/0/Download/.HollowMount",
+            "Canonical base path must be inside Hollow Mount's Scoped Storage Android/data directory (bind-mounted from /data/media/.hollow_mount) so Google Files and MANAGE_EXTERNAL_STORAGE apps cannot read it",
+            "/storage/emulated/0/Android/data/com.hollow.mount/files/.HollowMount",
             IsolationRuleManager.CANONICAL_BASE_PATH
         )
 
@@ -164,6 +164,18 @@ class ExampleUnitTest {
         val whatsappEncrypted = IsolationRuleManager.getCanonicalDriveRoot("com.whatsapp", IsolationMode.ENCRYPTED_VAULT)
         assertTrue(whatsappEncrypted.absolutePath.startsWith(IsolationRuleManager.ENCRYPTED_DRIVES_BASE_PATH))
         assertNotEquals(whatsappSeparate.absolutePath, whatsappEncrypted.absolutePath)
+
+        // Verify per-app bind-mount gateway paths inside each isolated app's private Android/data/<pkg>/files/.HollowMount
+        val waProcessShared = IsolationRuleManager.getAppProcessDriveRoot("com.whatsapp", IsolationMode.SHARED_WORKSPACE)
+        val waProcessSeparate = IsolationRuleManager.getAppProcessDriveRoot("com.whatsapp", IsolationMode.SANDBOX_REDIRECT)
+        assertEquals(
+            "/storage/emulated/0/Android/data/com.whatsapp/files/.HollowMount/Hollow_Drive",
+            waProcessShared.absolutePath
+        )
+        assertEquals(
+            "/storage/emulated/0/Android/data/com.whatsapp/files/.HollowMount/Separate_Drive",
+            waProcessSeparate.absolutePath
+        )
     }
 
     @Test
@@ -175,7 +187,15 @@ class ExampleUnitTest {
         assertEquals("a/c", IsolationRuleManager.sanitizeRelative("a/./b/../c"))
         assertEquals("", IsolationRuleManager.sanitizeRelative("../../.."))
 
-        // Idempotency on paths already inside canonical or legacy HollowMount roots
+        // Idempotency on paths already inside canonical, per-app Android/data, or legacy HollowMount roots
+        assertEquals(
+            "Pictures/Snapchat/snap.jpg",
+            IsolationRuleManager.extractRelative("/storage/emulated/0/Android/data/com.hollow.mount/files/.HollowMount/Hollow_Drive/Pictures/Snapchat/snap.jpg")
+        )
+        assertEquals(
+            "Pictures/WhatsApp/wa.jpg",
+            IsolationRuleManager.extractRelative("/storage/emulated/0/Android/data/com.whatsapp/files/.HollowMount/Separate_Drive/Pictures/WhatsApp/wa.jpg")
+        )
         assertEquals(
             "Pictures/Snapchat/snap.jpg",
             IsolationRuleManager.extractRelative("/storage/emulated/0/Download/.HollowMount/Hollow_Drive/Pictures/Snapchat/snap.jpg")
