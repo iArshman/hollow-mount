@@ -144,6 +144,15 @@ class ExampleUnitTest {
 
     @Test
     fun canonicalDriveRootsUnifySharedAndIsolateSeparateApps() {
+        assertTrue(
+            "Canonical base path must reside in private internal app storage so unhooked apps and phone gallery cannot access it",
+            IsolationRuleManager.CANONICAL_BASE_PATH.startsWith("/data/user/0/com.hollow.mount/files/")
+        )
+        assertFalse(
+            "Canonical base path must never be on public /storage/emulated/0",
+            IsolationRuleManager.CANONICAL_BASE_PATH.startsWith("/storage/emulated/0")
+        )
+
         val whatsappShared = IsolationRuleManager.getCanonicalDriveRoot("com.whatsapp", IsolationMode.SHARED_WORKSPACE)
         val telegramShared = IsolationRuleManager.getCanonicalDriveRoot("org.telegram.messenger", IsolationMode.SHARED_WORKSPACE)
         assertEquals(IsolationRuleManager.HOLLOW_DRIVE_PATH, whatsappShared.absolutePath)
@@ -169,7 +178,15 @@ class ExampleUnitTest {
         assertEquals("a/c", IsolationRuleManager.sanitizeRelative("a/./b/../c"))
         assertEquals("", IsolationRuleManager.sanitizeRelative("../../.."))
 
-        // Idempotency on paths already inside canonical or legacy HollowMount roots
+        // Idempotency on paths already inside canonical private or legacy HollowMount roots
+        assertEquals(
+            "Pictures/Snapchat/snap.jpg",
+            IsolationRuleManager.extractRelative("/data/user/0/com.hollow.mount/files/HollowMount/Hollow_Drive/Pictures/Snapchat/snap.jpg")
+        )
+        assertEquals(
+            "Pictures/WhatsApp/wa.jpg",
+            IsolationRuleManager.extractRelative("/data/user/0/com.hollow.mount/files/HollowMount/Drives/com.whatsapp/Pictures/WhatsApp/wa.jpg")
+        )
         assertEquals(
             "Pictures/Snapchat/snap.jpg",
             IsolationRuleManager.extractRelative("/storage/emulated/0/Download/HollowMount/Hollow_Drive/Pictures/Snapchat/snap.jpg")
@@ -219,7 +236,14 @@ class ExampleUnitTest {
         assertTrue(IsolationRuleManager.shouldInterceptExternalPath("com.whatsapp", "/storage/emulated/0/DCIM/Camera/IMG_001.jpg"))
         assertTrue(IsolationRuleManager.shouldInterceptExternalPath("com.whatsapp", "/sdcard/Pictures/Screenshots/shot.png"))
         assertFalse(
-            "Canonical HollowMount path must not be re-intercepted",
+            "Canonical private HollowMount path must not be treated as public external path",
+            IsolationRuleManager.shouldInterceptExternalPath(
+                "com.whatsapp",
+                "/data/user/0/com.hollow.mount/files/HollowMount/Hollow_Drive/Pictures/a.jpg"
+            )
+        )
+        assertFalse(
+            "Legacy HollowMount path must not be re-intercepted",
             IsolationRuleManager.shouldInterceptExternalPath(
                 "com.whatsapp",
                 "/storage/emulated/0/Download/HollowMount/Hollow_Drive/Pictures/a.jpg"

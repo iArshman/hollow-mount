@@ -145,7 +145,12 @@ class IsoVaultConfigProvider : ContentProvider() {
             .getString(IsolationRuleManager.KEY_PICKER_POLICY, "ALLOW") ?: "ALLOW"
     }
 
+    private val migrationChecked = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private fun resolveInitializedDriveRoot(pkg: String, rule: RuleSnapshot): File {
+        if (migrationChecked.compareAndSet(false, true)) {
+            context?.let { IsolationRuleManager.migrateLegacyLocationsIfNeeded(it) }
+        }
         val root = IsolationRuleManager.getCanonicalDriveRoot(pkg, rule.mode)
         return IsolationRuleManager.initializeDriveStructure(root, pkg)
     }
