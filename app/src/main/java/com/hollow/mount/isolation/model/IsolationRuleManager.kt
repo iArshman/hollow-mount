@@ -313,6 +313,37 @@ object IsolationRuleManager {
 
     fun extractRelative(path: String): String {
         val norm = path.replace("\\", "/")
+
+        // 1. If the path is already inside a canonical or legacy HollowMount drive root,
+        //    strip the drive root prefix so extractRelative is 100% idempotent.
+        val sharedPrefixes = listOf(
+            "$HOLLOW_DRIVE_PATH/",
+            "$LEGACY_DOT_BASE_PATH/Hollow_Drive/"
+        )
+        for (sp in sharedPrefixes) {
+            if (norm.startsWith(sp)) return sanitizeRelative(norm.removePrefix(sp))
+            if (norm == sp.trimEnd('/')) return ""
+        }
+
+        val perAppBases = listOf(
+            "$SEPARATE_DRIVES_BASE_PATH/",
+            "$ENCRYPTED_DRIVES_BASE_PATH/",
+            "$LEGACY_DOT_BASE_PATH/Drives/",
+            "$LEGACY_DOT_BASE_PATH/Encrypted/"
+        )
+        for (base in perAppBases) {
+            if (norm.startsWith(base)) {
+                val afterBase = norm.removePrefix(base)
+                val slashIdx = afterBase.indexOf('/')
+                return if (slashIdx >= 0) {
+                    sanitizeRelative(afterBase.substring(slashIdx + 1))
+                } else {
+                    ""
+                }
+            }
+        }
+
+        // 2. Standard external storage prefixes
         val prefixes = listOf(
             "/storage/emulated/0/",
             "/storage/self/primary/",

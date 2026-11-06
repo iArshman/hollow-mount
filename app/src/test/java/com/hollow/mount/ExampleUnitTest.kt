@@ -168,6 +168,20 @@ class ExampleUnitTest {
         assertEquals("data/data/victim", IsolationRuleManager.extractRelative("/sdcard/../../data/data/victim"))
         assertEquals("a/c", IsolationRuleManager.sanitizeRelative("a/./b/../c"))
         assertEquals("", IsolationRuleManager.sanitizeRelative("../../.."))
+
+        // Idempotency on paths already inside canonical or legacy HollowMount roots
+        assertEquals(
+            "Pictures/Snapchat/snap.jpg",
+            IsolationRuleManager.extractRelative("/storage/emulated/0/Download/HollowMount/Hollow_Drive/Pictures/Snapchat/snap.jpg")
+        )
+        assertEquals(
+            "Pictures/WhatsApp/wa.jpg",
+            IsolationRuleManager.extractRelative("/storage/emulated/0/Download/HollowMount/Drives/com.whatsapp/Pictures/WhatsApp/wa.jpg")
+        )
+        assertEquals(
+            "Pictures/legacy.jpg",
+            IsolationRuleManager.extractRelative("/storage/emulated/0/.HollowMount/Hollow_Drive/Pictures/legacy.jpg")
+        )
     }
 
     @Test
