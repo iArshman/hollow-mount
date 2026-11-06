@@ -139,9 +139,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val ctx = application
     private val isoApp = application as? IsoVaultApp
-    private val workspaceRoot: File
-        get() = resolveHollowDriveRoot(ctx)
-    private val lockerDir = File(application.filesDir, "locker").apply { mkdirs() }
+    private val workspaceRoot: File by lazy { resolveHollowDriveRoot(ctx) }
+    private val lockerDir: File by lazy { File(application.filesDir, "locker").apply { mkdirs() } }
 
     companion object {
         const val SHARED_ROOT_PATH = IsolationRuleManager.CANONICAL_BASE_PATH
@@ -149,7 +148,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         const val SEPARATE_DRIVES_BASE_PATH = IsolationRuleManager.SEPARATE_DRIVES_BASE_PATH
 
         fun resolveHollowDriveRoot(context: android.content.Context): File {
-            IsolationRuleManager.migrateLegacyLocationsIfNeeded(context)
             val canonicalDrive = IsolationRuleManager.getCanonicalDriveRoot(
                 pkg = context.packageName,
                 mode = com.hollow.mount.isolation.model.IsolationMode.SHARED_WORKSPACE
@@ -181,7 +179,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             packageName: String,
             mode: IsolationMode? = null
         ): File {
-            IsolationRuleManager.migrateLegacyLocationsIfNeeded(context)
             val resolvedMode = mode ?: run {
                 val prefs = IsolationRuleManager.getReadableSharedPrefs(context)
                 val saved = prefs.getString("${packageName}_mode", IsolationMode.SANDBOX_REDIRECT.name)
@@ -217,8 +214,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             activeRoot = StorageRootType.WORKSPACE,
             activeSeparateDrivePkg = null,
             activeDriveTitle = "Hollow Drive",
-            rootPath = workspaceRoot.absolutePath,
-            currentPath = workspaceRoot.absolutePath
+            rootPath = SHARED_DRIVE_PATH,
+            currentPath = SHARED_DRIVE_PATH
         )
     )
     val uiState: StateFlow<FileManagerUiState> = _uiState.asStateFlow()
@@ -228,6 +225,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
+            val resolvedRoot = workspaceRoot.absolutePath
+            _uiState.update { state ->
+                if (state.activeRoot == StorageRootType.WORKSPACE && state.rootPath == SHARED_DRIVE_PATH) {
+                    state.copy(rootPath = resolvedRoot, currentPath = resolvedRoot)
+                } else {
+                    state
+                }
+            }
             ensureStarterWorkspaceFiles()
             refreshDirectory()
             refreshStorageBreakdown()
@@ -239,20 +244,21 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun ensureStarterWorkspaceFiles() {
-        val marker = File(workspaceRoot, ".workspace_seeded_v1")
+        val root = workspaceRoot
+        val marker = File(root, ".workspace_seeded_v1")
         if (marker.exists()) return
         try {
-            val docsDir = File(workspaceRoot, "Documents").apply { mkdirs() }
-            val picsDir = File(workspaceRoot, "Pictures").apply { mkdirs() }
-            val dcimDir = File(workspaceRoot, "DCIM/Camera").apply { mkdirs() }
-            val moviesDir = File(workspaceRoot, "Movies").apply { mkdirs() }
-            val musicDir = File(workspaceRoot, "Music").apply { mkdirs() }
-            val downloadsDir = File(workspaceRoot, "Downloads").apply { mkdirs() }
-            File(workspaceRoot, "Download").mkdirs()
-            val archivesDir = File(workspaceRoot, "Archives").apply { mkdirs() }
-            val scriptsDir = File(workspaceRoot, "Scripts").apply { mkdirs() }
-            val notesDir = File(workspaceRoot, "Notes").apply { mkdirs() }
-            File(workspaceRoot, "Decrypted").mkdirs()
+            val docsDir = File(root, "Documents").apply { mkdirs() }
+            File(root, "Pictures").mkdirs()
+            File(root, "DCIM/Camera").mkdirs()
+            File(root, "Movies").mkdirs()
+            File(root, "Music").mkdirs()
+            val downloadsDir = File(root, "Downloads").apply { mkdirs() }
+            File(root, "Download").mkdirs()
+            val archivesDir = File(root, "Archives").apply { mkdirs() }
+            val scriptsDir = File(root, "Scripts").apply { mkdirs() }
+            val notesDir = File(root, "Notes").apply { mkdirs() }
+            File(root, "Decrypted").mkdirs()
 
             File(docsDir, "Hollow_Drive_Guide.md").writeText(
                 """
@@ -338,40 +344,49 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun switchStorageRoot(type: StorageRootType) {
-        val rootDir = resolveRootDir(type)
-        _uiState.update {
-            it.copy(
-                activeRoot = type,
-                activeSeparateDrivePkg = null,
-                activeDriveTitle = type.title,
-                rootPath = rootDir.absolutePath,
-                currentPath = rootDir.absolutePath,
-                selectedPaths = emptySet(),
-                searchQuery = "",
-                errorMessage = null
-            )
+    fun switchStorageRoot(type: StorageRootType, subDirName: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val rootDir = resolveRootDir(type)
+            val targetDir = if (!subDirName.isNullOrBlank()) {
+                File(rootDir, subDirName).apply { try { mkdirs() } catch (_: Throwable) {} }
+            } else {
+                rootDir
+            }
+            _uiState.update {
+                it.copy(
+                    activeRoot = type,
+                    activeSeparateDrivePkg = null,
+                    activeDriveTitle = type.title,
+                    rootPath = rootDir.absolutePath,
+                    currentPath = targetDir.absolutePath,
+                    selectedPaths = emptySet(),
+                    searchQuery = "",
+                    errorMessage = null
+                )
+            }
+            refreshDirectory()
+            refreshStorageBreakdown()
         }
-        refreshDirectory()
-        refreshStorageBreakdown()
     }
 
     fun openSeparateAppDrive(packageName: String, appName: String) {
-        val driveDir = resolveSeparateAppDriveRoot(ctx, packageName)
-        _uiState.update {
-            it.copy(
-                activeRoot = StorageRootType.APP_INTERNAL,
-                activeSeparateDrivePkg = packageName,
-                activeDriveTitle = "$appName Drive",
-                rootPath = driveDir.absolutePath,
-                currentPath = driveDir.absolutePath,
-                selectedPaths = emptySet(),
-                searchQuery = "",
-                errorMessage = null
-            )
+        viewModelScope.launch(Dispatchers.IO) {
+            val driveDir = resolveSeparateAppDriveRoot(ctx, packageName)
+            _uiState.update {
+                it.copy(
+                    activeRoot = StorageRootType.APP_INTERNAL,
+                    activeSeparateDrivePkg = packageName,
+                    activeDriveTitle = "$appName Drive",
+                    rootPath = driveDir.absolutePath,
+                    currentPath = driveDir.absolutePath,
+                    selectedPaths = emptySet(),
+                    searchQuery = "",
+                    errorMessage = null
+                )
+            }
+            refreshDirectory()
+            refreshStorageBreakdown()
         }
-        refreshDirectory()
-        refreshStorageBreakdown()
     }
 
     fun inspectSeparateDriveStats(packageName: String, appName: String, badge: String): SeparateAppDriveInfo {
@@ -397,22 +412,24 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun navigateToPath(path: String) {
-        val target = File(path)
-        if (!target.exists()) {
-            try { target.mkdirs() } catch (_: Throwable) {}
+        viewModelScope.launch(Dispatchers.IO) {
+            val target = File(path)
+            if (!target.exists()) {
+                try { target.mkdirs() } catch (_: Throwable) {}
+            }
+            if (!target.exists() || !target.isDirectory) {
+                _notice.value = "Folder is not accessible."
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    currentPath = target.absolutePath,
+                    selectedPaths = emptySet(),
+                    searchQuery = ""
+                )
+            }
+            refreshDirectory()
         }
-        if (!target.exists() || !target.isDirectory) {
-            _notice.value = "Folder is not accessible."
-            return
-        }
-        _uiState.update {
-            it.copy(
-                currentPath = target.absolutePath,
-                selectedPaths = emptySet(),
-                searchQuery = ""
-            )
-        }
-        refreshDirectory()
     }
 
     fun navigateUp(): Boolean {

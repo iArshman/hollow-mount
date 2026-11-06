@@ -144,13 +144,10 @@ class ExampleUnitTest {
 
     @Test
     fun canonicalDriveRootsUnifySharedAndIsolateSeparateApps() {
-        assertTrue(
-            "Canonical base path must reside in private internal app storage so unhooked apps and phone gallery cannot access it",
-            IsolationRuleManager.CANONICAL_BASE_PATH.startsWith("/data/user/0/com.hollow.mount/files/")
-        )
-        assertFalse(
-            "Canonical base path must never be on public /storage/emulated/0",
-            IsolationRuleManager.CANONICAL_BASE_PATH.startsWith("/storage/emulated/0")
+        assertEquals(
+            "Canonical base path must be a hidden .HollowMount directory inside /storage/emulated/0/Download so it survives uninstall, stays hidden from MediaStore/Gallery, and operates at native filesystem speed",
+            "/storage/emulated/0/Download/.HollowMount",
+            IsolationRuleManager.CANONICAL_BASE_PATH
         )
 
         val whatsappShared = IsolationRuleManager.getCanonicalDriveRoot("com.whatsapp", IsolationMode.SHARED_WORKSPACE)
@@ -178,7 +175,15 @@ class ExampleUnitTest {
         assertEquals("a/c", IsolationRuleManager.sanitizeRelative("a/./b/../c"))
         assertEquals("", IsolationRuleManager.sanitizeRelative("../../.."))
 
-        // Idempotency on paths already inside canonical private or legacy HollowMount roots
+        // Idempotency on paths already inside canonical or legacy HollowMount roots
+        assertEquals(
+            "Pictures/Snapchat/snap.jpg",
+            IsolationRuleManager.extractRelative("/storage/emulated/0/Download/.HollowMount/Hollow_Drive/Pictures/Snapchat/snap.jpg")
+        )
+        assertEquals(
+            "Pictures/WhatsApp/wa.jpg",
+            IsolationRuleManager.extractRelative("/storage/emulated/0/Download/.HollowMount/Drives/com.whatsapp/Pictures/WhatsApp/wa.jpg")
+        )
         assertEquals(
             "Pictures/Snapchat/snap.jpg",
             IsolationRuleManager.extractRelative("/data/user/0/com.hollow.mount/files/HollowMount/Hollow_Drive/Pictures/Snapchat/snap.jpg")
@@ -236,10 +241,10 @@ class ExampleUnitTest {
         assertTrue(IsolationRuleManager.shouldInterceptExternalPath("com.whatsapp", "/storage/emulated/0/DCIM/Camera/IMG_001.jpg"))
         assertTrue(IsolationRuleManager.shouldInterceptExternalPath("com.whatsapp", "/sdcard/Pictures/Screenshots/shot.png"))
         assertFalse(
-            "Canonical private HollowMount path must not be treated as public external path",
+            "Canonical .HollowMount path must not be re-intercepted",
             IsolationRuleManager.shouldInterceptExternalPath(
                 "com.whatsapp",
-                "/data/user/0/com.hollow.mount/files/HollowMount/Hollow_Drive/Pictures/a.jpg"
+                "/storage/emulated/0/Download/.HollowMount/Hollow_Drive/Pictures/a.jpg"
             )
         )
         assertFalse(
@@ -263,6 +268,38 @@ class ExampleUnitTest {
         assertTrue(IsolationRuleManager.isRootPollution("/sdcard/.tencent/ad_tracker"))
         assertFalse(IsolationRuleManager.isRootPollution("/sdcard/DCIM/Camera/photo.jpg"))
         assertFalse(IsolationRuleManager.isRootPollution("/sdcard/.HollowMount/Hollow_Drive"))
+    }
+
+    @Test
+    fun whatsappSentAndPrivateFoldersAreExcludedFromGalleryMediaScan() {
+        val tempRoot = Files.createTempDirectory("hollow_media_scan_test").toFile()
+        try {
+            val waImagesDir = File(tempRoot, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images").apply { mkdirs() }
+            val waSentDir = File(waImagesDir, "Sent").apply { mkdirs() }
+            val waPrivateDir = File(waImagesDir, "Private").apply { mkdirs() }
+            val waSharedDir = File(tempRoot, "Android/media/com.whatsapp/WhatsApp/.Shared").apply { mkdirs() }
+            val waStickersDir = File(tempRoot, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers").apply { mkdirs() }
+
+            val cameraCopy = File(waImagesDir, "IMG-20261106-WA0001.jpg").apply { writeBytes(ByteArray(128) { 1 }) }
+            val sentCopy = File(waSentDir, "IMG-20261106-WA0000.jpg").apply { writeBytes(ByteArray(128) { 1 }) }
+            val privateCopy = File(waPrivateDir, "IMG-20261106-WA0002.jpg").apply { writeBytes(ByteArray(128) { 1 }) }
+            val sharedTemp = File(waSharedDir, "temp_capture.jpg").apply { writeBytes(ByteArray(128) { 1 }) }
+            val stickerWebp = File(waStickersDir, "STK-20261106-WA0001.webp").apply { writeBytes(ByteArray(128) { 1 }) }
+
+            assertFalse(IsolationRuleManager.shouldSkipMediaScanDirectory(waImagesDir, tempRoot))
+            assertTrue(IsolationRuleManager.shouldSkipMediaScanDirectory(waSentDir, tempRoot))
+            assertTrue(IsolationRuleManager.shouldSkipMediaScanDirectory(waPrivateDir, tempRoot))
+            assertTrue(IsolationRuleManager.shouldSkipMediaScanDirectory(waSharedDir, tempRoot))
+            assertTrue(IsolationRuleManager.shouldSkipMediaScanDirectory(waStickersDir, tempRoot))
+
+            assertTrue("Camera capture in WhatsApp Images must be included", IsolationRuleManager.shouldIncludeMediaFile(cameraCopy, tempRoot))
+            assertFalse("Outgoing copy in Sent/ must be excluded so 2 copies do not appear", IsolationRuleManager.shouldIncludeMediaFile(sentCopy, tempRoot))
+            assertFalse("Private folder media must be excluded", IsolationRuleManager.shouldIncludeMediaFile(privateCopy, tempRoot))
+            assertFalse("Hidden .Shared folder media must be excluded", IsolationRuleManager.shouldIncludeMediaFile(sharedTemp, tempRoot))
+            assertFalse("Stickers folder must be excluded from photo gallery", IsolationRuleManager.shouldIncludeMediaFile(stickerWebp, tempRoot))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 
     // =========================================================================

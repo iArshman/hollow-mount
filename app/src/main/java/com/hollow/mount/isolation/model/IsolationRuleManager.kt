@@ -21,32 +21,57 @@ object IsolationRuleManager {
     const val KEY_PICKER_POLICY = "global_picker_policy"
 
     /**
-     * Canonical single-location private storage root inside Hollow Mount Manager's internal data directory.
+     * Canonical single-location hidden storage root (`/storage/emulated/0/Download/.HollowMount`).
      *
-     * Why `/data/user/0/com.hollow.mount/files/HollowMount`:
-     * 1. 100% hidden and inaccessible to the phone's system Gallery, Google Photos, MediaProvider FUSE,
-     *    USB MTP, and all unhooked apps on the device (protected by Linux DAC 0700 + SELinux `app_data_file`).
-     * 2. Directly readable/writable by Hollow Mount Manager (`com.hollow.mount`) for the File Manager,
-     *    Gallery, and Vault.
-     * 3. Accessed by authorized hooked apps exclusively through `IsoVaultConfigProvider` Binder IPC
-     *    (`ParcelFileDescriptor` + `Os.dup`) while presenting virtual `/storage/emulated/0/...` paths.
+     * Why `/storage/emulated/0/Download/.HollowMount` with `.nomedia` markers:
+     * 1. Hidden from the phone's Gallery, Google Photos, Photo Picker, and MediaStore (`MediaProvider`
+     *    strictly skips any directory starting with `.` or containing `.nomedia`).
+     * 2. Hidden from standard file manager views by default (dot-folder).
+     * 3. Survives uninstalling or reinstalling Hollow Mount (unlike `/data/user/0/...`).
+     * 4. Native filesystem speed for WhatsApp, Snapchat, and AyuGram without Binder IPC storms or hangs.
      */
-    const val CANONICAL_BASE_PATH = "/data/user/0/com.hollow.mount/files/HollowMount"
+    const val CANONICAL_BASE_PATH = "/storage/emulated/0/Download/.HollowMount"
     const val HOLLOW_DRIVE_PATH = "$CANONICAL_BASE_PATH/Hollow_Drive"
     const val SEPARATE_DRIVES_BASE_PATH = "$CANONICAL_BASE_PATH/Drives"
     const val ENCRYPTED_DRIVES_BASE_PATH = "$CANONICAL_BASE_PATH/EncryptedDrives"
 
-    // Legacy public paths migrated into private storage and purged automatically
+    // Legacy locations migrated once in the background
     const val LEGACY_DOWNLOAD_BASE_PATH = "/storage/emulated/0/Download/HollowMount"
+    const val LEGACY_INTERNAL_BASE_PATH = "/data/user/0/com.hollow.mount/files/HollowMount"
     const val LEGACY_DOT_BASE_PATH = "/storage/emulated/0/.HollowMount"
     const val LEGACY_DOT_DRIVE_PATH = "$LEGACY_DOT_BASE_PATH/Hollow_Drive"
     const val LEGACY_DOT_SEPARATE_PATH = "$LEGACY_DOT_BASE_PATH/Drives"
 
     private val PACKAGE_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
+    private val initializedDriveKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val STANDARD_TOP_LEVEL_DIRS = setOf(
         "android", "dcim", "pictures", "movies", "music", "download", "downloads",
         "documents", "alarms", "audiobooks", "notifications", "podcasts", "ringtones", "recordings"
+    )
+
+    private val NON_GALLERY_DIR_NAMES = setOf(
+        "sent",
+        "private",
+        "voice notes",
+        "whatsapp voice notes",
+        "whatsapp business voice notes",
+        "stickers",
+        "whatsapp stickers",
+        "whatsapp business stickers",
+        "backups",
+        "databases",
+        "cache",
+        "code_cache",
+        "shared_prefs",
+        "no_backup",
+        "thumbnails",
+        ".thumbnails",
+        ".shared",
+        ".statuses",
+        ".thumbs",
+        ".trash",
+        ".stickerthumbs"
     )
 
     data class AppRule(
@@ -67,6 +92,42 @@ object IsolationRuleManager {
     }
 
     /**
+     * Returns true if [dir] should be skipped when scanning a sandbox drive for Gallery / MediaStore items.
+     * Excludes WhatsApp/Telegram/app `Sent`, `Private`, `Stickers`, `Voice Notes`, `Backups`, `Databases`,
+     * and any hidden dot-directory (`.Shared`, `.Statuses`, `.Thumbs`, `.Trash`, etc.) so outgoing sent copies
+     * never duplicate camera captures in the Gallery.
+     */
+    fun shouldSkipMediaScanDirectory(dir: File, driveRoot: File): Boolean {
+        if (dir.absolutePath == driveRoot.absolutePath) return false
+        val name = dir.name.trim()
+        if (name.isEmpty()) return false
+        if (name.startsWith(".")) return true
+        if (name.lowercase() in NON_GALLERY_DIR_NAMES) return true
+        return false
+    }
+
+    /**
+     * Returns true if [file] is a user-visible gallery media file inside [driveRoot] (not inside `Sent/`,
+     * `Private/`, `Stickers/`, `Voice Notes/`, or any hidden `.` directory).
+     */
+    fun shouldIncludeMediaFile(file: File, driveRoot: File): Boolean {
+        if (!file.isFile || file.name.startsWith(".") || file.length() <= 0L) return false
+        val rel = try {
+            file.relativeTo(driveRoot).path.replace("\\", "/")
+        } catch (_: Throwable) {
+            extractRelative(file.absolutePath)
+        }
+        val segments = rel.split('/')
+        for (i in 0 until segments.size - 1) {
+            val seg = segments[i].trim()
+            if (seg.isEmpty()) continue
+            if (seg.startsWith(".")) return false
+            if (seg.lowercase() in NON_GALLERY_DIR_NAMES) return false
+        }
+        return true
+    }
+
+    /**
      * Returns the single canonical physical directory for [pkg] and [mode].
      */
     fun getCanonicalDriveRoot(pkg: String, mode: IsolationMode): File {
@@ -79,12 +140,33 @@ object IsolationRuleManager {
         }
     }
 
-    /**
-     * Ensures standard subdirectories exist inside [driveRoot] (inside Manager's private storage).
-     */
-    fun initializeDriveStructure(driveRoot: File, pkg: String? = null): File {
+    private fun ensureNoMedia(dir: File) {
         try {
+            val nm = File(dir, ".nomedia")
+            if (!nm.exists()) nm.createNewFile()
+        } catch (_: Throwable) {}
+    }
+
+    /**
+     * Ensures standard subdirectories and `.nomedia` markers exist inside [driveRoot].
+     * Cached in-memory per `(driveRoot, pkg)` so repeated calls cost 0 disk I/O.
+     */
+    @SuppressLint("SetWorldReadable", "SetWorldWritable")
+    fun initializeDriveStructure(driveRoot: File, pkg: String? = null): File {
+        val cacheKey = "${driveRoot.absolutePath}|${pkg ?: ""}"
+        if (initializedDriveKeys.contains(cacheKey) && driveRoot.exists()) {
+            return driveRoot
+        }
+        try {
+            val baseDir = File(CANONICAL_BASE_PATH)
+            if (!baseDir.exists()) baseDir.mkdirs()
+            ensureNoMedia(baseDir)
+
             if (!driveRoot.exists()) driveRoot.mkdirs()
+            driveRoot.setReadable(true, false)
+            driveRoot.setWritable(true, false)
+            driveRoot.setExecutable(true, false)
+            ensureNoMedia(driveRoot)
 
             val subDirs = mutableListOf(
                 "DCIM",
@@ -104,101 +186,30 @@ object IsolationRuleManager {
                 if (pkg.contains("whatsapp", ignoreCase = true)) {
                     val waPrefix = if (pkg == "com.whatsapp.w4b") "WhatsApp Business" else "WhatsApp"
                     listOf("Images", "Video", "Voice Notes", "Audio", "Documents", "Stickers", "Animated Gifs").forEach { mediaType ->
-                        subDirs.add("Android/media/$pkg/$waPrefix/Media/$waPrefix $mediaType")
-                        subDirs.add("$waPrefix/Media/$waPrefix $mediaType")
+                        val relMedia = "Android/media/$pkg/$waPrefix/Media/$waPrefix $mediaType"
+                        val legacyMedia = "$waPrefix/Media/$waPrefix $mediaType"
+                        subDirs.add(relMedia)
+                        subDirs.add("$relMedia/Sent")
+                        subDirs.add("$relMedia/Private")
+                        subDirs.add(legacyMedia)
+                        subDirs.add("$legacyMedia/Sent")
+                        subDirs.add("$legacyMedia/Private")
                     }
                 }
             }
             for (sub in subDirs) {
                 File(driveRoot, sub).apply {
                     if (!exists()) mkdirs()
+                    setReadable(true, false)
+                    setWritable(true, false)
+                    setExecutable(true, false)
+                    ensureNoMedia(this)
                 }
             }
+            initializedDriveKeys.add(cacheKey)
         } catch (_: Throwable) {
         }
         return driveRoot
-    }
-
-    /**
-     * Migrates any files from legacy public locations (`/storage/emulated/0/Download/HollowMount`,
-     * `/storage/emulated/0/.HollowMount`) into the private internal canonical location
-     * (`/data/user/0/com.hollow.mount/files/HollowMount/...`), then deletes the public folders and
-     * purges their stale MediaStore entries so nothing is visible to other apps on the phone.
-     */
-    fun migrateLegacyLocationsIfNeeded(context: Context) {
-        try {
-            val canonicalShared = File(HOLLOW_DRIVE_PATH).apply { mkdirs() }
-            val legacySharedCandidates = listOf(
-                File(LEGACY_DOWNLOAD_BASE_PATH, "Hollow_Drive"),
-                File(LEGACY_DOT_DRIVE_PATH),
-                File(context.filesDir, "hollow_drive"),
-                File("/storage/emulated/0/Hollow_Workspace")
-            )
-            for (legacy in legacySharedCandidates) {
-                if (legacy.exists() && legacy.isDirectory && legacy.absolutePath != canonicalShared.absolutePath) {
-                    try {
-                        legacy.copyRecursively(canonicalShared, overwrite = false)
-                        legacy.deleteRecursively()
-                    } catch (_: Throwable) {}
-                }
-            }
-
-            val legacyDrivesDirs = listOf(
-                File(LEGACY_DOWNLOAD_BASE_PATH, "Drives"),
-                File(LEGACY_DOT_SEPARATE_PATH),
-                File(context.filesDir, "hollow_drives"),
-                File("/storage/emulated/0/Hollow_Drives")
-            )
-            for (parent in legacyDrivesDirs) {
-                if (parent.exists() && parent.isDirectory && parent.absolutePath != SEPARATE_DRIVES_BASE_PATH) {
-                    parent.listFiles()?.forEach { pkgDir ->
-                        if (pkgDir.isDirectory && isValidPackageName(pkgDir.name)) {
-                            val dst = File(SEPARATE_DRIVES_BASE_PATH, pkgDir.name).apply { mkdirs() }
-                            try {
-                                pkgDir.copyRecursively(dst, overwrite = false)
-                            } catch (_: Throwable) {}
-                        }
-                    }
-                    try { parent.deleteRecursively() } catch (_: Throwable) {}
-                }
-            }
-
-            val legacyEncryptedDirs = listOf(
-                File(LEGACY_DOWNLOAD_BASE_PATH, "EncryptedDrives"),
-                File(LEGACY_DOT_BASE_PATH, "Encrypted")
-            )
-            for (parent in legacyEncryptedDirs) {
-                if (parent.exists() && parent.isDirectory && parent.absolutePath != ENCRYPTED_DRIVES_BASE_PATH) {
-                    parent.listFiles()?.forEach { pkgDir ->
-                        if (pkgDir.isDirectory && isValidPackageName(pkgDir.name)) {
-                            val dst = File(ENCRYPTED_DRIVES_BASE_PATH, pkgDir.name).apply { mkdirs() }
-                            try {
-                                pkgDir.copyRecursively(dst, overwrite = false)
-                            } catch (_: Throwable) {}
-                        }
-                    }
-                    try { parent.deleteRecursively() } catch (_: Throwable) {}
-                }
-            }
-
-            // Delete public legacy root folders completely so they never appear in phone File Managers or Gallery
-            for (publicRoot in listOf(File(LEGACY_DOWNLOAD_BASE_PATH), File(LEGACY_DOT_BASE_PATH))) {
-                if (publicRoot.exists()) {
-                    try { publicRoot.deleteRecursively() } catch (_: Throwable) {}
-                }
-            }
-
-            // Purge any stale MediaStore rows that Android indexed from the old public Download/HollowMount folder
-            try {
-                val filesUri = android.provider.MediaStore.Files.getContentUri("external")
-                context.contentResolver.delete(
-                    filesUri,
-                    "_data LIKE ? OR _data LIKE ?",
-                    arrayOf("%/Download/HollowMount/%", "%/.HollowMount/%")
-                )
-            } catch (_: Throwable) {}
-        } catch (_: Throwable) {
-        }
     }
 
     fun publishPickerPolicy(policy: PickerPolicy) {
@@ -358,6 +369,7 @@ object IsolationRuleManager {
         //    strip the drive root prefix so extractRelative is 100% idempotent.
         val sharedPrefixes = listOf(
             "$HOLLOW_DRIVE_PATH/",
+            "$LEGACY_INTERNAL_BASE_PATH/Hollow_Drive/",
             "/data/data/com.hollow.mount/files/HollowMount/Hollow_Drive/",
             "$LEGACY_DOWNLOAD_BASE_PATH/Hollow_Drive/",
             "$LEGACY_DOT_BASE_PATH/Hollow_Drive/"
@@ -370,6 +382,9 @@ object IsolationRuleManager {
         val perAppBases = listOf(
             "$SEPARATE_DRIVES_BASE_PATH/",
             "$ENCRYPTED_DRIVES_BASE_PATH/",
+            "$LEGACY_INTERNAL_BASE_PATH/Drives/",
+            "$LEGACY_INTERNAL_BASE_PATH/EncryptedDrives/",
+            "$LEGACY_INTERNAL_BASE_PATH/Encrypted/",
             "/data/data/com.hollow.mount/files/HollowMount/Drives/",
             "/data/data/com.hollow.mount/files/HollowMount/Encrypted/",
             "$LEGACY_DOWNLOAD_BASE_PATH/Drives/",

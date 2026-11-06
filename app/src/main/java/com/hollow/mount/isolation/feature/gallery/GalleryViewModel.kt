@@ -167,8 +167,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val ctx = application
     private val isoApp = application as? IsoVaultApp
     private val cacheDir = File(application.cacheDir, "gallery")
-    private val albumsRootDir = File(FileManagerViewModel.resolveHollowDriveRoot(application), "Pictures").apply { mkdirs() }
-    private val lockerDir = File(application.filesDir, "locker").apply { mkdirs() }
+    private val albumsRootDir: File by lazy {
+        File(FileManagerViewModel.resolveHollowDriveRoot(application), "Pictures").apply { mkdirs() }
+    }
+    private val lockerDir: File by lazy {
+        File(application.filesDir, "locker").apply { mkdirs() }
+    }
 
     private val _state = MutableStateFlow(BrowserState())
     val state: StateFlow<BrowserState> = _state.asStateFlow()
@@ -185,8 +189,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val generation = AtomicLong(0)
 
     init {
-        wipeCache()
         viewModelScope.launch(Dispatchers.IO) {
+            wipeCache()
             ensureStarterAlbumsSeeded()
             reloadProGallery()
         }
@@ -590,6 +594,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun loadWorkspaceAlbumMedia(favs: Set<String>): List<GalleryMediaItem> {
         val result = mutableListOf<GalleryMediaItem>()
+        val seenNameAndSize = HashSet<String>()
         val hollowDrive = FileManagerViewModel.resolveHollowDriveRoot(ctx)
         val roots = listOf(
             albumsRootDir,
@@ -599,30 +604,38 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             File(hollowDrive, "Downloads"),
             File(hollowDrive, "Documents"),
             File(hollowDrive, "Music"),
+            File(hollowDrive, "Android/media"),
             File(hollowDrive, "Decrypted")
         )
         for (root in roots) {
             if (!root.exists()) continue
-            root.walkTopDown().maxDepth(4).forEach { file ->
-                if (file.isFile && !file.name.startsWith(".")) {
-                    val album = file.parentFile?.name?.takeIf { it != "Hollow_Drive" && it != "hollow_drive" } ?: "Hollow Drive"
-                    val id = "local:${file.absolutePath}"
-                    result.add(
-                        GalleryMediaItem(
-                            id = id,
-                            name = file.name,
-                            albumName = album,
-                            kind = kindOf(file.name),
-                            sizeBytes = file.length(),
-                            modifiedMillis = file.lastModified(),
-                            sourceTab = GallerySourceTab.WORKSPACE_ALBUMS,
-                            isEncrypted = false,
-                            isFavorite = favs.contains(id),
-                            localFile = file
-                        )
-                    )
+            root.walkTopDown()
+                .onEnter { d -> ! com.hollow.mount.isolation.model.IsolationRuleManager.shouldSkipMediaScanDirectory(d, hollowDrive) }
+                .maxDepth(5)
+                .forEach { file ->
+                    if (com.hollow.mount.isolation.model.IsolationRuleManager.shouldIncludeMediaFile(file, hollowDrive)) {
+                        val sz = file.length()
+                        val dedupKey = "${file.name.lowercase()}|$sz"
+                        if (seenNameAndSize.add(dedupKey)) {
+                            val album = file.parentFile?.name?.takeIf { it != "Hollow_Drive" && it != "hollow_drive" } ?: "Hollow Drive"
+                            val id = "local:${file.absolutePath}"
+                            result.add(
+                                GalleryMediaItem(
+                                    id = id,
+                                    name = file.name,
+                                    albumName = album,
+                                    kind = kindOf(file.name),
+                                    sizeBytes = sz,
+                                    modifiedMillis = file.lastModified(),
+                                    sourceTab = GallerySourceTab.WORKSPACE_ALBUMS,
+                                    isEncrypted = false,
+                                    isFavorite = favs.contains(id),
+                                    localFile = file
+                                )
+                            )
+                        }
+                    }
                 }
-            }
         }
         return result.distinctBy { it.id }
     }

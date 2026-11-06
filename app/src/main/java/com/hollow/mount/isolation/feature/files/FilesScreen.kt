@@ -171,12 +171,7 @@ fun FilesScreen(
                         subView = GoogleFilesSubView.SAFE_FOLDER
                     },
                     onOpenFolder = { rootType, subDirName ->
-                        fmViewModel.switchStorageRoot(rootType)
-                        if (subDirName != null) {
-                            val base = File(fmViewModel.uiState.value.rootPath)
-                            val target = File(base, subDirName).apply { mkdirs() }
-                            fmViewModel.navigateToPath(target.absolutePath)
-                        }
+                        fmViewModel.switchStorageRoot(rootType, subDirName)
                         subView = GoogleFilesSubView.FOLDER_EXPLORER
                     },
                     onOpenSeparateDrive = { pkg, name ->

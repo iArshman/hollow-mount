@@ -98,43 +98,51 @@ class IsoVaultConfigProvider : ContentProvider() {
     )
 
     private fun loadRule(pkg: String): RuleSnapshot {
-        val app = context?.applicationContext as? IsoVaultApp
-        val config = if (app != null) {
-            try {
-                runBlocking { app.database.isolationDao().getConfigForPackage(pkg) }
-            } catch (e: Exception) {
-                Log.w(TAG, "Rule lookup failed: ${e.message}")
-                null
+        val ctx = context
+        val prefs = if (ctx != null) IsolationRuleManager.getReadableSharedPrefs(ctx) else null
+        if (prefs != null && prefs.getBoolean("${pkg}_configured", false)) {
+            val explicitlyDisabled = prefs.getBoolean("${pkg}_explicitly_disabled", false)
+            val isolated = prefs.getBoolean("${pkg}_isolated", true) && !explicitlyDisabled
+            val modeName = prefs.getString("${pkg}_mode", IsolationMode.SHARED_WORKSPACE.name)
+                ?: IsolationMode.SHARED_WORKSPACE.name
+            val parsedMode = try {
+                IsolationMode.valueOf(modeName)
+            } catch (_: Exception) {
+                IsolationMode.SHARED_WORKSPACE
             }
-        } else null
-
-        if (config != null) {
             return RuleSnapshot(
                 configured = true,
-                isolated = config.isIsolated,
-                mode = config.isolationMode,
-                whitelist = config.whitelistedFolders,
-                blockPollution = config.blockRootPollution,
+                isolated = isolated,
+                mode = parsedMode,
+                whitelist = prefs.getString("${pkg}_whitelist", "") ?: "",
+                blockPollution = prefs.getBoolean("${pkg}_pollution", true),
                 pickerPolicy = globalPickerPolicy()
             )
         }
 
-        val ctx = context
-        val prefs = if (ctx != null) IsolationRuleManager.getReadableSharedPrefs(ctx) else null
-        val configured = prefs?.getBoolean("${pkg}_configured", false) ?: false
-        val modeName = prefs?.getString("${pkg}_mode", IsolationMode.SHARED_WORKSPACE.name)
-            ?: IsolationMode.SHARED_WORKSPACE.name
-        val parsedMode = try {
-            IsolationMode.valueOf(modeName)
-        } catch (_: Exception) {
-            IsolationMode.SHARED_WORKSPACE
+        val app = ctx?.applicationContext as? IsoVaultApp
+        val cachedConfig = try {
+            app?.configRepository?.configs?.value?.firstOrNull { it.packageName == pkg }
+        } catch (_: Throwable) {
+            null
         }
+        if (cachedConfig != null) {
+            return RuleSnapshot(
+                configured = true,
+                isolated = cachedConfig.isIsolated,
+                mode = cachedConfig.isolationMode,
+                whitelist = cachedConfig.whitelistedFolders,
+                blockPollution = cachedConfig.blockRootPollution,
+                pickerPolicy = globalPickerPolicy()
+            )
+        }
+
         return RuleSnapshot(
-            configured = configured,
-            isolated = if (configured) prefs?.getBoolean("${pkg}_isolated", true) ?: true else true,
-            mode = parsedMode,
-            whitelist = prefs?.getString("${pkg}_whitelist", "") ?: "",
-            blockPollution = prefs?.getBoolean("${pkg}_pollution", true) ?: true,
+            configured = false,
+            isolated = true,
+            mode = IsolationMode.SHARED_WORKSPACE,
+            whitelist = "",
+            blockPollution = true,
             pickerPolicy = globalPickerPolicy()
         )
     }
@@ -145,12 +153,7 @@ class IsoVaultConfigProvider : ContentProvider() {
             .getString(IsolationRuleManager.KEY_PICKER_POLICY, "ALLOW") ?: "ALLOW"
     }
 
-    private val migrationChecked = java.util.concurrent.atomic.AtomicBoolean(false)
-
     private fun resolveInitializedDriveRoot(pkg: String, rule: RuleSnapshot): File {
-        if (migrationChecked.compareAndSet(false, true)) {
-            context?.let { IsolationRuleManager.migrateLegacyLocationsIfNeeded(it) }
-        }
         val root = IsolationRuleManager.getCanonicalDriveRoot(pkg, rule.mode)
         return IsolationRuleManager.initializeDriveStructure(root, pkg)
     }
@@ -427,17 +430,19 @@ class IsoVaultConfigProvider : ContentProvider() {
                     driveRoot
                 )
                 val seen = HashSet<String>()
+                val seenNameAndSize = HashSet<String>()
                 val found = mutableListOf<File>()
                 for (dir in searchDirs) {
                     if (dir.exists()) {
                         dir.walkTopDown()
+                            .onEnter { d -> !IsolationRuleManager.shouldSkipMediaScanDirectory(d, driveRoot) }
                             .maxDepth(5)
                             .filter { f ->
                                 val ext = f.extension.lowercase()
-                                f.isFile &&
-                                    !f.name.startsWith(".") &&
+                                IsolationRuleManager.shouldIncludeMediaFile(f, driveRoot) &&
                                     ext in MEDIA_EXTENSIONS &&
-                                    seen.add(f.absolutePath)
+                                    seen.add(f.absolutePath) &&
+                                    seenNameAndSize.add("${f.name.lowercase()}|${f.length()}")
                             }
                             .filter { f ->
                                 val ext = f.extension.lowercase()
