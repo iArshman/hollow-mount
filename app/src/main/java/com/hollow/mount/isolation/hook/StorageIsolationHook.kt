@@ -25,6 +25,7 @@ import android.util.Log
 import com.hollow.mount.isolation.model.IsolationMode
 import com.hollow.mount.isolation.model.IsolationRuleManager
 import com.hollow.mount.isolation.model.PickerPolicy
+import com.hollow.mount.isolation.provider.IsoVaultConfigProvider
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.IXposedHookZygoteInit
 import de.robv.android.xposed.XC_MethodHook
@@ -518,6 +519,35 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
      * 3. Media reads / thumbnails:
      *    Streams sandbox media to the app while blocking access to real phone media URIs.
      */
+    private fun callProvider(method: String, pkg: String, extras: Bundle? = null): Bundle? {
+        return try {
+            val app = AndroidAppHelper.currentApplication() ?: return null
+            app.contentResolver.call(Uri.parse(PROVIDER_URI), method, pkg, extras)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun openProviderPfd(pkg: String, relativePath: String, mode: String): ParcelFileDescriptor? {
+        return try {
+            val app = AndroidAppHelper.currentApplication() ?: return null
+            val uri = IsoVaultConfigProvider.buildSandboxFileUri(pkg, relativePath)
+            app.contentResolver.openFileDescriptor(uri, mode)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun relativeToSandbox(sandboxRoot: File, targetFile: File): String {
+        val rootPath = sandboxRoot.absolutePath.trimEnd('/')
+        val filePath = targetFile.absolutePath
+        return if (filePath.startsWith("$rootPath/")) {
+            IsolationRuleManager.sanitizeRelative(filePath.removePrefix("$rootPath/"))
+        } else {
+            IsolationRuleManager.extractRelative(filePath)
+        }
+    }
+
     private fun attachMediaStoreAndProviderHooks(
         lpparam: XC_LoadPackage.LoadPackageParam,
         pkg: String
@@ -535,7 +565,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 isHandlingHook.set(true)
                 try {
                     val rule = resolveRuleForPackage(pkg)
-                    if (!rule.isIsolated || rule.mode == IsolationMode.READ_ONLY) return
+                    if (!rule.isIsolated) return
                     if (isGalleryWhitelisted(rule)) return
 
                     val requestedProjection = param.args.getOrNull(uriIndex + 1) as? Array<*>
@@ -545,18 +575,49 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     }
                     DEFAULT_MEDIA_COLUMNS.forEach { mergedColumns.add(it) }
 
+                    // Blank Gallery (FAKE_EMPTY): always return 0 media items
+                    if (rule.mode == IsolationMode.FAKE_EMPTY) {
+                        param.result = SafeEmptyMatrixCursor(mergedColumns.toTypedArray())
+                        return
+                    }
+
                     val sandboxRoot = getOrCreateSandboxRoot(pkg)
                     val uriStrLower = uri.toString().lowercase()
                     val singleId = uri.lastPathSegment?.toLongOrNull()
 
-                    val mediaFiles = mutableListOf<File>()
+                    data class SandboxMediaEntry(val file: File, val sizeBytes: Long, val lastModifiedMs: Long)
+
+                    val mediaEntries = mutableListOf<SandboxMediaEntry>()
                     val directTarget = virtualUriMap[uri.toString()]
                         ?: singleId?.let { virtualMediaMap[it] }
 
-                    if (directTarget != null && directTarget.exists()) {
-                        mediaFiles.add(directTarget)
+                    if (directTarget != null) {
+                        val rel = relativeToSandbox(sandboxRoot, directTarget)
+                        val existsDirect = directTarget.exists()
+                        if (existsDirect) {
+                            mediaEntries.add(SandboxMediaEntry(directTarget, directTarget.length(), directTarget.lastModified()))
+                        } else {
+                            val stat = callProvider(
+                                IsoVaultConfigProvider.METHOD_STAT_SANDBOX,
+                                pkg,
+                                Bundle().apply { putString("rel", rel) }
+                            )
+                            if (stat?.getBoolean("exists", false) == true) {
+                                mediaEntries.add(
+                                    SandboxMediaEntry(
+                                        directTarget,
+                                        stat.getLong("length", 0L),
+                                        stat.getLong("lastModified", System.currentTimeMillis())
+                                    )
+                                )
+                            }
+                        }
                     } else if (singleId == null) {
-                        // Scan sandbox directories for files saved by this isolated app or placed in Hollow Drive
+                        val wantImagesOnly = uriStrLower.contains("/images/")
+                        val wantVideoOnly = uriStrLower.contains("/video/")
+                        val wantAudioOnly = uriStrLower.contains("/audio/")
+
+                        // 1. Try direct filesystem scan of the canonical drive
                         try {
                             val searchDirs = listOf(
                                 File(sandboxRoot, "DCIM"),
@@ -568,13 +629,9 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 File(sandboxRoot, "Android/media/$pkg"),
                                 sandboxRoot
                             )
-                            val wantImagesOnly = uriStrLower.contains("/images/")
-                            val wantVideoOnly = uriStrLower.contains("/video/")
-                            val wantAudioOnly = uriStrLower.contains("/audio/")
-
                             val seen = HashSet<String>()
                             for (dir in searchDirs) {
-                                if (dir.exists()) {
+                                if (dir.exists() && dir.canRead()) {
                                     dir.walkTopDown()
                                         .maxDepth(5)
                                         .filter {
@@ -593,18 +650,50 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                             }
                                         }
                                         .take(200)
-                                        .forEach { mediaFiles.add(it) }
+                                        .forEach { mediaEntries.add(SandboxMediaEntry(it, it.length(), it.lastModified())) }
                                 }
                             }
-                            mediaFiles.sortByDescending { it.lastModified() }
                         } catch (_: Throwable) {}
+
+                        // 2. If Android 16 FUSE restricts direct directory listing for this app's UID,
+                        //    query the exact same canonical drive through IsoVaultConfigProvider IPC
+                        if (mediaEntries.isEmpty()) {
+                            val filterType = when {
+                                wantImagesOnly -> "image"
+                                wantVideoOnly -> "video"
+                                wantAudioOnly -> "audio"
+                                else -> "all"
+                            }
+                            val bundle = callProvider(
+                                IsoVaultConfigProvider.METHOD_LIST_MEDIA_SANDBOX,
+                                pkg,
+                                Bundle().apply { putString("filterType", filterType) }
+                            )
+                            val relPaths = bundle?.getStringArrayList("relPaths")
+                            val sizes = bundle?.getLongArray("sizes")
+                            val modifieds = bundle?.getLongArray("modifieds")
+                            if (relPaths != null && sizes != null && modifieds != null) {
+                                for (i in relPaths.indices) {
+                                    val f = File(sandboxRoot, relPaths[i])
+                                    mediaEntries.add(
+                                        SandboxMediaEntry(
+                                            file = f,
+                                            sizeBytes = sizes.getOrElse(i) { 0L },
+                                            lastModifiedMs = modifieds.getOrElse(i) { System.currentTimeMillis() }
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        mediaEntries.sortByDescending { it.lastModifiedMs }
                     }
 
-                    if (mediaFiles.isEmpty()) {
+                    if (mediaEntries.isEmpty()) {
                         param.result = SafeEmptyMatrixCursor(mergedColumns.toTypedArray())
                     } else {
                         val cursor = SafeSandboxMatrixCursor(mergedColumns.toTypedArray())
-                        for (file in mediaFiles.distinctBy { it.absolutePath }) {
+                        for (entry in mediaEntries.distinctBy { it.file.absolutePath }) {
+                            val file = entry.file
                             val virtualId = registerSandboxMedia(file)
                             val ext = file.extension.lowercase()
                             val mime = getMimeTypeFromExtension(ext)
@@ -621,11 +710,11 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                     "_id", "id" -> virtualId
                                     "_data", "data" -> file.absolutePath
                                     "_display_name", "display_name" -> file.name
-                                    "_size", "size" -> file.length()
+                                    "_size", "size" -> entry.sizeBytes
                                     "mime_type" -> mime
-                                    "date_added" -> file.lastModified() / 1000
-                                    "date_modified" -> file.lastModified() / 1000
-                                    "datetaken" -> file.lastModified()
+                                    "date_added" -> entry.lastModifiedMs / 1000
+                                    "date_modified" -> entry.lastModifiedMs / 1000
+                                    "datetaken" -> entry.lastModifiedMs
                                     "width" -> probe.width ?: 1080
                                     "height" -> probe.height ?: 1920
                                     "orientation" -> 0
@@ -648,7 +737,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         param.result = cursor
                     }
 
-                    XposedBridge.log("[IsoVault] Media query in $pkg (${mediaFiles.size} sandbox files returned)")
+                    XposedBridge.log("[IsoVault] Media query in $pkg (${mediaEntries.size} sandbox files returned)")
                 } finally {
                     isHandlingHook.set(false)
                 }
@@ -672,7 +761,12 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 isHandlingHook.set(true)
                 try {
                     val rule = resolveRuleForPackage(pkg)
-                    if (!rule.isIsolated || rule.mode == IsolationMode.READ_ONLY) return
+                    if (!rule.isIsolated) return
+                    // View Only (READ_ONLY): actively reject media insertions instead of falling through to real storage
+                    if (rule.mode == IsolationMode.READ_ONLY) {
+                        param.result = null
+                        return
+                    }
 
                     val values = param.args.firstOrNull { it is ContentValues } as? ContentValues
                     val sandboxRoot = getOrCreateSandboxRoot(pkg)
@@ -702,24 +796,38 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
                     val targetFile = if (!dataColumnPath.isNullOrBlank()) {
                         val rel = IsolationRuleManager.extractRelative(dataColumnPath)
-                        if (rel.isNotBlank()) File(sandboxRoot, rel) else null
+                        if (rel.isNotBlank()) {
+                            try { IsolationRuleManager.resolveSafeChild(sandboxRoot, rel) } catch (_: Throwable) { null }
+                        } else null
                     } else null
 
                     val resolvedTarget = targetFile ?: run {
-                        val relPath = values?.getAsString(MediaStore.MediaColumns.RELATIVE_PATH)?.trim('/')
-                            ?: values?.getAsString("relative_path")?.trim('/')
+                        val rawRelPath = values?.getAsString(MediaStore.MediaColumns.RELATIVE_PATH)
+                            ?: values?.getAsString("relative_path")
                             ?: defaultFolder
+                        val cleanRelPath = IsolationRuleManager.sanitizeRelative(rawRelPath).ifEmpty { defaultFolder }
                         val rawName = values?.getAsString(MediaStore.MediaColumns.DISPLAY_NAME)
                             ?: values?.getAsString("_display_name")
                             ?: "media_${System.currentTimeMillis()}.$defaultExt"
-                        val displayName = if (rawName.contains('.')) rawName else "$rawName.$defaultExt"
-                        val targetDir = File(sandboxRoot, relPath)
-                        targetDir.mkdirs()
-                        File(targetDir, displayName)
+                        val safeName = IsolationRuleManager.sanitizeFileName(rawName, "media_${System.currentTimeMillis()}.$defaultExt")
+                        val displayName = if (safeName.contains('.')) safeName else "$safeName.$defaultExt"
+                        IsolationRuleManager.resolveSafeChild(sandboxRoot, "$cleanRelPath/$displayName")
                     }
 
-                    resolvedTarget.parentFile?.mkdirs()
-                    try { if (!resolvedTarget.exists()) resolvedTarget.createNewFile() } catch (_: Throwable) {}
+                    val createdDirect = try {
+                        resolvedTarget.parentFile?.mkdirs()
+                        if (!resolvedTarget.exists()) resolvedTarget.createNewFile() else true
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (!createdDirect) {
+                        val rel = relativeToSandbox(sandboxRoot, resolvedTarget)
+                        callProvider(
+                            IsoVaultConfigProvider.METHOD_CREATE_SANDBOX_FILE,
+                            pkg,
+                            Bundle().apply { putString("rel", rel) }
+                        )
+                    }
 
                     val virtualId = registerSandboxMedia(resolvedTarget)
                     val resultUriStr = when {
@@ -761,8 +869,20 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 isHandlingHook.set(true)
                 try {
                     val rule = resolveRuleForPackage(pkg)
-                    if (!rule.isIsolated || rule.mode == IsolationMode.READ_ONLY) return
-                    if (isGalleryWhitelisted(rule)) return
+                    if (!rule.isIsolated) return
+                    if (isGalleryWhitelisted(rule) && !isWrite) return
+
+                    // View Only (READ_ONLY): strictly block any media write stream or descriptor
+                    if (isWrite && rule.mode == IsolationMode.READ_ONLY) {
+                        param.throwable = FileNotFoundException("Blocked write by IsoVault View Only (READ_ONLY) mode")
+                        return
+                    }
+
+                    // Blank Gallery (FAKE_EMPTY): block media reads unless user explicitly picked the URI
+                    if (!isWrite && rule.mode == IsolationMode.FAKE_EMPTY && !userAllowedUris.containsKey(uriStr)) {
+                        param.throwable = FileNotFoundException("Protected by IsoVault Blank Gallery (FAKE_EMPTY) mode")
+                        return
+                    }
 
                     val sandboxRoot = getOrCreateSandboxRoot(pkg)
 
@@ -779,7 +899,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         if (p != null) {
                             targetFile = if (shouldInterceptPath(pkg, p)) {
                                 val rel = IsolationRuleManager.extractRelative(p)
-                                File(sandboxRoot, rel)
+                                IsolationRuleManager.resolveSafeChild(sandboxRoot, rel)
                             } else {
                                 File(p)
                             }
@@ -787,7 +907,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     }
 
                     if (isWrite) {
-                        // SAVING MEDIA: Ensure file exists in sandbox and return write descriptor
+                        // SAVING MEDIA: Ensure file exists in canonical sandbox and return write descriptor
                         if (targetFile == null) {
                             val ext = guessExtension(uri)
                             val folder = when (ext) {
@@ -795,41 +915,75 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 "mp3", "m4a", "wav", "ogg", "aac" -> "Music"
                                 else -> "Pictures"
                             }
-                            val dir = File(sandboxRoot, folder)
-                            dir.mkdirs()
-                            targetFile = File(dir, "saved_media_${System.currentTimeMillis()}.$ext")
-                            try { targetFile.createNewFile() } catch (_: Throwable) {}
+                            val fileName = "saved_media_${System.currentTimeMillis()}.$ext"
+                            targetFile = IsolationRuleManager.resolveSafeChild(sandboxRoot, "$folder/$fileName")
                             registerSandboxMedia(targetFile)
                             virtualUriMap[uriStr] = targetFile
                         }
-                        targetFile.parentFile?.mkdirs()
-                        try { if (!targetFile.exists()) targetFile.createNewFile() } catch (_: Throwable) {}
-
-                        when (methodName) {
-                            "openOutputStream" -> param.result = FileOutputStream(targetFile)
-                            else -> {
-                                val pfd = ParcelFileDescriptor.open(targetFile,
-                                    ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE)
-                                param.result = if (methodName == "openFileDescriptor" || methodName == "openFile") pfd
-                                               else AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+                        val rel = relativeToSandbox(sandboxRoot, targetFile)
+                        try {
+                            targetFile.parentFile?.mkdirs()
+                            if (!targetFile.exists()) targetFile.createNewFile()
+                            when (methodName) {
+                                "openOutputStream" -> param.result = FileOutputStream(targetFile)
+                                else -> {
+                                    val pfd = ParcelFileDescriptor.open(
+                                        targetFile,
+                                        ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE
+                                    )
+                                    param.result = if (methodName == "openFileDescriptor" || methodName == "openFile") pfd
+                                    else AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+                                }
+                            }
+                        } catch (_: Throwable) {
+                            // Android 16 FUSE fallback: open file descriptor from the exact same canonical path via Provider IPC
+                            val pfd = openProviderPfd(pkg, rel, "rw")
+                                ?: throw FileNotFoundException("Unable to open sandbox write stream for $rel")
+                            when (methodName) {
+                                "openOutputStream" -> param.result = ParcelFileDescriptor.AutoCloseOutputStream(pfd)
+                                "openFileDescriptor", "openFile" -> param.result = pfd
+                                else -> param.result = AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
                             }
                         }
-
                         return
                     }
 
-                    // READING MEDIA: If the file is in our sandbox, return real descriptor
-                    if (targetFile != null && targetFile.exists()) {
-                        when (methodName) {
-                            "openInputStream" -> param.result = FileInputStream(targetFile)
-                            "loadThumbnail" -> param.result = BitmapFactory.decodeFile(targetFile.absolutePath)
-                            else -> {
-                                val pfd = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
-                                param.result = if (methodName == "openFileDescriptor" || methodName == "openFile") pfd
-                                               else AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
-                            }
+                    // READING MEDIA: If the file belongs to our canonical sandbox, return real descriptor (direct or via Provider IPC)
+                    if (targetFile != null) {
+                        val rel = relativeToSandbox(sandboxRoot, targetFile)
+                        val openedDirect = try {
+                            if (targetFile.exists() && targetFile.canRead()) {
+                                when (methodName) {
+                                    "openInputStream" -> param.result = FileInputStream(targetFile)
+                                    "loadThumbnail" -> param.result = BitmapFactory.decodeFile(targetFile.absolutePath)
+                                    else -> {
+                                        val pfd = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                                        param.result = if (methodName == "openFileDescriptor" || methodName == "openFile") pfd
+                                        else AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+                                    }
+                                }
+                                true
+                            } else false
+                        } catch (_: Throwable) {
+                            false
                         }
-                        return
+
+                        if (openedDirect) return
+
+                        val pfd = openProviderPfd(pkg, rel, "r")
+                        if (pfd != null) {
+                            when (methodName) {
+                                "openInputStream" -> param.result = ParcelFileDescriptor.AutoCloseInputStream(pfd)
+                                "loadThumbnail" -> {
+                                    pfd.use { BitmapFactory.decodeFileDescriptor(it.fileDescriptor) }?.let { bmp ->
+                                        param.result = bmp
+                                    }
+                                }
+                                "openFileDescriptor", "openFile" -> param.result = pfd
+                                else -> param.result = AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+                            }
+                            return
+                        }
                     }
 
                     // User explicitly picked this URI via a picker/gallery: Allow it!
@@ -870,7 +1024,15 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 val uri = param.args[i] as Uri
                 val file = virtualUriMap[uri.toString()]
                     ?: uri.lastPathSegment?.toLongOrNull()?.let { virtualMediaMap[it] }
-                if (file != null && file.exists()) param.args[i] = Uri.fromFile(file)
+                if (file != null) {
+                    if (file.exists() && file.canRead()) {
+                        param.args[i] = Uri.fromFile(file)
+                    } else {
+                        val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                        val rel = relativeToSandbox(sandboxRoot, file)
+                        param.args[i] = IsoVaultConfigProvider.buildSandboxFileUri(pkg, rel)
+                    }
+                }
             }
         }
         try {
@@ -882,24 +1044,49 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val mediaUpdateHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val uri = param.args.firstOrNull { it is Uri } as? Uri ?: return
+                val rule = resolveRuleForPackage(pkg)
+                if (rule.isIsolated && rule.mode == IsolationMode.READ_ONLY) {
+                    param.result = 0
+                    return
+                }
                 val targetFile = virtualUriMap[uri.toString()]
                     ?: uri.lastPathSegment?.toLongOrNull()?.let { virtualMediaMap[it] }
                 if (targetFile != null) {
                     val values = param.args.firstOrNull { it is ContentValues } as? ContentValues
-                    val newName = values?.getAsString(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val rawNewName = values?.getAsString(MediaStore.MediaColumns.DISPLAY_NAME)
                         ?: values?.getAsString("_display_name")
-                    if (!newName.isNullOrBlank() && newName != targetFile.name) {
-                        val renamed = File(targetFile.parentFile, newName)
-                        if (targetFile.renameTo(renamed)) {
-                            val id = registerSandboxMedia(renamed)
-                            virtualMediaMap[id] = renamed
-                            virtualUriMap[uri.toString()] = renamed
+                    if (!rawNewName.isNullOrBlank()) {
+                        val safeNewName = IsolationRuleManager.sanitizeFileName(rawNewName, targetFile.name)
+                        if (safeNewName != targetFile.name) {
+                            val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                            val parentDir = targetFile.parentFile ?: sandboxRoot
+                            val renamed = File(parentDir, safeNewName)
+                            if (IsolationRuleManager.isPathInsideRoot(sandboxRoot, renamed)) {
+                                val ok = if (targetFile.renameTo(renamed)) {
+                                    true
+                                } else {
+                                    val fromRel = relativeToSandbox(sandboxRoot, targetFile)
+                                    val toRel = relativeToSandbox(sandboxRoot, renamed)
+                                    callProvider(
+                                        IsoVaultConfigProvider.METHOD_RENAME_SANDBOX,
+                                        pkg,
+                                        Bundle().apply {
+                                            putString("fromRel", fromRel)
+                                            putString("toRel", toRel)
+                                        }
+                                    )?.getBoolean("ok", false) == true
+                                }
+                                if (ok) {
+                                    val id = registerSandboxMedia(renamed)
+                                    virtualMediaMap[id] = renamed
+                                    virtualUriMap[uri.toString()] = renamed
+                                }
+                            }
                         }
                     }
                     param.result = 1
                 } else if (isMediaOrExternalDocumentUri(uri)) {
-                    val rule = resolveRuleForPackage(pkg)
-                    if (rule.isIsolated && rule.mode != IsolationMode.READ_ONLY && !isGalleryWhitelisted(rule)) {
+                    if (rule.isIsolated && !isGalleryWhitelisted(rule)) {
                         param.result = 1
                     }
                 }
@@ -909,15 +1096,28 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val mediaDeleteHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val uri = param.args.firstOrNull { it is Uri } as? Uri ?: return
+                val rule = resolveRuleForPackage(pkg)
+                if (rule.isIsolated && rule.mode == IsolationMode.READ_ONLY) {
+                    param.result = 0
+                    return
+                }
                 val targetFile = virtualUriMap[uri.toString()]
                     ?: uri.lastPathSegment?.toLongOrNull()?.let { virtualMediaMap[it] }
                 if (targetFile != null) {
-                    try { targetFile.delete() } catch (_: Throwable) {}
+                    val deletedDirect = try { targetFile.delete() } catch (_: Throwable) { false }
+                    if (!deletedDirect) {
+                        val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                        val rel = relativeToSandbox(sandboxRoot, targetFile)
+                        callProvider(
+                            IsoVaultConfigProvider.METHOD_DELETE_SANDBOX,
+                            pkg,
+                            Bundle().apply { putString("rel", rel) }
+                        )
+                    }
                     virtualUriMap.remove(uri.toString())
                     param.result = 1
                 } else if (isMediaOrExternalDocumentUri(uri)) {
-                    val rule = resolveRuleForPackage(pkg)
-                    if (rule.isIsolated && rule.mode != IsolationMode.READ_ONLY && !isGalleryWhitelisted(rule)) {
+                    if (rule.isIsolated && !isGalleryWhitelisted(rule)) {
                         param.result = 1
                     }
                 }
@@ -1084,16 +1284,39 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             if (activity == null) continue
             copyExecutor.execute {
                 try {
-                    val dir = File(getOrCreateSandboxRoot(pkg), "Pictures").apply { mkdirs() }
+                    val rule = resolveRuleForPackage(pkg)
+                    if (rule.mode == IsolationMode.READ_ONLY) return@execute
+                    val sandboxRoot = getOrCreateSandboxRoot(pkg)
                     val name = "picked_${System.nanoTime()}.${guessExtension(u)}"
-                    val tmp = File(dir, "$name.part")      // fix for the truncated-copy race
-                    val dst = File(dir, name)
-                    activity.contentResolver.openInputStream(u)?.use { i ->
-                        FileOutputStream(tmp).use { o -> i.copyTo(o) }
+                    val relDst = "Pictures/$name"
+                    val dst = File(sandboxRoot, relDst)
+                    val copiedDirect = try {
+                        val dir = File(sandboxRoot, "Pictures").apply { mkdirs() }
+                        val tmp = File(dir, "$name.part")
+                        activity.contentResolver.openInputStream(u)?.use { i ->
+                            FileOutputStream(tmp).use { o -> i.copyTo(o) }
+                        }
+                        tmp.renameTo(dst)
+                    } catch (_: Throwable) {
+                        false
                     }
-                    if (tmp.renameTo(dst)) {
+                    val copiedViaProvider = if (!copiedDirect) {
+                        try {
+                            val pfd = openProviderPfd(pkg, relDst, "w")
+                            if (pfd != null) {
+                                activity.contentResolver.openInputStream(u)?.use { i ->
+                                    ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { o -> i.copyTo(o) }
+                                }
+                                true
+                            } else false
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    } else true
+
+                    if (copiedViaProvider) {
                         registerSandboxMedia(dst)
-                        virtualUriMap[key] = dst           // only visible once fully written
+                        virtualUriMap[key] = dst
                     }
                 } catch (_: Throwable) {}
             }
@@ -1257,11 +1480,26 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         val rule = resolveRuleForPackage(pkg)
                         if (rule.isIsolated && !isWhitelisted(path, rule.whitelistedFolders)) {
                             val relative = IsolationRuleManager.extractRelative(path)
-                            val sandboxDir = File(getOrCreateSandboxRoot(pkg), relative)
-                            if (sandboxDir.exists() && sandboxDir.isDirectory) {
-                                param.result = sandboxDir.list() ?: emptyArray<String>()
-                            } else {
+                            if (rule.mode == IsolationMode.FAKE_EMPTY && isMediaRelativeFolder(relative)) {
                                 param.result = emptyArray<String>()
+                                return
+                            }
+                            val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                            val sandboxDir = IsolationRuleManager.resolveSafeChild(sandboxRoot, relative)
+                            val directList = if (sandboxDir.exists() && sandboxDir.isDirectory && sandboxDir.canRead()) {
+                                sandboxDir.list()
+                            } else null
+                            val rawNames = directList ?: callProvider(
+                                IsoVaultConfigProvider.METHOD_LIST_SANDBOX,
+                                pkg,
+                                Bundle().apply { putString("rel", relative) }
+                            )?.getStringArray("names") ?: emptyArray()
+
+                            val filter = param.args.firstOrNull() as? FilenameFilter
+                            param.result = if (filter != null) {
+                                rawNames.filter { filter.accept(sandboxDir, it) }.toTypedArray()
+                            } else {
+                                rawNames
                             }
                         }
                     } finally {
@@ -1283,11 +1521,29 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         val rule = resolveRuleForPackage(pkg)
                         if (rule.isIsolated && !isWhitelisted(path, rule.whitelistedFolders)) {
                             val relative = IsolationRuleManager.extractRelative(path)
-                            val sandboxDir = File(getOrCreateSandboxRoot(pkg), relative)
-                            if (sandboxDir.exists() && sandboxDir.isDirectory) {
-                                param.result = sandboxDir.listFiles() ?: emptyArray<File>()
-                            } else {
+                            if (rule.mode == IsolationMode.FAKE_EMPTY && isMediaRelativeFolder(relative)) {
                                 param.result = emptyArray<File>()
+                                return
+                            }
+                            val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                            val sandboxDir = IsolationRuleManager.resolveSafeChild(sandboxRoot, relative)
+                            val directFiles = if (sandboxDir.exists() && sandboxDir.isDirectory && sandboxDir.canRead()) {
+                                sandboxDir.listFiles()
+                            } else null
+                            val files = directFiles ?: run {
+                                val names = callProvider(
+                                    IsoVaultConfigProvider.METHOD_LIST_SANDBOX,
+                                    pkg,
+                                    Bundle().apply { putString("rel", relative) }
+                                )?.getStringArray("names") ?: emptyArray()
+                                names.map { File(sandboxDir, it) }.toTypedArray()
+                            }
+                            val fnFilter = param.args.firstOrNull() as? FilenameFilter
+                            val fFilter = param.args.firstOrNull() as? FileFilter
+                            param.result = when {
+                                fnFilter != null -> files.filter { fnFilter.accept(sandboxDir, it.name) }.toTypedArray()
+                                fFilter != null -> files.filter { fFilter.accept(it) }.toTypedArray()
+                                else -> files
                             }
                         }
                     } finally {
@@ -1317,14 +1573,37 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         val rule = resolveRuleForPackage(pkg)
                         if (rule.isIsolated && !isWhitelisted(path, rule.whitelistedFolders)) {
                             val relative = IsolationRuleManager.extractRelative(path)
-                            val sandboxFile = File(getOrCreateSandboxRoot(pkg), relative)
-                            when (param.method.name) {
-                                "exists" -> param.result = sandboxFile.exists()
-                                "isDirectory" -> param.result = sandboxFile.isDirectory
-                                "isFile" -> param.result = sandboxFile.isFile
-                                "length" -> param.result = if (sandboxFile.exists()) sandboxFile.length() else 0L
-                                "canRead" -> param.result = sandboxFile.canRead()
-                                "canWrite" -> param.result = canWriteOrCreate(sandboxFile)
+                            val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                            val sandboxFile = IsolationRuleManager.resolveSafeChild(sandboxRoot, relative)
+                            if (param.method.name == "canWrite" && rule.mode == IsolationMode.READ_ONLY) {
+                                param.result = false
+                                return
+                            }
+                            if (sandboxFile.exists()) {
+                                when (param.method.name) {
+                                    "exists" -> param.result = true
+                                    "isDirectory" -> param.result = sandboxFile.isDirectory
+                                    "isFile" -> param.result = sandboxFile.isFile
+                                    "length" -> param.result = sandboxFile.length()
+                                    "canRead" -> param.result = sandboxFile.canRead()
+                                    "canWrite" -> param.result = canWriteOrCreate(sandboxFile)
+                                }
+                            } else {
+                                val stat = callProvider(
+                                    IsoVaultConfigProvider.METHOD_STAT_SANDBOX,
+                                    pkg,
+                                    Bundle().apply { putString("rel", relative) }
+                                )
+                                if (stat != null) {
+                                    when (param.method.name) {
+                                        "exists" -> param.result = stat.getBoolean("exists", false)
+                                        "isDirectory" -> param.result = stat.getBoolean("isDirectory", false)
+                                        "isFile" -> param.result = stat.getBoolean("isFile", false)
+                                        "length" -> param.result = stat.getLong("length", 0L)
+                                        "canRead" -> param.result = stat.getBoolean("canRead", false)
+                                        "canWrite" -> param.result = stat.getBoolean("canWrite", false)
+                                    }
+                                }
                             }
                         }
                     } finally {
@@ -1338,6 +1617,34 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             for (m in listOf("exists", "isDirectory", "isFile", "length", "canRead", "canWrite")) {
                 XposedHelpers.findAndHookMethod(File::class.java, m, fileStatusHook)
             }
+        } catch (_: Throwable) {}
+
+        // 6b. Enforce View Only (READ_ONLY) on File mutation methods
+        val fileMutationHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (isHandlingHook.get() == true) return
+                val file = param.thisObject as? File ?: return
+                val path = file.path
+                val isInsideOrIntercepted = shouldInterceptPath(pkg, path) ||
+                    path.startsWith(IsolationRuleManager.CANONICAL_BASE_PATH)
+                if (isInsideOrIntercepted) {
+                    isHandlingHook.set(true)
+                    try {
+                        val rule = resolveRuleForPackage(pkg)
+                        if (rule.isIsolated && rule.mode == IsolationMode.READ_ONLY) {
+                            param.result = false
+                        }
+                    } finally {
+                        isHandlingHook.set(false)
+                    }
+                }
+            }
+        }
+        try {
+            for (m in listOf("createNewFile", "mkdir", "mkdirs", "delete")) {
+                XposedHelpers.findAndHookMethod(File::class.java, m, fileMutationHook)
+            }
+            XposedHelpers.findAndHookMethod(File::class.java, "renameTo", File::class.java, fileMutationHook)
         } catch (_: Throwable) {}
 
         // 7. BitmapFactory.decodeFile
@@ -1424,7 +1731,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             if (!f.exists()) {
                                 try { f.mkdirs() } catch (_: Throwable) {}
                             }
-                            param.args[0] = if (f.exists()) f.absolutePath else getOrCreateSandboxRoot(pkg).absolutePath
+                            param.args[0] = if (f.exists()) f.absolutePath else "/storage/emulated/0"
                         } finally {
                             isHandlingHook.set(false)
                         }
@@ -1480,8 +1787,9 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         try {
                             val rule = resolveRuleForPackage(pkg)
                             if (isWhitelisted(type, rule.whitelistedFolders)) return
-                            val sandboxSubDir = File(getOrCreateSandboxRoot(pkg), type)
-                            sandboxSubDir.mkdirs()
+                            val cleanType = IsolationRuleManager.sanitizeRelative(type).ifEmpty { "Files" }
+                            val sandboxSubDir = IsolationRuleManager.resolveSafeChild(getOrCreateSandboxRoot(pkg), cleanType)
+                            try { sandboxSubDir.mkdirs() } catch (_: Throwable) {}
                             param.result = sandboxSubDir
                         } finally {
                             isHandlingHook.set(false)
@@ -1518,25 +1826,16 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         } catch (_: Throwable) {}
     }
 
+    private fun isMediaRelativeFolder(rel: String): Boolean {
+        val lower = rel.lowercase()
+        return lower == "dcim" || lower.startsWith("dcim/") ||
+            lower == "pictures" || lower.startsWith("pictures/") ||
+            lower == "movies" || lower.startsWith("movies/") ||
+            lower == "music" || lower.startsWith("music/")
+    }
+
     private fun shouldInterceptPath(pkg: String, path: String): Boolean {
-        val norm = path.replace("\\", "/")
-        if (!norm.startsWith("/storage/emulated/0") &&
-            !norm.startsWith("/sdcard") &&
-            !norm.startsWith("/mnt/sdcard") &&
-            !norm.startsWith("/storage/self/primary")
-        ) {
-            return false
-        }
-        if (norm.contains("/.HollowMount") ||
-            norm.contains("/IsoVault_Sandbox") ||
-            norm.contains("/hollow_drive") ||
-            norm.contains("/hollow_drives") ||
-            norm.contains("/Hollow_Workspace") ||
-            norm.contains("/Hollow_Drives") ||
-            (pkg.isNotBlank() && norm.contains("/Android/data/$pkg"))
-        ) {
-            return false
-        }
+        if (!IsolationRuleManager.shouldInterceptExternalPath(pkg, path)) return false
         // A root volume is mounted over the storage root: the kernel already isolates this app.
         if (isVolumeMounted()) return false
         return true
@@ -1577,100 +1876,16 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         return false
     }
 
+    /**
+     * Always resolves to the single canonical physical location shared with Hollow Mount Manager
+     * (`/storage/emulated/0/Download/HollowMount/Hollow_Drive` or `.../Drives/<pkg>`).
+     * Never falls back to `/data/user/0/<pkg>/files/...`, eliminating split-brain storage on Android 16.
+     */
     private fun getOrCreateSandboxRoot(pkg: String): File {
         val rule = try { resolveRuleForPackage(pkg) } catch (_: Throwable) { null }
         val mode = rule?.mode ?: IsolationMode.SHARED_WORKSPACE
-        val app = try { AndroidAppHelper.currentApplication() } catch (_: Throwable) { null }
-
-        val rootDir = if (mode == IsolationMode.SHARED_WORKSPACE) {
-            // 1. Primary unified Hollow Drive accessible by both Hollow Mount File Manager and hooked apps
-            val sharedExternal = File("/storage/emulated/0/.HollowMount/Hollow_Drive")
-            val sharedExternalReady = try {
-                if (!sharedExternal.exists()) sharedExternal.mkdirs()
-                if (sharedExternal.exists() && sharedExternal.canWrite()) {
-                    File("/storage/emulated/0/.HollowMount/.nomedia").apply { if (!exists()) createNewFile() }
-                    true
-                } else false
-            } catch (_: Throwable) { false }
-
-            if (sharedExternalReady) {
-                sharedExternal
-            } else {
-                val candidateManager = File("/data/user/0/$MODULE_PKG/files/hollow_drive")
-                val managerReady = try {
-                    if (!candidateManager.exists()) candidateManager.mkdirs()
-                    candidateManager.exists() && candidateManager.canWrite()
-                } catch (_: Throwable) { false }
-
-                if (managerReady) {
-                    candidateManager
-                } else {
-                    val fallbackBase = if (app != null) File(app.filesDir, "hollow_drive")
-                                       else File("/data/user/0/$pkg/files/hollow_drive")
-                    fallbackBase.apply { mkdirs() }
-                }
-            }
-        } else {
-            // Dedicated per-app separate drive
-            val separateExternal = File("/storage/emulated/0/.HollowMount/Drives/$pkg")
-            val separateExternalReady = try {
-                if (!separateExternal.exists()) separateExternal.mkdirs()
-                if (separateExternal.exists() && separateExternal.canWrite()) {
-                    File("/storage/emulated/0/.HollowMount/.nomedia").apply { if (!exists()) createNewFile() }
-                    File("/storage/emulated/0/.HollowMount/Drives/.nomedia").apply { if (!exists()) createNewFile() }
-                    true
-                } else false
-            } catch (_: Throwable) { false }
-
-            if (separateExternalReady) {
-                separateExternal
-            } else {
-                val candidateSeparate = File("/data/user/0/$MODULE_PKG/files/hollow_drives/$pkg")
-                val candidateReady = try {
-                    if (!candidateSeparate.exists()) candidateSeparate.mkdirs()
-                    candidateSeparate.exists() && candidateSeparate.canWrite()
-                } catch (_: Throwable) { false }
-
-                if (candidateReady) {
-                    candidateSeparate
-                } else {
-                    val fallbackBase = if (app != null) File(app.filesDir, "hollow_drives/$pkg")
-                                       else File("/data/user/0/$pkg/files/hollow_drives/$pkg")
-                    fallbackBase.apply { mkdirs() }
-                }
-            }
-        }
-
-        try {
-            val nomedia = File(rootDir, ".nomedia")
-            if (!nomedia.exists()) nomedia.createNewFile()
-        } catch (_: Throwable) {}
-
-        val subDirs = mutableListOf(
-            "DCIM",
-            "DCIM/Camera",
-            "DCIM/Snapchat",
-            "Pictures",
-            "Pictures/Snapchat",
-            "Movies",
-            "Download",
-            "Downloads",
-            "Documents",
-            "Music",
-            "Android/data/$pkg",
-            "Android/media/$pkg"
-        )
-        if (pkg.contains("whatsapp", ignoreCase = true)) {
-            val waPrefix = if (pkg == "com.whatsapp.w4b") "WhatsApp Business" else "WhatsApp"
-            listOf("Images", "Video", "Voice Notes", "Audio", "Documents", "Stickers", "Animated Gifs").forEach { mediaType ->
-                subDirs.add("Android/media/$pkg/$waPrefix/Media/$waPrefix $mediaType")
-                subDirs.add("$waPrefix/Media/$waPrefix $mediaType")
-            }
-        }
-        for (sub in subDirs) {
-            try { File(rootDir, sub).mkdirs() } catch (_: Throwable) {}
-        }
-        return rootDir
+        val rootDir = IsolationRuleManager.getCanonicalDriveRoot(pkg, mode)
+        return IsolationRuleManager.initializeDriveStructure(rootDir, pkg)
     }
 
     private fun redirectPathForApp(
@@ -1692,8 +1907,14 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
         val relative = IsolationRuleManager.extractRelative(norm)
         val sandboxRoot = getOrCreateSandboxRoot(pkg)
-        val targetFile = if (relative.isEmpty()) sandboxRoot else File(sandboxRoot, relative)
-        try { targetFile.parentFile?.mkdirs() } catch (_: Throwable) {}
+        val targetFile = try {
+            IsolationRuleManager.resolveSafeChild(sandboxRoot, relative)
+        } catch (_: SecurityException) {
+            return "/dev/null"
+        }
+        if (rule.mode != IsolationMode.READ_ONLY) {
+            try { targetFile.parentFile?.mkdirs() } catch (_: Throwable) {}
+        }
 
         return targetFile.absolutePath
     }

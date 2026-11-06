@@ -7,17 +7,42 @@ import com.hollow.mount.IsoVaultApp
 import java.io.File
 
 /**
- * Storage isolation rule storage and path helpers.
+ * Central single-source-of-truth for storage isolation rules, canonical drive locations,
+ * and path canonicalization / traversal guards.
  *
- * Rules are published to hooked apps through two channels that only the manager can write:
- * the [com.hollow.mount.isolation.provider.IsoVaultConfigProvider] (live, caller-authenticated) and a
- * world-readable SharedPreferences file read via XSharedPreferences.
+ * All components (FileManagerViewModel, IsoVaultConfigProvider, StorageIsolationHook) resolve
+ * drive paths exclusively through this object so that the Manager and all hooked apps always
+ * read and write from the exact same physical location on Android 10–16.
  */
 object IsolationRuleManager {
 
     const val MODULE_PKG = "com.hollow.mount"
     const val PREFS_NAME = "isovault_rules"
     const val KEY_PICKER_POLICY = "global_picker_policy"
+
+    /**
+     * Canonical single-location storage root under standard public `Download/` collection.
+     * On Android 11–16 (API 30–36), the AOSP FUSE daemon blocks non-privileged apps from traversing
+     * or writing to top-level hidden dot-folders (`/storage/emulated/0/.HollowMount`), whereas
+     * `/storage/emulated/0/Download/HollowMount` resides inside a standard public collection and is
+     * additionally bridged via [com.hollow.mount.isolation.provider.IsoVaultConfigProvider].
+     */
+    const val CANONICAL_BASE_PATH = "/storage/emulated/0/Download/HollowMount"
+    const val HOLLOW_DRIVE_PATH = "$CANONICAL_BASE_PATH/Hollow_Drive"
+    const val SEPARATE_DRIVES_BASE_PATH = "$CANONICAL_BASE_PATH/Drives"
+    const val ENCRYPTED_DRIVES_BASE_PATH = "$CANONICAL_BASE_PATH/EncryptedDrives"
+
+    // Legacy paths migrated automatically on Manager startup
+    const val LEGACY_DOT_BASE_PATH = "/storage/emulated/0/.HollowMount"
+    const val LEGACY_DOT_DRIVE_PATH = "$LEGACY_DOT_BASE_PATH/Hollow_Drive"
+    const val LEGACY_DOT_SEPARATE_PATH = "$LEGACY_DOT_BASE_PATH/Drives"
+
+    private val PACKAGE_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
+
+    private val STANDARD_TOP_LEVEL_DIRS = setOf(
+        "android", "dcim", "pictures", "movies", "music", "download", "downloads",
+        "documents", "alarms", "audiobooks", "notifications", "podcasts", "ringtones", "recordings"
+    )
 
     data class AppRule(
         val packageName: String,
@@ -27,6 +52,114 @@ object IsolationRuleManager {
         val whitelistedFolders: Set<String>,
         val pickerPolicy: PickerPolicy = PickerPolicy.ALLOW
     )
+
+    fun isValidPackageName(pkg: String): Boolean =
+        pkg.isNotEmpty() && pkg.length <= 255 && PACKAGE_REGEX.matches(pkg)
+
+    fun sanitizePackageName(pkg: String): String {
+        val trimmed = pkg.trim()
+        return if (isValidPackageName(trimmed)) trimmed else trimmed.replace(Regex("[^A-Za-z0-9._]"), "_").trim('.')
+    }
+
+    /**
+     * Returns the single canonical physical directory for [pkg] and [mode].
+     * Never falls back to `/data/user/0/<pkg>` so Manager and Hooked Apps never split storage.
+     */
+    fun getCanonicalDriveRoot(pkg: String, mode: IsolationMode): File {
+        return when (mode) {
+            IsolationMode.SHARED_WORKSPACE,
+            IsolationMode.READ_ONLY,
+            IsolationMode.FAKE_EMPTY -> File(HOLLOW_DRIVE_PATH)
+            IsolationMode.SANDBOX_REDIRECT -> File(SEPARATE_DRIVES_BASE_PATH, sanitizePackageName(pkg))
+            IsolationMode.ENCRYPTED_VAULT -> File(ENCRYPTED_DRIVES_BASE_PATH, sanitizePackageName(pkg))
+        }
+    }
+
+    /**
+     * Ensures standard subdirectories and `.nomedia` marker exist inside [driveRoot].
+     */
+    fun initializeDriveStructure(driveRoot: File, pkg: String? = null): File {
+        try {
+            if (!driveRoot.exists()) driveRoot.mkdirs()
+            driveRoot.setReadable(true, false)
+            driveRoot.setWritable(true, false)
+            driveRoot.setExecutable(true, false)
+            File(CANONICAL_BASE_PATH, ".nomedia").apply { if (!exists()) createNewFile() }
+            File(driveRoot, ".nomedia").apply { if (!exists()) createNewFile() }
+
+            val subDirs = mutableListOf(
+                "DCIM",
+                "DCIM/Camera",
+                "DCIM/Snapchat",
+                "Pictures",
+                "Pictures/Snapchat",
+                "Movies",
+                "Download",
+                "Downloads",
+                "Documents",
+                "Music"
+            )
+            if (!pkg.isNullOrBlank() && isValidPackageName(pkg)) {
+                subDirs.add("Android/data/$pkg")
+                subDirs.add("Android/media/$pkg")
+                if (pkg.contains("whatsapp", ignoreCase = true)) {
+                    val waPrefix = if (pkg == "com.whatsapp.w4b") "WhatsApp Business" else "WhatsApp"
+                    listOf("Images", "Video", "Voice Notes", "Audio", "Documents", "Stickers", "Animated Gifs").forEach { mediaType ->
+                        subDirs.add("Android/media/$pkg/$waPrefix/Media/$waPrefix $mediaType")
+                        subDirs.add("$waPrefix/Media/$waPrefix $mediaType")
+                    }
+                }
+            }
+            for (sub in subDirs) {
+                File(driveRoot, sub).apply {
+                    if (!exists()) mkdirs()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return driveRoot
+    }
+
+    /**
+     * Non-destructively migrates any files from legacy `.HollowMount` or internal fallback directories
+     * into the single canonical location (`/storage/emulated/0/Download/HollowMount/...`).
+     */
+    fun migrateLegacyLocationsIfNeeded(context: Context) {
+        try {
+            val canonicalShared = File(HOLLOW_DRIVE_PATH).apply { mkdirs() }
+            val legacySharedCandidates = listOf(
+                File(LEGACY_DOT_DRIVE_PATH),
+                File(context.filesDir, "hollow_drive"),
+                File("/storage/emulated/0/Hollow_Workspace")
+            )
+            for (legacy in legacySharedCandidates) {
+                if (legacy.exists() && legacy.isDirectory && legacy.absolutePath != canonicalShared.absolutePath) {
+                    try {
+                        legacy.copyRecursively(canonicalShared, overwrite = false)
+                    } catch (_: Throwable) {}
+                }
+            }
+
+            val legacyDrivesDirs = listOf(
+                File(LEGACY_DOT_SEPARATE_PATH),
+                File(context.filesDir, "hollow_drives"),
+                File("/storage/emulated/0/Hollow_Drives")
+            )
+            for (parent in legacyDrivesDirs) {
+                if (parent.exists() && parent.isDirectory) {
+                    parent.listFiles()?.forEach { pkgDir ->
+                        if (pkgDir.isDirectory && isValidPackageName(pkgDir.name)) {
+                            val dst = File(SEPARATE_DRIVES_BASE_PATH, pkgDir.name).apply { mkdirs() }
+                            try {
+                                pkgDir.copyRecursively(dst, overwrite = false)
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
 
     fun publishPickerPolicy(policy: PickerPolicy) {
         val app = IsoVaultApp.instanceOrNull() ?: return
@@ -130,12 +263,56 @@ object IsolationRuleManager {
         }
     }
 
+    /**
+     * Detects known tracker/SDK clutter folders OR hidden dot-folders created directly at the
+     * root of external storage.
+     */
     fun isRootPollution(path: String): Boolean {
-        val patterns = listOf("/.tencent", "/.baidu", "/.pdd", "/.snssdk", "/.amap", "/.alipay", "/tencent/", "/baidu/")
-        return patterns.any { path.contains(it, ignoreCase = true) }
+        val patterns = listOf(
+            "/.tencent", "/.baidu", "/.pdd", "/.snssdk", "/.amap", "/.alipay",
+            "/tencent/", "/baidu/", "/.UTSystemConfig", "/.DataStorage"
+        )
+        if (patterns.any { path.contains(it, ignoreCase = true) }) return true
+
+        val rel = extractRelative(path)
+        if (rel.isEmpty()) return false
+        val firstSegment = rel.substringBefore('/')
+        if (firstSegment.startsWith(".") && firstSegment != ".nomedia" && !firstSegment.equals(".HollowMount", ignoreCase = true)) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * True if [path] is an external storage path that should be intercepted and redirected
+     * into the app's virtual drive. Never intercepts paths already inside HollowMount's canonical root.
+     */
+    fun shouldInterceptExternalPath(pkg: String, path: String): Boolean {
+        val norm = path.replace("\\", "/")
+        if (!norm.startsWith("/storage/emulated/0") &&
+            !norm.startsWith("/sdcard") &&
+            !norm.startsWith("/mnt/sdcard") &&
+            !norm.startsWith("/storage/self/primary")
+        ) {
+            return false
+        }
+        if (norm.startsWith(CANONICAL_BASE_PATH) ||
+            norm.contains("/Download/HollowMount") ||
+            norm.contains("/.HollowMount") ||
+            norm.contains("/IsoVault_Sandbox") ||
+            norm.contains("/hollow_drive") ||
+            norm.contains("/hollow_drives") ||
+            norm.contains("/Hollow_Workspace") ||
+            norm.contains("/Hollow_Drives") ||
+            (pkg.isNotBlank() && norm.contains("/Android/data/$pkg"))
+        ) {
+            return false
+        }
+        return true
     }
 
     fun extractRelative(path: String): String {
+        val norm = path.replace("\\", "/")
         val prefixes = listOf(
             "/storage/emulated/0/",
             "/storage/self/primary/",
@@ -143,22 +320,69 @@ object IsolationRuleManager {
             "/mnt/sdcard/"
         )
         for (p in prefixes) {
-            if (path.startsWith(p)) return sanitizeRelative(path.removePrefix(p))
+            if (norm.startsWith(p)) return sanitizeRelative(norm.removePrefix(p))
         }
         val roots = listOf("/storage/emulated/0", "/storage/self/primary", "/sdcard", "/mnt/sdcard")
-        if (roots.any { path == it }) return ""
-        return sanitizeRelative(path.trimStart('/'))
+        if (roots.any { norm == it }) return ""
+        return sanitizeRelative(norm.trimStart('/'))
     }
 
+    /**
+     * Normalizes a relative path, stripping empty segments, `.` and popping `..` so that
+     * the result never starts with `/` or contains `..` traversal components.
+     */
     fun sanitizeRelative(relative: String): String {
+        val norm = relative.replace("\\", "/").replace("\u0000", "")
         val out = ArrayList<String>()
-        for (segment in relative.split('/')) {
-            when (segment) {
+        for (segment in norm.split('/')) {
+            val trimmed = segment.trim()
+            when (trimmed) {
                 "", "." -> Unit
                 ".." -> if (out.isNotEmpty()) out.removeAt(out.size - 1)
-                else -> out.add(segment)
+                else -> out.add(trimmed)
             }
         }
         return out.joinToString("/")
+    }
+
+    /**
+     * Sanitizes a single filename (such as `DISPLAY_NAME` in MediaStore or a user-entered name)
+     * so it can never traverse directories.
+     */
+    fun sanitizeFileName(rawName: String, fallback: String = "unnamed_file"): String {
+        val cleaned = rawName
+            .replace("\\", "_")
+            .replace("/", "_")
+            .replace("\u0000", "")
+            .trim()
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return fallback
+        return cleaned
+    }
+
+    /**
+     * Strictly verifies that [candidate] resolves inside [rootDir] using canonical paths,
+     * preventing both `../` traversal and sibling-prefix bypasses (e.g., `/root_evil` vs `/root`).
+     */
+    fun isPathInsideRoot(rootDir: File, candidate: File): Boolean {
+        return try {
+            val rootCanon = rootDir.canonicalPath.trimEnd(File.separatorChar)
+            val candCanon = candidate.canonicalPath
+            candCanon == rootCanon || candCanon.startsWith("$rootCanon${File.separator}")
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Resolves [relativePath] inside [rootDir] and guarantees via canonical path verification
+     * that the resulting file cannot escape [rootDir].
+     */
+    fun resolveSafeChild(rootDir: File, relativePath: String): File {
+        val cleanRel = sanitizeRelative(relativePath)
+        val candidate = if (cleanRel.isEmpty()) rootDir else File(rootDir, cleanRel)
+        if (!isPathInsideRoot(rootDir, candidate)) {
+            throw SecurityException("Blocked path traversal outside sandbox root: $relativePath")
+        }
+        return candidate
     }
 }

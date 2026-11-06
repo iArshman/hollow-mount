@@ -4,6 +4,7 @@ import com.hollow.mount.isolation.util.HollowResult
 import com.hollow.mount.isolation.util.runHollowCatching
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.file.Files
 import java.security.SecureRandom
 import java.util.UUID
 
@@ -11,10 +12,11 @@ import java.util.UUID
  * DoD 5220.22-M / NIST SP 800-88 compliant secure file shredder.
  *
  * Prevents forensic flash memory and magnetic recovery by:
- * 1. Multi-pass overwrite (Pass 1: Zeros, Pass 2: Cryptographic Randomness).
- * 2. Synchronous hardware flush (fd.sync()).
- * 3. Inode truncation to 0 bytes.
- * 4. Directory entry obfuscation via random UUID rename before deletion.
+ * 1. Symlink guard: unlinks symbolic links directly without following or overwriting external targets.
+ * 2. Multi-pass overwrite (Pass 1: Zeros, Pass 2: Cryptographic Randomness).
+ * 3. Synchronous hardware flush (fd.sync()).
+ * 4. Inode truncation to 0 bytes.
+ * 5. Directory entry obfuscation via random UUID rename before deletion.
  */
 object SecureShredder {
 
@@ -26,10 +28,19 @@ object SecureShredder {
         passes: Int = 2,
         onProgress: ((bytesOverwritten: Long, totalBytes: Long) -> Unit)? = null
     ): HollowResult<Boolean> = runHollowCatching("SecureShredder") {
+        val path = file.toPath()
+        if (Files.isSymbolicLink(path)) {
+            Files.deleteIfExists(path)
+            return@runHollowCatching true
+        }
         if (!file.exists()) return@runHollowCatching false
         if (file.isDirectory) {
             shredDirectoryRecursive(file)
             return@runHollowCatching true
+        }
+
+        if (!file.canWrite()) {
+            file.setWritable(true)
         }
 
         val totalLength = file.length()
@@ -48,7 +59,7 @@ object SecureShredder {
                     val toWrite = minOf(BUFFER_SIZE.toLong(), totalLength - written).toInt()
                     raf.write(buffer, 0, toWrite)
                     written += toWrite
-                    onProgress?.invoke(written / passes, totalLength)
+                    onProgress?.invoke(written / passes.coerceAtLeast(1), totalLength)
                 }
                 fd.sync()
 
@@ -84,8 +95,14 @@ object SecureShredder {
     }
 
     private fun shredDirectoryRecursive(dir: File) {
+        if (Files.isSymbolicLink(dir.toPath())) {
+            Files.deleteIfExists(dir.toPath())
+            return
+        }
         dir.listFiles()?.forEach { child ->
-            if (child.isDirectory) {
+            if (Files.isSymbolicLink(child.toPath())) {
+                Files.deleteIfExists(child.toPath())
+            } else if (child.isDirectory) {
                 shredDirectoryRecursive(child)
             } else {
                 shredFile(child)

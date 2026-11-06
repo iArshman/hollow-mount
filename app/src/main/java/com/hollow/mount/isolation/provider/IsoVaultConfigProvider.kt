@@ -8,22 +8,30 @@ import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
 import com.hollow.mount.IsoVaultApp
 import com.hollow.mount.isolation.model.IsolationMode
 import com.hollow.mount.isolation.model.IsolationRuleManager
 import kotlinx.coroutines.runBlocking
+import java.io.File
+import java.io.FileNotFoundException
 
 /**
- * IPC channel between hooked target apps and the Hollow Mount manager.
+ * Authenticated IPC and Sandbox File-Descriptor Bridge between hooked target apps and Hollow Mount.
  *
- * The provider is exported because hooked apps live in other UIDs, so every request is
- * authenticated by the caller's Binder UID instead of by anything the caller says about itself:
- *
- *  - A storage rule request is only served when the package it names belongs to the calling UID.
- *  - The manager's own UID may query any package.
- *  - There is no file access of any kind. The provider never opens files on behalf of a caller.
+ * Security model:
+ *  1. Every request is authenticated via the kernel's [Binder.getCallingUid]. A caller can ONLY
+ *     query rules or access sandbox files for a package that belongs to its own UID (verified via
+ *     [ android.content.pm.PackageManager.getPackagesForUid ]).
+ *  2. The target app's [IsolationMode] (`SHARED_WORKSPACE`, `SANDBOX_REDIRECT`, `ENCRYPTED_VAULT`,
+ *     `FAKE_EMPTY`, `READ_ONLY`) is loaded authoritatively on the Manager side.
+ *  3. All file operations are jailed inside that package's single canonical drive root via
+ *     [IsolationRuleManager.resolveSafeChild] (canonical path verification prevents `..` and symlink escapes).
+ *  4. Because Hollow Mount holds `MANAGE_EXTERNAL_STORAGE` on Android 11–16, serving sandbox
+ *     [ParcelFileDescriptor]s and directory metadata through this provider guarantees that both
+ *     the Manager and all hooked apps always read and write from the exact same physical location.
  */
 class IsoVaultConfigProvider : ContentProvider() {
 
@@ -34,9 +42,29 @@ class IsoVaultConfigProvider : ContentProvider() {
 
         const val METHOD_CHECK_ISOLATED = "check_isolated"
         const val METHOD_HEARTBEAT = "heartbeat"
+        const val METHOD_STAT_SANDBOX = "stat_sandbox"
+        const val METHOD_LIST_SANDBOX = "list_sandbox"
+        const val METHOD_MKDIR_SANDBOX = "mkdir_sandbox"
+        const val METHOD_CREATE_SANDBOX_FILE = "create_sandbox_file"
+        const val METHOD_DELETE_SANDBOX = "delete_sandbox"
+        const val METHOD_RENAME_SANDBOX = "rename_sandbox"
+        const val METHOD_LIST_MEDIA_SANDBOX = "list_media_sandbox"
 
-        private const val MAX_PACKAGE_LENGTH = 255
-        private val PACKAGE_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
+        private val MEDIA_EXTENSIONS = setOf(
+            "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic",
+            "mp4", "mkv", "3gp", "webm", "avi", "mov",
+            "mp3", "m4a", "wav", "ogg", "aac", "flac"
+        )
+
+        fun buildSandboxFileUri(pkg: String, relativePath: String): Uri {
+            return Uri.Builder()
+                .scheme("content")
+                .authority(AUTHORITY)
+                .appendPath("files")
+                .appendPath(pkg)
+                .appendQueryParameter("rel", IsolationRuleManager.sanitizeRelative(relativePath))
+                .build()
+        }
 
         fun notifyRuleChanged(context: Context, packageName: String) {
             try {
@@ -52,7 +80,7 @@ class IsoVaultConfigProvider : ContentProvider() {
 
     /** True when the Binder caller is allowed to act on [pkg]. */
     private fun callerMayAccess(pkg: String): Boolean {
-        if (pkg.isEmpty() || pkg.length > MAX_PACKAGE_LENGTH || !PACKAGE_REGEX.matches(pkg)) return false
+        if (!IsolationRuleManager.isValidPackageName(pkg)) return false
         val ctx = context ?: return false
         val uid = Binder.getCallingUid()
         if (uid == Process.myUid()) return true
@@ -63,7 +91,7 @@ class IsoVaultConfigProvider : ContentProvider() {
     private data class RuleSnapshot(
         val configured: Boolean,
         val isolated: Boolean,
-        val mode: String,
+        val mode: IsolationMode,
         val whitelist: String,
         val blockPollution: Boolean,
         val pickerPolicy: String
@@ -84,7 +112,7 @@ class IsoVaultConfigProvider : ContentProvider() {
             return RuleSnapshot(
                 configured = true,
                 isolated = config.isIsolated,
-                mode = config.isolationMode.name,
+                mode = config.isolationMode,
                 whitelist = config.whitelistedFolders,
                 blockPollution = config.blockRootPollution,
                 pickerPolicy = globalPickerPolicy()
@@ -94,11 +122,17 @@ class IsoVaultConfigProvider : ContentProvider() {
         val ctx = context
         val prefs = if (ctx != null) IsolationRuleManager.getReadableSharedPrefs(ctx) else null
         val configured = prefs?.getBoolean("${pkg}_configured", false) ?: false
+        val modeName = prefs?.getString("${pkg}_mode", IsolationMode.SHARED_WORKSPACE.name)
+            ?: IsolationMode.SHARED_WORKSPACE.name
+        val parsedMode = try {
+            IsolationMode.valueOf(modeName)
+        } catch (_: Exception) {
+            IsolationMode.SHARED_WORKSPACE
+        }
         return RuleSnapshot(
             configured = configured,
-            // Unconfigured apps that reach the hook are isolated by default.
             isolated = if (configured) prefs?.getBoolean("${pkg}_isolated", true) ?: true else true,
-            mode = prefs?.getString("${pkg}_mode", IsolationMode.SHARED_WORKSPACE.name) ?: IsolationMode.SHARED_WORKSPACE.name,
+            mode = parsedMode,
             whitelist = prefs?.getString("${pkg}_whitelist", "") ?: "",
             blockPollution = prefs?.getBoolean("${pkg}_pollution", true) ?: true,
             pickerPolicy = globalPickerPolicy()
@@ -109,6 +143,70 @@ class IsoVaultConfigProvider : ContentProvider() {
         val ctx = context ?: return "ALLOW"
         return IsolationRuleManager.getReadableSharedPrefs(ctx)
             .getString(IsolationRuleManager.KEY_PICKER_POLICY, "ALLOW") ?: "ALLOW"
+    }
+
+    private fun resolveInitializedDriveRoot(pkg: String, rule: RuleSnapshot): File {
+        val root = IsolationRuleManager.getCanonicalDriveRoot(pkg, rule.mode)
+        return IsolationRuleManager.initializeDriveStructure(root, pkg)
+    }
+
+    private fun isMediaFolderRelative(rel: String): Boolean {
+        val lower = rel.lowercase()
+        return lower == "dcim" || lower.startsWith("dcim/") ||
+            lower == "pictures" || lower.startsWith("pictures/") ||
+            lower == "movies" || lower.startsWith("movies/") ||
+            lower == "music" || lower.startsWith("music/")
+    }
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        val segments = uri.pathSegments
+        if (segments.size < 2 || segments[0] != "files") {
+            throw FileNotFoundException("Invalid sandbox file URI")
+        }
+        val pkg = segments[1]
+        if (!callerMayAccess(pkg)) {
+            throw SecurityException("Caller UID is not authorized for package $pkg")
+        }
+
+        val rule = loadRule(pkg)
+        if (!rule.isolated) {
+            throw FileNotFoundException("Package $pkg is not isolated")
+        }
+
+        val rel = uri.getQueryParameter("rel") ?: ""
+        val cleanRel = IsolationRuleManager.sanitizeRelative(rel)
+        if (cleanRel.isEmpty()) {
+            throw FileNotFoundException("Cannot open root directory as a file")
+        }
+
+        val isWrite = mode.contains("w", ignoreCase = true) || mode.contains("a", ignoreCase = true)
+        if (isWrite && rule.mode == IsolationMode.READ_ONLY) {
+            throw FileNotFoundException("Blocked write in View Only (READ_ONLY) mode: $cleanRel")
+        }
+
+        val ext = cleanRel.substringAfterLast('.', "").lowercase()
+        if (rule.mode == IsolationMode.FAKE_EMPTY && (ext in MEDIA_EXTENSIONS || isMediaFolderRelative(cleanRel))) {
+            throw FileNotFoundException("Media hidden by Blank Gallery (FAKE_EMPTY) mode")
+        }
+
+        val driveRoot = resolveInitializedDriveRoot(pkg, rule)
+        val targetFile = try {
+            IsolationRuleManager.resolveSafeChild(driveRoot, cleanRel)
+        } catch (se: SecurityException) {
+            throw FileNotFoundException(se.message)
+        }
+
+        if (isWrite) {
+            targetFile.parentFile?.mkdirs()
+            if (!targetFile.exists()) {
+                try { targetFile.createNewFile() } catch (_: Throwable) {}
+            }
+        } else if (!targetFile.exists() || !targetFile.isFile) {
+            throw FileNotFoundException("Sandbox file not found: $cleanRel")
+        }
+
+        val pfdMode = ParcelFileDescriptor.parseMode(mode)
+        return ParcelFileDescriptor.open(targetFile, pfdMode)
     }
 
     override fun query(
@@ -129,7 +227,7 @@ class IsoVaultConfigProvider : ContentProvider() {
             arrayOf<Any>(
                 pkg,
                 if (rule.isolated) 1 else 0,
-                rule.mode,
+                rule.mode.name,
                 rule.whitelist,
                 if (rule.blockPollution) 1 else 0,
                 if (rule.configured && !rule.isolated) 1 else 0
@@ -143,7 +241,7 @@ class IsoVaultConfigProvider : ContentProvider() {
 
         if (method == METHOD_HEARTBEAT || method == "ping") {
             result.putBoolean("alive", true)
-            result.putInt("version", 3)
+            result.putInt("version", 4)
             result.putLong("timestamp", System.currentTimeMillis())
             return result
         }
@@ -154,16 +252,218 @@ class IsoVaultConfigProvider : ContentProvider() {
             return result
         }
 
+        val rule = loadRule(pkg)
+        val driveRoot = resolveInitializedDriveRoot(pkg, rule)
+
         when (method) {
             METHOD_CHECK_ISOLATED -> {
-                val rule = loadRule(pkg)
                 result.putBoolean("isConfigured", rule.configured)
                 result.putBoolean("isIsolated", rule.isolated)
                 result.putBoolean("explicitlyDisabled", rule.configured && !rule.isolated)
-                result.putString("mode", rule.mode)
+                result.putString("mode", rule.mode.name)
                 result.putString("whitelistedFolders", rule.whitelist)
                 result.putBoolean("blockPollution", rule.blockPollution)
                 result.putString("pickerPolicy", rule.pickerPolicy)
+                result.putString("canonicalDrivePath", driveRoot.absolutePath)
+            }
+
+            METHOD_STAT_SANDBOX -> {
+                val rel = IsolationRuleManager.sanitizeRelative(extras?.getString("rel") ?: "")
+                val ext = rel.substringAfterLast('.', "").lowercase()
+                if (rule.mode == IsolationMode.FAKE_EMPTY && rel.isNotEmpty() && (ext in MEDIA_EXTENSIONS || isMediaFolderRelative(rel))) {
+                    result.putBoolean("exists", false)
+                    result.putBoolean("isDirectory", false)
+                    result.putBoolean("isFile", false)
+                    result.putLong("length", 0L)
+                    result.putBoolean("canRead", false)
+                    result.putBoolean("canWrite", false)
+                    return result
+                }
+                val target = try {
+                    IsolationRuleManager.resolveSafeChild(driveRoot, rel)
+                } catch (_: SecurityException) {
+                    result.putBoolean("exists", false)
+                    return result
+                }
+                result.putBoolean("exists", target.exists())
+                result.putBoolean("isDirectory", target.isDirectory)
+                result.putBoolean("isFile", target.isFile)
+                result.putLong("length", if (target.isFile) target.length() else 0L)
+                result.putLong("lastModified", target.lastModified())
+                result.putBoolean("canRead", target.exists() && target.canRead())
+                result.putBoolean("canWrite", rule.mode != IsolationMode.READ_ONLY)
+            }
+
+            METHOD_LIST_SANDBOX -> {
+                val rel = IsolationRuleManager.sanitizeRelative(extras?.getString("rel") ?: "")
+                if (rule.mode == IsolationMode.FAKE_EMPTY && isMediaFolderRelative(rel)) {
+                    result.putStringArray("names", emptyArray())
+                    return result
+                }
+                val target = try {
+                    IsolationRuleManager.resolveSafeChild(driveRoot, rel)
+                } catch (_: SecurityException) {
+                    result.putStringArray("names", emptyArray())
+                    return result
+                }
+                val names = if (target.exists() && target.isDirectory) {
+                    target.list()?.filter { name ->
+                        if (rule.mode == IsolationMode.FAKE_EMPTY) {
+                            val ext = name.substringAfterLast('.', "").lowercase()
+                            ext !in MEDIA_EXTENSIONS
+                        } else true
+                    }?.toTypedArray() ?: emptyArray()
+                } else emptyArray()
+                result.putStringArray("names", names)
+            }
+
+            METHOD_MKDIR_SANDBOX -> {
+                if (rule.mode == IsolationMode.READ_ONLY) {
+                    result.putBoolean("ok", false)
+                    return result
+                }
+                val rel = IsolationRuleManager.sanitizeRelative(extras?.getString("rel") ?: "")
+                val target = try {
+                    IsolationRuleManager.resolveSafeChild(driveRoot, rel)
+                } catch (_: SecurityException) {
+                    result.putBoolean("ok", false)
+                    return result
+                }
+                val ok = if (target.exists()) target.isDirectory else target.mkdirs()
+                result.putBoolean("ok", ok)
+                result.putString("path", target.absolutePath)
+            }
+
+            METHOD_CREATE_SANDBOX_FILE -> {
+                if (rule.mode == IsolationMode.READ_ONLY) {
+                    result.putBoolean("ok", false)
+                    return result
+                }
+                val rel = IsolationRuleManager.sanitizeRelative(extras?.getString("rel") ?: "")
+                if (rel.isEmpty()) {
+                    result.putBoolean("ok", false)
+                    return result
+                }
+                val target = try {
+                    IsolationRuleManager.resolveSafeChild(driveRoot, rel)
+                } catch (_: SecurityException) {
+                    result.putBoolean("ok", false)
+                    return result
+                }
+                target.parentFile?.mkdirs()
+                val ok = try {
+                    if (!target.exists()) target.createNewFile() else true
+                } catch (_: Throwable) {
+                    false
+                }
+                result.putBoolean("ok", ok)
+                result.putString("path", target.absolutePath)
+            }
+
+            METHOD_DELETE_SANDBOX -> {
+                if (rule.mode == IsolationMode.READ_ONLY) {
+                    result.putBoolean("ok", false)
+                    return result
+                }
+                val rel = IsolationRuleManager.sanitizeRelative(extras?.getString("rel") ?: "")
+                if (rel.isEmpty()) {
+                    result.putBoolean("ok", false)
+                    return result
+                }
+                val target = try {
+                    IsolationRuleManager.resolveSafeChild(driveRoot, rel)
+                } catch (_: SecurityException) {
+                    result.putBoolean("ok", false)
+                    return result
+                }
+                val ok = try { target.delete() } catch (_: Throwable) { false }
+                result.putBoolean("ok", ok)
+            }
+
+            METHOD_RENAME_SANDBOX -> {
+                if (rule.mode == IsolationMode.READ_ONLY) {
+                    result.putBoolean("ok", false)
+                    return result
+                }
+                val fromRel = IsolationRuleManager.sanitizeRelative(extras?.getString("fromRel") ?: "")
+                val toRel = IsolationRuleManager.sanitizeRelative(extras?.getString("toRel") ?: "")
+                if (fromRel.isEmpty() || toRel.isEmpty()) {
+                    result.putBoolean("ok", false)
+                    return result
+                }
+                try {
+                    val src = IsolationRuleManager.resolveSafeChild(driveRoot, fromRel)
+                    val dst = IsolationRuleManager.resolveSafeChild(driveRoot, toRel)
+                    dst.parentFile?.mkdirs()
+                    val ok = src.renameTo(dst)
+                    result.putBoolean("ok", ok)
+                    result.putString("path", dst.absolutePath)
+                } catch (_: SecurityException) {
+                    result.putBoolean("ok", false)
+                }
+            }
+
+            METHOD_LIST_MEDIA_SANDBOX -> {
+                if (rule.mode == IsolationMode.FAKE_EMPTY) {
+                    result.putStringArrayList("relPaths", arrayListOf())
+                    result.putLongArray("sizes", LongArray(0))
+                    result.putLongArray("modifieds", LongArray(0))
+                    return result
+                }
+                val filterType = extras?.getString("filterType") ?: "all"
+                val searchDirs = listOf(
+                    File(driveRoot, "DCIM"),
+                    File(driveRoot, "Pictures"),
+                    File(driveRoot, "Movies"),
+                    File(driveRoot, "Download"),
+                    File(driveRoot, "Downloads"),
+                    File(driveRoot, "Music"),
+                    File(driveRoot, "Android/media/$pkg"),
+                    driveRoot
+                )
+                val seen = HashSet<String>()
+                val found = mutableListOf<File>()
+                for (dir in searchDirs) {
+                    if (dir.exists()) {
+                        dir.walkTopDown()
+                            .maxDepth(5)
+                            .filter { f ->
+                                val ext = f.extension.lowercase()
+                                f.isFile &&
+                                    !f.name.startsWith(".") &&
+                                    ext in MEDIA_EXTENSIONS &&
+                                    seen.add(f.absolutePath)
+                            }
+                            .filter { f ->
+                                val ext = f.extension.lowercase()
+                                when (filterType) {
+                                    "image" -> ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic")
+                                    "video" -> ext in setOf("mp4", "mkv", "3gp", "webm", "avi", "mov")
+                                    "audio" -> ext in setOf("mp3", "m4a", "wav", "ogg", "aac", "flac")
+                                    else -> true
+                                }
+                            }
+                            .take(200)
+                            .forEach { found.add(it) }
+                    }
+                }
+                found.sortByDescending { it.lastModified() }
+                val relPaths = ArrayList<String>(found.size)
+                val sizes = LongArray(found.size)
+                val modifieds = LongArray(found.size)
+                found.forEachIndexed { idx, file ->
+                    val rel = try {
+                        file.relativeTo(driveRoot).path.replace("\\", "/")
+                    } catch (_: Throwable) {
+                        file.name
+                    }
+                    relPaths.add(rel)
+                    sizes[idx] = file.length()
+                    modifieds[idx] = file.lastModified()
+                }
+                result.putStringArrayList("relPaths", relPaths)
+                result.putLongArray("sizes", sizes)
+                result.putLongArray("modifieds", modifieds)
             }
 
             else -> result.putString("error", "unknown_method")

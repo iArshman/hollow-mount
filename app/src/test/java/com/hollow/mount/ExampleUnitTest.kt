@@ -2,20 +2,26 @@ package com.hollow.mount
 
 import com.hollow.mount.isolation.crypto.AesVaultCipher
 import com.hollow.mount.isolation.crypto.MasterKeyProvider
+import com.hollow.mount.isolation.crypto.SecureShredder
+import com.hollow.mount.isolation.model.IsolationMode
 import com.hollow.mount.isolation.model.IsolationRuleManager
 import com.hollow.mount.isolation.mount.FileKind
 import com.hollow.mount.isolation.mount.kindOf
 import com.hollow.mount.isolation.mount.parseListing
 import com.hollow.mount.isolation.mount.shellQuote
+import com.hollow.mount.isolation.util.HollowResult
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -48,6 +54,10 @@ class ExampleUnitTest {
 
     private fun randomBytes(size: Int) = ByteArray(size).also { SecureRandom().nextBytes(it) }
 
+    // =========================================================================
+    // 1. Encryption & Key Wrapping Tests (AesVaultCipher)
+    // =========================================================================
+
     @Test
     fun cipherRoundTripsText() {
         val plain = "IsoVault confidential storage content".toByteArray(Charsets.UTF_8)
@@ -67,9 +77,14 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun encryptingTwiceGivesDifferentCiphertext() {
+    fun encryptingTwiceGivesDifferentCiphertextAndUniqueNonces() {
         val plain = randomBytes(1000)
-        assertFalse(AesVaultCipher.encrypt(plain).contentEquals(AesVaultCipher.encrypt(plain)))
+        val seenHeaders = HashSet<String>()
+        repeat(200) {
+            val enc = AesVaultCipher.encrypt(plain)
+            val headerHex = enc.copyOfRange(0, 32).joinToString("") { "%02x".format(it) }
+            assertTrue("Duplicate header/nonce detected", seenHeaders.add(headerHex))
+        }
     }
 
     @Test
@@ -89,8 +104,60 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun wrongMasterKeyIsRejected() {
+        val encrypted = AesVaultCipher.encrypt("Top secret payload".toByteArray())
+        // Rotate to a completely different master key
+        AesVaultCipher.setKeyProvider(SoftwareKeyProvider())
+        assertDecryptFails(encrypted)
+    }
+
+    @Test
     fun foreignDataIsRejected() {
         assertDecryptFails("definitely not an isovault file".toByteArray())
+    }
+
+    @Test
+    fun atomicFileEncryptAndDecryptPreservesContent() {
+        val tempDir = Files.createTempDirectory("hollow_cipher_test").toFile()
+        try {
+            val sourceFile = File(tempDir, "document.txt")
+            val encFile = File(tempDir, "document.txt.isov")
+            val decFile = File(tempDir, "document_dec.txt")
+            val original = randomBytes(150_000)
+            sourceFile.writeBytes(original)
+
+            AesVaultCipher.encryptFile(sourceFile, encFile)
+            assertTrue(AesVaultCipher.isEncryptedIsoVaultFile(encFile))
+            assertFalse(encFile.readBytes().contentEquals(original))
+
+            AesVaultCipher.decryptFile(encFile, decFile)
+            assertFalse(AesVaultCipher.isEncryptedIsoVaultFile(decFile))
+            assertArrayEquals(original, decFile.readBytes())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    // =========================================================================
+    // 2. Canonical Storage, Isolation Rules & Path Traversal Tests
+    // =========================================================================
+
+    @Test
+    fun canonicalDriveRootsUnifySharedAndIsolateSeparateApps() {
+        val whatsappShared = IsolationRuleManager.getCanonicalDriveRoot("com.whatsapp", IsolationMode.SHARED_WORKSPACE)
+        val telegramShared = IsolationRuleManager.getCanonicalDriveRoot("org.telegram.messenger", IsolationMode.SHARED_WORKSPACE)
+        assertEquals(IsolationRuleManager.HOLLOW_DRIVE_PATH, whatsappShared.absolutePath)
+        assertEquals(whatsappShared.absolutePath, telegramShared.absolutePath)
+
+        val whatsappSeparate = IsolationRuleManager.getCanonicalDriveRoot("com.whatsapp", IsolationMode.SANDBOX_REDIRECT)
+        val telegramSeparate = IsolationRuleManager.getCanonicalDriveRoot("org.telegram.messenger", IsolationMode.SANDBOX_REDIRECT)
+        assertNotEquals(whatsappSeparate.absolutePath, telegramSeparate.absolutePath)
+        assertTrue(whatsappSeparate.absolutePath.startsWith(IsolationRuleManager.SEPARATE_DRIVES_BASE_PATH))
+        assertTrue(telegramSeparate.absolutePath.startsWith(IsolationRuleManager.SEPARATE_DRIVES_BASE_PATH))
+
+        val whatsappEncrypted = IsolationRuleManager.getCanonicalDriveRoot("com.whatsapp", IsolationMode.ENCRYPTED_VAULT)
+        assertTrue(whatsappEncrypted.absolutePath.startsWith(IsolationRuleManager.ENCRYPTED_DRIVES_BASE_PATH))
+        assertNotEquals(whatsappSeparate.absolutePath, whatsappEncrypted.absolutePath)
     }
 
     @Test
@@ -104,10 +171,97 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun sanitizeFileNameStripsTraversalAndNullBytes() {
+        assertEquals("___evil.jpg".replace("___", ".._.._"), IsolationRuleManager.sanitizeFileName("../../evil.jpg"))
+        assertEquals("foo_bar_payload.png", IsolationRuleManager.sanitizeFileName("foo\\bar\\payload.png"))
+        assertEquals("clean.txt", IsolationRuleManager.sanitizeFileName("clean\u0000.txt"))
+        assertEquals("unnamed_file", IsolationRuleManager.sanitizeFileName(".."))
+        assertEquals("unnamed_file", IsolationRuleManager.sanitizeFileName("."))
+    }
+
+    @Test
+    fun isPathInsideRootBlocksSiblingPrefixAndParentTraversal() {
+        val tempBase = Files.createTempDirectory("hollow_jail_test").toFile()
+        try {
+            val root = File(tempBase, "Hollow_Drive").apply { mkdirs() }
+            val siblingAttack = File(tempBase, "Hollow_Drive_evil/pwn.sh")
+            val parentAttack = File(root, "../../etc/passwd")
+            val validChild = File(root, "Pictures/photo.jpg")
+
+            assertTrue(IsolationRuleManager.isPathInsideRoot(root, root))
+            assertTrue(IsolationRuleManager.isPathInsideRoot(root, validChild))
+            assertFalse("Sibling prefix bypass must be rejected", IsolationRuleManager.isPathInsideRoot(root, siblingAttack))
+            assertFalse("Parent traversal must be rejected", IsolationRuleManager.isPathInsideRoot(root, parentAttack))
+
+            val resolved = IsolationRuleManager.resolveSafeChild(root, "../../Pictures/./cat.png")
+            assertEquals(File(root, "Pictures/cat.png").canonicalPath, resolved.canonicalPath)
+        } finally {
+            tempBase.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun shouldInterceptExternalPathIgnoresCanonicalHollowMountRoots() {
+        assertTrue(IsolationRuleManager.shouldInterceptExternalPath("com.whatsapp", "/storage/emulated/0/DCIM/Camera/IMG_001.jpg"))
+        assertTrue(IsolationRuleManager.shouldInterceptExternalPath("com.whatsapp", "/sdcard/Pictures/Screenshots/shot.png"))
+        assertFalse(
+            "Canonical HollowMount path must not be re-intercepted",
+            IsolationRuleManager.shouldInterceptExternalPath(
+                "com.whatsapp",
+                "/storage/emulated/0/Download/HollowMount/Hollow_Drive/Pictures/a.jpg"
+            )
+        )
+        assertFalse(
+            "App-private Android/data path must not be intercepted",
+            IsolationRuleManager.shouldInterceptExternalPath(
+                "com.whatsapp",
+                "/storage/emulated/0/Android/data/com.whatsapp/files/log.txt"
+            )
+        )
+    }
+
+    @Test
     fun rootPollutionFoldersAreRecognised() {
         assertTrue(IsolationRuleManager.isRootPollution("/sdcard/.tencent/ad_tracker"))
         assertFalse(IsolationRuleManager.isRootPollution("/sdcard/DCIM/Camera/photo.jpg"))
+        assertFalse(IsolationRuleManager.isRootPollution("/sdcard/.HollowMount/Hollow_Drive"))
     }
+
+    // =========================================================================
+    // 3. Secure Shredder Tests (Symlink Guard & Read-Only Handling)
+    // =========================================================================
+
+    @Test
+    fun secureShredderShredsReadOnlyFilesAndProtectsSymlinkTargets() {
+        val tempDir = Files.createTempDirectory("hollow_shred_test").toFile()
+        try {
+            // 1. Read-only file shredding
+            val roFile = File(tempDir, "readonly_secret.txt")
+            roFile.writeText("Sensitive financial record 1234567890")
+            roFile.setReadOnly()
+            val roResult = SecureShredder.shredFile(roFile)
+            assertTrue(roResult is HollowResult.Success && roResult.data)
+            assertFalse("Read-only file should be deleted after shredding", roFile.exists())
+
+            // 2. Symlink protection: shredding a symlink must NOT overwrite its target
+            val outsideTarget = File(tempDir, "outside_protected.txt")
+            outsideTarget.writeText("DO_NOT_DESTROY_THIS_TARGET")
+            val symlinkFile = File(tempDir, "evil_symlink.txt")
+            Files.createSymbolicLink(symlinkFile.toPath(), outsideTarget.toPath())
+
+            val symResult = SecureShredder.shredFile(symlinkFile)
+            assertTrue(symResult is HollowResult.Success && symResult.data)
+            assertFalse("Symlink itself should be unlinked", Files.exists(symlinkFile.toPath()))
+            assertTrue("Target file must still exist", outsideTarget.exists())
+            assertEquals("DO_NOT_DESTROY_THIS_TARGET", outsideTarget.readText())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    // =========================================================================
+    // 4. Root Shell Quoting & Listing Parser Tests
+    // =========================================================================
 
     @Test
     fun shellQuoteKeepsHostileNamesInsideOneWord() {

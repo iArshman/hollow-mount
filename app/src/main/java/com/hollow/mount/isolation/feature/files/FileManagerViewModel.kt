@@ -11,6 +11,8 @@ import androidx.lifecycle.viewModelScope
 import com.hollow.mount.IsoVaultApp
 import com.hollow.mount.isolation.crypto.AesVaultCipher
 import com.hollow.mount.isolation.data.entity.VaultFileItem
+import com.hollow.mount.isolation.model.IsolationMode
+import com.hollow.mount.isolation.model.IsolationRuleManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -142,78 +144,31 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private val lockerDir = File(application.filesDir, "locker").apply { mkdirs() }
 
     companion object {
-        const val SHARED_ROOT_PATH = "/storage/emulated/0/.HollowMount"
-        const val SHARED_DRIVE_PATH = "/storage/emulated/0/.HollowMount/Hollow_Drive"
-        const val SEPARATE_DRIVES_BASE_PATH = "/storage/emulated/0/.HollowMount/Drives"
-
-        private fun ensureWorldAccessibleDir(dir: File, rootCeiling: File? = null) {
-            try {
-                if (!dir.exists()) dir.mkdirs()
-                var cursor: File? = dir
-                while (cursor != null) {
-                    cursor.setReadable(true, false)
-                    cursor.setWritable(true, false)
-                    cursor.setExecutable(true, false)
-                    if (rootCeiling != null && cursor.absolutePath == rootCeiling.absolutePath) break
-                    cursor = cursor.parentFile
-                }
-            } catch (_: Throwable) {}
-        }
+        const val SHARED_ROOT_PATH = IsolationRuleManager.CANONICAL_BASE_PATH
+        const val SHARED_DRIVE_PATH = IsolationRuleManager.HOLLOW_DRIVE_PATH
+        const val SEPARATE_DRIVES_BASE_PATH = IsolationRuleManager.SEPARATE_DRIVES_BASE_PATH
 
         fun resolveHollowDriveRoot(context: android.content.Context): File {
-            val sharedBase = File(SHARED_ROOT_PATH)
-            val sharedDrive = File(SHARED_DRIVE_PATH)
-            val canUseShared = try {
-                if (!sharedDrive.exists()) sharedDrive.mkdirs()
-                if (sharedDrive.exists() && sharedDrive.canWrite()) {
-                    File(sharedBase, ".nomedia").apply { if (!exists()) createNewFile() }
-                    true
-                } else {
-                    false
-                }
+            IsolationRuleManager.migrateLegacyLocationsIfNeeded(context)
+            val canonicalDrive = IsolationRuleManager.getCanonicalDriveRoot(
+                pkg = context.packageName,
+                mode = com.hollow.mount.isolation.model.IsolationMode.SHARED_WORKSPACE
+            )
+            val canUseCanonical = try {
+                if (!canonicalDrive.exists()) canonicalDrive.mkdirs()
+                canonicalDrive.exists() && canonicalDrive.canWrite()
             } catch (_: Throwable) {
                 false
             }
 
-            val privateFallback = File(context.filesDir, "hollow_drive")
-            val activeDir = if (canUseShared) {
-                // Migrate any files previously placed in private app-internal hollow_drive so hooked apps can see them
-                try {
-                    if (privateFallback.exists() && privateFallback.isDirectory) {
-                        privateFallback.copyRecursively(sharedDrive, overwrite = false)
-                    }
-                } catch (_: Throwable) {}
-                sharedDrive
+            val activeDir = if (canUseCanonical) {
+                IsolationRuleManager.initializeDriveStructure(canonicalDrive)
             } else {
-                ensureWorldAccessibleDir(privateFallback, context.dataDir)
-                privateFallback
+                // Only used in JVM/Robolectric test environments where /storage/emulated/0 does not exist
+                File(context.filesDir, "hollow_drive").apply { mkdirs() }
             }
 
-            try {
-                val noMedia = File(activeDir, ".nomedia")
-                if (!noMedia.exists()) noMedia.createNewFile()
-            } catch (_: Throwable) {}
-
-            // Auto-migrate any legacy items from public storage into Hollow Drive
-            try {
-                val legacy = File("/storage/emulated/0/Hollow_Workspace")
-                if (legacy.exists() && legacy.isDirectory) {
-                    legacy.copyRecursively(activeDir, overwrite = false)
-                    legacy.deleteRecursively()
-                }
-            } catch (_: Throwable) {}
-
             listOf(
-                "DCIM",
-                "DCIM/Camera",
-                "DCIM/Snapchat",
-                "Pictures",
-                "Pictures/Snapchat",
-                "Movies",
-                "Download",
-                "Downloads",
-                "Documents",
-                "Music",
                 "Archives",
                 "Notes",
                 "Decrypted"
@@ -221,74 +176,39 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             return activeDir
         }
 
-        fun resolveSeparateAppDriveRoot(context: android.content.Context, packageName: String): File {
-            val sharedBase = File(SHARED_ROOT_PATH)
-            val sharedAppDrive = File("$SEPARATE_DRIVES_BASE_PATH/$packageName")
-            val canUseShared = try {
-                if (!sharedAppDrive.exists()) sharedAppDrive.mkdirs()
-                if (sharedAppDrive.exists() && sharedAppDrive.canWrite()) {
-                    File(sharedBase, ".nomedia").apply { if (!exists()) createNewFile() }
-                    File(SEPARATE_DRIVES_BASE_PATH, ".nomedia").apply { if (!exists()) createNewFile() }
-                    true
-                } else {
-                    false
+        fun resolveSeparateAppDriveRoot(
+            context: android.content.Context,
+            packageName: String,
+            mode: IsolationMode? = null
+        ): File {
+            IsolationRuleManager.migrateLegacyLocationsIfNeeded(context)
+            val resolvedMode = mode ?: run {
+                val prefs = IsolationRuleManager.getReadableSharedPrefs(context)
+                val saved = prefs.getString("${packageName}_mode", IsolationMode.SANDBOX_REDIRECT.name)
+                try {
+                    IsolationMode.valueOf(saved ?: IsolationMode.SANDBOX_REDIRECT.name)
+                } catch (_: Exception) {
+                    IsolationMode.SANDBOX_REDIRECT
                 }
+            }
+            val effectiveMode = if (resolvedMode == IsolationMode.ENCRYPTED_VAULT) {
+                IsolationMode.ENCRYPTED_VAULT
+            } else {
+                IsolationMode.SANDBOX_REDIRECT
+            }
+            val canonicalAppDrive = IsolationRuleManager.getCanonicalDriveRoot(packageName, effectiveMode)
+            val canUseCanonical = try {
+                if (!canonicalAppDrive.exists()) canonicalAppDrive.mkdirs()
+                canonicalAppDrive.exists() && canonicalAppDrive.canWrite()
             } catch (_: Throwable) {
                 false
             }
 
-            val privateFallback = File(context.filesDir, "hollow_drives/$packageName")
-            val vaultVolumeFallback = File(context.filesDir, "vaults/$packageName/storage")
-            val activeDir = if (canUseShared) {
-                try {
-                    if (privateFallback.exists() && privateFallback.isDirectory) {
-                        privateFallback.copyRecursively(sharedAppDrive, overwrite = false)
-                    }
-                    if (vaultVolumeFallback.exists() && vaultVolumeFallback.isDirectory) {
-                        vaultVolumeFallback.copyRecursively(sharedAppDrive, overwrite = false)
-                    }
-                } catch (_: Throwable) {}
-                sharedAppDrive
+            return if (canUseCanonical) {
+                IsolationRuleManager.initializeDriveStructure(canonicalAppDrive, packageName)
             } else {
-                ensureWorldAccessibleDir(privateFallback, context.dataDir)
-                privateFallback
+                File(context.filesDir, "hollow_drives/${IsolationRuleManager.sanitizePackageName(packageName)}").apply { mkdirs() }
             }
-
-            try {
-                val noMedia = File(activeDir, ".nomedia")
-                if (!noMedia.exists()) noMedia.createNewFile()
-            } catch (_: Throwable) {}
-
-            try {
-                val legacy = File("/storage/emulated/0/Hollow_Drives/$packageName")
-                if (legacy.exists() && legacy.isDirectory) {
-                    legacy.copyRecursively(activeDir, overwrite = false)
-                    legacy.deleteRecursively()
-                }
-            } catch (_: Throwable) {}
-
-            val subDirs = mutableListOf(
-                "DCIM",
-                "DCIM/Camera",
-                "DCIM/Snapchat",
-                "Pictures",
-                "Movies",
-                "Download",
-                "Downloads",
-                "Documents",
-                "Music",
-                "Android/data/$packageName",
-                "Android/media/$packageName"
-            )
-            if (packageName.contains("whatsapp", ignoreCase = true)) {
-                val waPrefix = if (packageName == "com.whatsapp.w4b") "WhatsApp Business" else "WhatsApp"
-                listOf("Images", "Video", "Voice Notes", "Audio", "Documents", "Stickers", "Animated Gifs").forEach { mediaType ->
-                    subDirs.add("Android/media/$packageName/$waPrefix/Media/$waPrefix $mediaType")
-                    subDirs.add("$waPrefix/Media/$waPrefix $mediaType")
-                }
-            }
-            subDirs.forEach { sub -> try { File(activeDir, sub).mkdirs() } catch (_: Throwable) {} }
-            return activeDir
         }
     }
 
@@ -1105,15 +1025,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 val parent = zipFile.parentFile ?: File(_uiState.value.currentPath)
                 val outFolder = uniqueDestination(parent, zipFile.nameWithoutExtension.ifBlank { "Extracted" })
                 outFolder.mkdirs()
-                val canonicalOutRoot = outFolder.canonicalPath
-
                 var extractedCount = 0
                 ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
                     var entry: ZipEntry? = zis.nextEntry
                     while (entry != null) {
                         val outFile = File(outFolder, entry.name)
-                        // Zip-Slip guard
-                        if (!outFile.canonicalPath.startsWith(canonicalOutRoot)) {
+                        // Strict canonical Zip-Slip guard (prevents both ../ and sibling-prefix bypasses)
+                        if (!IsolationRuleManager.isPathInsideRoot(outFolder, outFile)) {
                             throw SecurityException("Blocked Zip-Slip path traversal: ${entry.name}")
                         }
                         if (entry.isDirectory) {
