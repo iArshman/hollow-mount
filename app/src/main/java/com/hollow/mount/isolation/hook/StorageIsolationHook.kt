@@ -279,6 +279,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         Log.i(TAG, "[IsoVault] Activating full isolation for $pkg (Mode: ${rule.mode})")
 
         try {
+            try { android.system.Os.umask(0) } catch (_: Throwable) {}
             attachMediaStoreAndProviderHooks(lpparam, pkg)
             attachPickerInterceptorHooks(lpparam, pkg)
             attachSnapchatAndGallerySqliteHooks(lpparam, pkg)
@@ -374,11 +375,12 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 val explicitlyDisabled = prefs.getBoolean("${pkg}_explicitly_disabled", false)
                 val isolated = prefs.getBoolean("${pkg}_isolated", true) && !explicitlyDisabled
                 val modeStr = prefs.getString("${pkg}_mode", "SHARED_WORKSPACE") ?: "SHARED_WORKSPACE"
-                val mode = try { IsolationMode.valueOf(modeStr) } catch (_: Exception) { IsolationMode.SHARED_WORKSPACE }
+                val mode = IsolationMode.fromStoredName(modeStr, IsolationMode.SHARED_WORKSPACE)
                 val pollution = prefs.getBoolean("${pkg}_pollution", true)
                 val whitelistStr = prefs.getString("${pkg}_whitelist", "") ?: ""
                 val whitelist = whitelistStr.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
-                val picker = parsePickerPolicy(prefs.getString(IsolationRuleManager.KEY_PICKER_POLICY, null))
+                val allowPicker = prefs.getBoolean("${pkg}_picker_allow", true)
+                val picker = if (allowPicker) PickerPolicy.ALLOW else PickerPolicy.BLOCK
                 return IsolationRuleManager.AppRule(pkg, isolated, mode, pollution, whitelist, picker)
             }
         } catch (_: Throwable) {}
@@ -397,7 +399,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val explicitlyDisabled = bundle.getBoolean("explicitlyDisabled", false)
                     val isolated = bundle.getBoolean("isIsolated", true) && !explicitlyDisabled
                     val modeStr = bundle.getString("mode", "SHARED_WORKSPACE") ?: "SHARED_WORKSPACE"
-                    val mode = try { IsolationMode.valueOf(modeStr) } catch (_: Exception) { IsolationMode.SHARED_WORKSPACE }
+                    val mode = IsolationMode.fromStoredName(modeStr, IsolationMode.SHARED_WORKSPACE)
                     val pollution = bundle.getBoolean("blockPollution", true)
                     val whitelistStr = bundle.getString("whitelistedFolders", "") ?: ""
                     val whitelist = whitelistStr.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
@@ -625,7 +627,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 try {
                     dir.walkTopDown()
                         .onEnter { d -> !IsolationRuleManager.shouldSkipMediaScanDirectory(d, sandboxRoot) }
-                        .maxDepth(5)
+                        .maxDepth(8)
                         .filter { f ->
                             IsolationRuleManager.shouldIncludeMediaFile(f, sandboxRoot) &&
                                 isMediaFile(f)
@@ -1119,8 +1121,28 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val resolvedTarget = targetFile ?: run {
                         val rawRelPath = values?.getAsString(MediaStore.MediaColumns.RELATIVE_PATH)
                             ?: values?.getAsString("relative_path")
-                            ?: defaultFolder
-                        val cleanRelPath = IsolationRuleManager.sanitizeRelative(rawRelPath).ifEmpty { defaultFolder }
+                        val defaultForPkg = if (pkg.contains("whatsapp", ignoreCase = true) && !isDownload && !isAudio) {
+                            val waPrefix = if (pkg == "com.whatsapp.w4b") "WhatsApp Business" else "WhatsApp"
+                            val waType = if (isVideo) "Video" else "Images"
+                            "Android/media/$pkg/$waPrefix/Media/$waPrefix $waType"
+                        } else {
+                            defaultFolder
+                        }
+                        val cleanRelPath = if (rawRelPath.isNullOrBlank()) {
+                            defaultForPkg
+                        } else {
+                            val san = IsolationRuleManager.sanitizeRelative(rawRelPath).ifEmpty { defaultForPkg }
+                            if (pkg.contains("whatsapp", ignoreCase = true) &&
+                                (san.equals("Pictures", ignoreCase = true) ||
+                                    san.equals("Pictures/WhatsApp", ignoreCase = true) ||
+                                    san.equals("DCIM", ignoreCase = true) ||
+                                    san.equals("DCIM/Camera", ignoreCase = true))
+                            ) {
+                                defaultForPkg
+                            } else {
+                                san
+                            }
+                        }
                         val rawName = values?.getAsString(MediaStore.MediaColumns.DISPLAY_NAME)
                             ?: values?.getAsString("_display_name")
                             ?: "media_${System.currentTimeMillis()}.$defaultExt"
@@ -1129,14 +1151,24 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             .ifEmpty { "media_${System.currentTimeMillis()}.$defaultExt" }
                         val displayName = if (safeName.contains('.')) safeName else "$safeName.$defaultExt"
 
-                        // If the app (e.g. WhatsApp) already wrote this exact filename into its Android/media/<pkg>
-                        // gallery folder and is now registering it in MediaStore, reuse that file instead of
-                        // creating a duplicate second copy in Pictures/.
+                        // If the app (e.g. WhatsApp) already wrote this file (or just captured a photo within the last
+                        // 4 seconds) into its Android/media/<pkg> gallery folder and is now registering it in MediaStore,
+                        // reuse that file instead of creating a duplicate second copy.
+                        val nowMs = System.currentTimeMillis()
                         val existingInAppMedia = File(sandboxRoot, "Android/media/$pkg").takeIf { it.exists() }
                             ?.walkTopDown()
                             ?.onEnter { d -> !IsolationRuleManager.shouldSkipMediaScanDirectory(d, sandboxRoot) }
-                            ?.maxDepth(5)
-                            ?.firstOrNull { f -> f.isFile && f.name.equals(displayName, ignoreCase = true) && f.length() > 0L }
+                            ?.maxDepth(8)
+                            ?.filter { f ->
+                                f.isFile &&
+                                    f.length() > 0L &&
+                                    IsolationRuleManager.shouldIncludeMediaFile(f, sandboxRoot) &&
+                                    (f.name.equals(displayName, ignoreCase = true) ||
+                                        (pkg.contains("whatsapp", ignoreCase = true) &&
+                                            f.extension.equals(defaultExt, ignoreCase = true) &&
+                                            kotlin.math.abs(nowMs - f.lastModified()) <= 4000L))
+                            }
+                            ?.maxByOrNull { it.lastModified() }
 
                         existingInAppMedia ?: IsolationRuleManager.resolveSafeChild(sandboxRoot, "$cleanRelPath/$displayName")
                     }
@@ -1159,7 +1191,23 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         )
                     }
 
-                    val virtualId = registerSandboxMedia(resolvedTarget)
+                    val virtualId = computeDeterministicMediaId(resolvedTarget)
+                    val relCheck = try {
+                        resolvedTarget.relativeTo(sandboxRoot).path.replace("\\", "/")
+                    } catch (_: Throwable) {
+                        IsolationRuleManager.extractRelative(resolvedTarget.absolutePath)
+                    }
+                    val isExcludedFolder = relCheck.split('/').dropLast(1).any { seg ->
+                        val s = seg.trim()
+                        s.startsWith(".") ||
+                            s.equals("Sent", ignoreCase = true) ||
+                            s.equals("Private", ignoreCase = true) ||
+                            s.contains("Stickers", ignoreCase = true) ||
+                            s.contains("Voice Notes", ignoreCase = true)
+                    }
+                    if (!isExcludedFolder) {
+                        registerSandboxMedia(resolvedTarget)
+                    }
                     val vol = if (uriStrLower.contains("external_primary")) "external_primary" else "external"
                     val resultUriStr = when {
                         isVideo -> "content://media/$vol/video/media/$virtualId"
@@ -1972,12 +2020,46 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             XposedHelpers.findAndHookMethod(File::class.java, "listFiles", FileFilter::class.java, listFilesHook)
         } catch (_: Throwable) {}
 
-        // 6. View Only (READ_ONLY) write-block hooks + inner vault permission relaxer
+        // 6. View Only (READ_ONLY) write-block hooks + inner vault permission relaxer + cross-context rename copy
         val readOnlyWriteGuardHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (isHandlingHook.get() == true) return
                 val file = param.thisObject as? File ?: return
                 val path = file.path
+                val methodName = param.method.name
+                if (methodName == "renameTo") {
+                    val dest = param.args.firstOrNull() as? File ?: return
+                    val destPath = dest.path
+                    if (isSandboxOrInterceptedPath(pkg, path) || isSandboxOrInterceptedPath(pkg, destPath)) {
+                        val rule = resolveRuleForPackage(pkg)
+                        if (rule.isIsolated && rule.mode == IsolationMode.READ_ONLY) {
+                            param.result = false
+                            return
+                        }
+                    }
+                    // If moving from private /data/user or /data/data into the vault, copy + delete
+                    // so the destination file inherits media_rw_data_file SELinux label and 0666 mode
+                    // instead of carrying over the private app_data_file SELinux label.
+                    if ((path.startsWith("/data/user/") || path.startsWith("/data/data/")) &&
+                        (destPath.contains("/.HollowMount") || destPath.contains("/.hollow_mount"))
+                    ) {
+                        isHandlingHook.set(true)
+                        try {
+                            dest.parentFile?.mkdirs()
+                            file.inputStream().use { inp ->
+                                dest.outputStream().use { out -> inp.copyTo(out) }
+                            }
+                            file.delete()
+                            val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                            IsolationRuleManager.makeWorldAccessibleInVault(dest, sandboxRoot)
+                            param.result = true
+                        } catch (_: Throwable) {
+                        } finally {
+                            isHandlingHook.set(false)
+                        }
+                        return
+                    }
+                }
                 if (isSandboxOrInterceptedPath(pkg, path)) {
                     val rule = resolveRuleForPackage(pkg)
                     if (rule.isIsolated && rule.mode == IsolationMode.READ_ONLY && !isWhitelisted(path, rule.whitelistedFolders)) {
@@ -2112,7 +2194,13 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         return
                     }
                     if (isWrite) {
-                        try { targetFile.parentFile?.mkdirs() } catch (_: Throwable) {}
+                        try {
+                            targetFile.parentFile?.mkdirs()
+                            targetFile.parentFile?.let { IsolationRuleManager.makeWorldAccessibleInVault(it, sandboxRoot) }
+                        } catch (_: Throwable) {}
+                        if (param.args.size >= 3 && param.args[2] is Int) {
+                            param.args[2] = 438 // 0666 so created files in vault are readable by Hollow Mount File Manager
+                        }
                     }
                     param.args[0] = targetFile.absolutePath
                 } finally {
@@ -2190,6 +2278,133 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         try {
             val blockGuardOsClass = XposedHelpers.findClass("libcore.io.BlockGuardOs", null)
             XposedBridge.hookAllMethods(blockGuardOsClass, "open", nativeOpenHook)
+
+            // Hook single-path BlockGuardOs methods (stat, lstat, access, mkdir, remove, unlink)
+            val osSinglePathHook = object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (isHandlingHook.get() == true) return
+                    val path = param.args.firstOrNull() as? String ?: return
+                    val methodName = param.method.name
+                    val isMutating = methodName == "mkdir" || methodName == "remove" || methodName == "unlink"
+                    if (!isSandboxOrInterceptedPath(pkg, path)) return
+
+                    isHandlingHook.set(true)
+                    try {
+                        val rule = resolveRuleForPackage(pkg)
+                        if (!rule.isIsolated || isWhitelisted(path, rule.whitelistedFolders)) return
+                        if (isMutating && rule.mode == IsolationMode.READ_ONLY) {
+                            param.throwable = android.system.ErrnoException(methodName, android.system.OsConstants.EACCES)
+                            return
+                        }
+                        val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                        val targetFile = try {
+                            resolveSandboxTargetForPath(sandboxRoot, path)
+                        } catch (_: SecurityException) {
+                            param.throwable = android.system.ErrnoException(methodName, android.system.OsConstants.EACCES)
+                            return
+                        }
+                        param.args[0] = targetFile.absolutePath
+                        if (methodName == "mkdir" && param.args.size >= 2 && param.args[1] is Int) {
+                            param.args[1] = 511 // 0777
+                        }
+                    } finally {
+                        isHandlingHook.set(false)
+                    }
+                }
+
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (isHandlingHook.get() == true || param.throwable != null) return
+                    if (param.method.name != "mkdir") return
+                    val path = param.args.firstOrNull() as? String ?: return
+                    if (!path.contains("/.HollowMount") && !path.contains("/.hollow_mount")) return
+                    isHandlingHook.set(true)
+                    try {
+                        val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                        IsolationRuleManager.makeWorldAccessibleInVault(File(path), sandboxRoot)
+                    } catch (_: Throwable) {
+                    } finally {
+                        isHandlingHook.set(false)
+                    }
+                }
+            }
+            for (m in listOf("stat", "lstat", "access", "mkdir", "remove", "unlink")) {
+                XposedBridge.hookAllMethods(blockGuardOsClass, m, osSinglePathHook)
+            }
+
+            // Hook BlockGuardOs.rename(oldPath, newPath) for WhatsApp/Telegram media downloads & camera saves
+            val osRenameHook = object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (isHandlingHook.get() == true) return
+                    val oldPath = param.args.getOrNull(0) as? String ?: return
+                    val newPath = param.args.getOrNull(1) as? String ?: return
+                    val interceptOld = isSandboxOrInterceptedPath(pkg, oldPath)
+                    val interceptNew = isSandboxOrInterceptedPath(pkg, newPath)
+                    if (!interceptOld && !interceptNew) return
+
+                    isHandlingHook.set(true)
+                    try {
+                        val rule = resolveRuleForPackage(pkg)
+                        if (!rule.isIsolated) return
+                        if (rule.mode == IsolationMode.READ_ONLY) {
+                            param.throwable = android.system.ErrnoException("rename", android.system.OsConstants.EACCES)
+                            return
+                        }
+                        val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                        val resolvedOld = if (interceptOld && !isWhitelisted(oldPath, rule.whitelistedFolders)) {
+                            resolveSandboxTargetForPath(sandboxRoot, oldPath).absolutePath
+                        } else {
+                            oldPath
+                        }
+                        val resolvedNew = if (interceptNew && !isWhitelisted(newPath, rule.whitelistedFolders)) {
+                            val t = resolveSandboxTargetForPath(sandboxRoot, newPath)
+                            try { t.parentFile?.mkdirs() } catch (_: Throwable) {}
+                            t.absolutePath
+                        } else {
+                            newPath
+                        }
+                        param.args[0] = resolvedOld
+                        param.args[1] = resolvedNew
+
+                        // If moving from private /data/user or /data/data into the vault, copy + delete
+                        // so the new file in the vault inherits media_rw_data_file SELinux label and 0666 mode.
+                        if ((resolvedOld.startsWith("/data/user/") || resolvedOld.startsWith("/data/data/")) &&
+                            (resolvedNew.contains("/.HollowMount") || resolvedNew.contains("/.hollow_mount"))
+                        ) {
+                            val srcFile = File(resolvedOld)
+                            val dstFile = File(resolvedNew)
+                            if (srcFile.exists() && srcFile.isFile) {
+                                dstFile.parentFile?.mkdirs()
+                                srcFile.inputStream().use { inp ->
+                                    dstFile.outputStream().use { out -> inp.copyTo(out) }
+                                }
+                                srcFile.delete()
+                                IsolationRuleManager.makeWorldAccessibleInVault(dstFile, sandboxRoot)
+                                param.result = null
+                            }
+                        }
+                    } catch (_: SecurityException) {
+                        param.throwable = android.system.ErrnoException("rename", android.system.OsConstants.EACCES)
+                    } catch (_: Throwable) {
+                    } finally {
+                        isHandlingHook.set(false)
+                    }
+                }
+
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (isHandlingHook.get() == true || param.throwable != null) return
+                    val newPath = param.args.getOrNull(1) as? String ?: return
+                    if (!newPath.contains("/.HollowMount") && !newPath.contains("/.hollow_mount")) return
+                    isHandlingHook.set(true)
+                    try {
+                        val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                        IsolationRuleManager.makeWorldAccessibleInVault(File(newPath), sandboxRoot)
+                    } catch (_: Throwable) {
+                    } finally {
+                        isHandlingHook.set(false)
+                    }
+                }
+            }
+            XposedBridge.hookAllMethods(blockGuardOsClass, "rename", osRenameHook)
 
             // Virtualize /proc/self/fd/<fd> readlink so WhatsApp sees clean /storage/emulated/0/<rel> paths
             val readlinkHook = object : XC_MethodHook() {
@@ -2312,6 +2527,39 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         try {
             XposedBridge.hookAllMethods(Environment::class.java, "isExternalStorageEmulated", emulatedTrueHook)
             XposedBridge.hookAllMethods(Environment::class.java, "isExternalStorageRemovable", removableFalseHook)
+        } catch (_: Throwable) {}
+
+        // Redirect Context.getExternalMediaDirs() -> sandboxRoot/Android/media/<pkg> so WhatsApp & Telegram
+        // always write their Android/media/<pkg> tree into the isolated vault drive.
+        val externalMediaDirsHook = object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (isHandlingHook.get() == true) return
+                if (isVolumeMounted()) return
+                isHandlingHook.set(true)
+                try {
+                    val rule = resolveRuleForPackage(pkg)
+                    if (!rule.isIsolated) return
+                    val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                    val mediaDir = IsolationRuleManager.resolveSafeChild(sandboxRoot, "Android/media/$pkg")
+                    if (rule.mode != IsolationMode.READ_ONLY && !mediaDir.exists()) {
+                        try {
+                            mediaDir.mkdirs()
+                            IsolationRuleManager.makeWorldAccessibleInVault(mediaDir, sandboxRoot)
+                        } catch (_: Throwable) {}
+                    }
+                    param.result = arrayOf(mediaDir)
+                } catch (_: Throwable) {
+                } finally {
+                    isHandlingHook.set(false)
+                }
+            }
+        }
+        try {
+            val contextImplClass = XposedHelpers.findClass("android.app.ContextImpl", lpparam.classLoader)
+            XposedBridge.hookAllMethods(contextImplClass, "getExternalMediaDirs", externalMediaDirsHook)
+        } catch (_: Throwable) {}
+        try {
+            XposedBridge.hookAllMethods(android.content.ContextWrapper::class.java, "getExternalMediaDirs", externalMediaDirsHook)
         } catch (_: Throwable) {}
     }
 

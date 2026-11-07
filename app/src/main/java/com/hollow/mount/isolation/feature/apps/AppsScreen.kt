@@ -29,13 +29,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,7 +52,9 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import java.io.File
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -401,16 +403,11 @@ fun AppsScreen(
         ) {
             AppIsolationDetailContent(
                 appInfo = appInfo,
-                blockRootPollution = cfg?.blockRootPollution ?: true,
-                encryptMediaOnly = cfg?.encryptMediaOnly ?: false,
+                encryptMediaOnly = cfg?.encryptMediaOnly ?: true,
                 whitelistedFolders = cfg?.whitelistedFolders ?: "",
                 onUpdateMode = { mode -> viewModel.updateAppIsolationMode(appInfo.packageName, mode) },
-                onTogglePollution = { block -> viewModel.updateRootPollution(appInfo.packageName, block) },
                 onToggleEncryptMediaOnly = { redirect -> viewModel.updateEncryptMediaOnly(appInfo.packageName, redirect) },
-                onUpdateWhitelist = { whitelist -> viewModel.updateWhitelistedFolders(appInfo.packageName, whitelist) },
-                onAttachVolume = { viewModel.attachVolume(appInfo.packageName) },
-                onDetachVolume = { viewModel.detachVolume(appInfo.packageName) },
-                onPurgeVault = { viewModel.purgeVaultForPackage(appInfo.packageName) }
+                onUpdateWhitelist = { whitelist -> viewModel.updateWhitelistedFolders(appInfo.packageName, whitelist) }
             )
         }
     }
@@ -516,19 +513,21 @@ fun AppItemCard(
 @Composable
 fun AppIsolationDetailContent(
     appInfo: InstalledAppInfo,
-    blockRootPollution: Boolean,
     encryptMediaOnly: Boolean,
     whitelistedFolders: String,
     onUpdateMode: (IsolationMode) -> Unit,
-    onTogglePollution: (Boolean) -> Unit,
     onToggleEncryptMediaOnly: (Boolean) -> Unit,
-    onUpdateWhitelist: (String) -> Unit,
-    onAttachVolume: () -> Unit,
-    onDetachVolume: () -> Unit,
-    onPurgeVault: () -> Unit
+    onUpdateWhitelist: (String) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    var whitelistText by remember { mutableStateOf(whitelistedFolders) }
+    var showFolderBrowserDialog by remember { mutableStateOf(false) }
+    val selectedFolders = remember(whitelistedFolders) {
+        whitelistedFolders
+            .split(',')
+            .map { it.trim().trim('/') }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
 
     Column(
         modifier = Modifier
@@ -624,46 +623,7 @@ fun AppIsolationDetailContent(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Storage Clutter Block
-        Card(
-            colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainerLow),
-            shape = RoundedCornerShape(16.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Keep phone storage clean",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        color = scheme.onSurface,
-                        fontFamily = JakartaFontFamily
-                    )
-                    Text(
-                        text = "Stop this app from creating clutter folders on your phone",
-                        fontSize = 12.sp,
-                        color = scheme.onSurfaceVariant,
-                        fontFamily = JakartaFontFamily
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Switch(
-                    checked = blockRootPollution,
-                    onCheckedChange = { onTogglePollution(it) }
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Per-App System Photo & File Picker Sandbox
+        // Per-App System Photo & File Picker Sandbox (ON by default)
         Card(
             colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainerLow),
             shape = RoundedCornerShape(16.dp),
@@ -689,7 +649,7 @@ fun AppIsolationDetailContent(
                         text = if (encryptMediaOnly)
                             "Selected media is copied directly to this app's private sandbox"
                         else
-                            "Standard access to system media files",
+                            "Blocked • App can only access files inside its isolated drive",
                         fontSize = 12.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
@@ -706,53 +666,379 @@ fun AppIsolationDetailContent(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        OutlinedTextField(
-            value = whitelistText,
-            onValueChange = {
-                whitelistText = it
-                onUpdateWhitelist(it)
-            },
-            label = { Text("Allowed shared folders (optional)", fontSize = 12.sp) },
-            placeholder = { Text("e.g. Download, Music", fontSize = 13.sp) },
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Clickable Allowed Shared Folders Card (Opens Folder Browser & Toggle Sheet)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainerLow),
+            shape = RoundedCornerShape(16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showFolderBrowserDialog = true }
+                .testTag("card_allowed_shared_folders")
         ) {
-            Button(
-                onClick = onAttachVolume,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.weight(1f)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp)
             ) {
-                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Mount", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-
-            OutlinedButton(
-                onClick = onDetachVolume,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Unmount", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
-
-            OutlinedButton(
-                onClick = onPurgeVault,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
-                border = BorderStroke(1.dp, scheme.error.copy(alpha = 0.4f)),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(imageVector = Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Clear", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(scheme.primaryContainer)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Folder,
+                            contentDescription = null,
+                            tint = scheme.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Allowed shared folders",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            color = scheme.onSurface,
+                            fontFamily = JakartaFontFamily
+                        )
+                        Text(
+                            text = if (selectedFolders.isEmpty()) {
+                                "Tap to browse phone folders and toggle access on/off"
+                            } else {
+                                "${selectedFolders.size} enabled: ${selectedFolders.joinToString(", ")}"
+                            },
+                            fontSize = 12.sp,
+                            color = if (selectedFolders.isEmpty()) scheme.onSurfaceVariant else scheme.primary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            fontFamily = JakartaFontFamily
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = "Browse folders",
+                    tint = scheme.onSurfaceVariant
+                )
             }
         }
     }
+
+    if (showFolderBrowserDialog) {
+        SharedFoldersBrowserDialog(
+            appName = appInfo.appName,
+            selectedFolders = selectedFolders,
+            onToggleFolder = { folderRelPath, enabled ->
+                val updated = selectedFolders.toMutableSet()
+                val clean = folderRelPath.trim().trim('/')
+                if (enabled) {
+                    updated.add(clean)
+                } else {
+                    updated.remove(clean)
+                }
+                onUpdateWhitelist(updated.joinToString(", "))
+            },
+            onDismiss = { showFolderBrowserDialog = false }
+        )
+    }
+}
+
+private val STANDARD_SHARED_ROOT_FOLDERS = listOf(
+    "Download",
+    "DCIM",
+    "Pictures",
+    "Movies",
+    "Music",
+    "Documents",
+    "Recordings",
+    "Podcasts",
+    "Audiobooks",
+    "Notifications",
+    "Ringtones",
+    "Alarms"
+)
+
+private val STANDARD_SUBFOLDERS_BY_PARENT = mapOf(
+    "DCIM" to listOf("Camera", "Screenshots"),
+    "Pictures" to listOf("Screenshots", "WhatsApp", "Telegram", "Snapchat"),
+    "Movies" to listOf("WhatsApp", "Telegram"),
+    "Music" to listOf("WhatsApp Audio")
+)
+
+private fun listPhoneFoldersAtRelativePath(relPath: String): List<String> {
+    val cleanRel = relPath.trim().trim('/')
+    val baseDir = if (cleanRel.isEmpty()) {
+        File("/storage/emulated/0")
+    } else {
+        File("/storage/emulated/0", cleanRel)
+    }
+
+    val folderNames = linkedSetOf<String>()
+    if (cleanRel.isEmpty()) {
+        folderNames.addAll(STANDARD_SHARED_ROOT_FOLDERS)
+    } else {
+        STANDARD_SUBFOLDERS_BY_PARENT[cleanRel]?.let { folderNames.addAll(it) }
+    }
+
+    try {
+        baseDir.listFiles()?.forEach { child ->
+            if (child.isDirectory &&
+                !child.name.startsWith(".") &&
+                !child.name.equals("Android", ignoreCase = true)
+            ) {
+                folderNames.add(child.name)
+            }
+        }
+    } catch (_: Throwable) {
+    }
+
+    return folderNames.sortedWith(String.CASE_INSENSITIVE_ORDER)
+}
+
+@Composable
+private fun SharedFoldersBrowserDialog(
+    appName: String,
+    selectedFolders: Set<String>,
+    onToggleFolder: (String, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    var currentRelPath by remember { mutableStateOf("") }
+    val foldersInCurrentDir = remember(currentRelPath) {
+        listPhoneFoldersAtRelativePath(currentRelPath)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
+        containerColor = scheme.surface,
+        title = {
+            Column {
+                Text(
+                    text = "Allowed Shared Folders",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    fontFamily = JakartaFontFamily,
+                    color = scheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Toggle ON any phone folder you want $appName to access directly.",
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceVariant,
+                    fontFamily = JakartaFontFamily
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(400.dp)
+            ) {
+                // Breadcrumb / Back Navigation Bar
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(scheme.surfaceContainerLow)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    if (currentRelPath.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                val lastSlash = currentRelPath.lastIndexOf('/')
+                                currentRelPath = if (lastSlash >= 0) {
+                                    currentRelPath.substring(0, lastSlash)
+                                } else {
+                                    ""
+                                }
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Up folder",
+                                tint = scheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Folder,
+                            contentDescription = null,
+                            tint = scheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+
+                    Text(
+                        text = if (currentRelPath.isEmpty()) {
+                            "Phone Storage (/storage/emulated/0)"
+                        } else {
+                            "Phone Storage / ${currentRelPath.replace("/", " / ")}"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontFamily = JakartaFontFamily
+                    )
+                }
+
+                if (selectedFolders.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(selectedFolders.toList(), key = { it }) { enabledRel ->
+                            FilterChip(
+                                selected = true,
+                                onClick = { onToggleFolder(enabledRel, false) },
+                                label = {
+                                    Text(
+                                        text = enabledRel,
+                                        fontSize = 11.sp,
+                                        fontFamily = JakartaFontFamily
+                                    )
+                                },
+                                trailingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Disable $enabledRel",
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                },
+                                shape = RoundedCornerShape(50)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                if (foldersInCurrentDir.isEmpty()) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No subfolders in this folder",
+                            fontSize = 13.sp,
+                            color = scheme.onSurfaceVariant,
+                            fontFamily = JakartaFontFamily
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        items(foldersInCurrentDir, key = { it }) { folderName ->
+                            val folderRel = if (currentRelPath.isEmpty()) {
+                                folderName
+                            } else {
+                                "$currentRelPath/$folderName"
+                            }
+                            val isEnabled = selectedFolders.any { it.equals(folderRel, ignoreCase = true) }
+
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isEnabled) {
+                                        scheme.primaryContainer.copy(alpha = 0.35f)
+                                    } else {
+                                        scheme.surfaceContainerLow
+                                    }
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isEnabled) scheme.primary.copy(alpha = 0.5f) else scheme.outlineVariant
+                                ),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { currentRelPath = folderRel }
+                                            .padding(vertical = 4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Folder,
+                                            contentDescription = null,
+                                            tint = if (isEnabled) scheme.primary else scheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = folderName,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 14.sp,
+                                                color = scheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                fontFamily = JakartaFontFamily
+                                            )
+                                            Text(
+                                                text = if (isEnabled) "Allowed • Tap name to open subfolders" else "Tap name to open subfolders",
+                                                fontSize = 11.sp,
+                                                color = if (isEnabled) scheme.primary else scheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                fontFamily = JakartaFontFamily
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.width(8.dp))
+
+                                    Switch(
+                                        checked = isEnabled,
+                                        onCheckedChange = { checked ->
+                                            onToggleFolder(folderRel, checked)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(50)
+            ) {
+                Text("Done", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
 }

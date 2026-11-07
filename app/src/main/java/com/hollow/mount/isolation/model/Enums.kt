@@ -15,11 +15,6 @@ enum class IsolationMode(
         description = "Assigns this app its own Separate Drive that appears below Hollow Drive in Files like an SD card.",
         badge = "Separate Drive"
     ),
-    ENCRYPTED_VAULT(
-        title = "Encrypted Separate Drive",
-        description = "Assigns this app an AES-256 encrypted Separate Drive below Hollow Drive in Files.",
-        badge = "Encrypted Drive"
-    ),
     FAKE_EMPTY(
         title = "Blank Gallery",
         description = "Shows an empty gallery and folder list so your personal media stays unseen.",
@@ -29,7 +24,19 @@ enum class IsolationMode(
         title = "View Only",
         description = "Stops the app from creating extra clutter or hidden folders on your phone.",
         badge = "View Only"
-    )
+    );
+
+    companion object {
+        fun fromStoredName(name: String?, fallback: IsolationMode = SHARED_WORKSPACE): IsolationMode {
+            if (name.isNullOrBlank()) return fallback
+            if (name == "ENCRYPTED_VAULT") return SANDBOX_REDIRECT
+            return try {
+                valueOf(name)
+            } catch (_: Exception) {
+                fallback
+            }
+        }
+    }
 }
 
 enum class MountEngineStatus {

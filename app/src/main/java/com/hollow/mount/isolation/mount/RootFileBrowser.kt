@@ -29,7 +29,14 @@ object RootFileBrowser {
         require(PACKAGE_REGEX.matches(packageName)) { "Invalid package name" }
         return when (source) {
             FileSource.VOLUME -> MountManager.volumeDir(context, packageName).absolutePath
-            FileSource.SANDBOX -> "/data/user/0/$packageName/files/hollow_drive"
+            FileSource.SANDBOX -> {
+                val sep = File("${RootStorageShield.MASTER_DRIVES_BASE}/$packageName")
+                if (sep.exists() && (sep.list()?.isNotEmpty() == true)) {
+                    sep.absolutePath
+                } else {
+                    RootStorageShield.MASTER_HOLLOW_DRIVE
+                }
+            }
         }
     }
 
@@ -43,13 +50,11 @@ object RootFileBrowser {
         val expectedBase = when (source) {
             // The parent of the volume folder is owned by the manager, so the app cannot redirect it.
             FileSource.VOLUME -> shellQuote(File(context.filesDir.canonicalPath, "vaults/$packageName/storage").path)
-            // The app owns files/hollow_drive, so it is compared against the trusted anchor
-            // /data/user/0/<pkg>: a symlink planted anywhere below it changes the resolved path.
-            FileSource.SANDBOX -> "\"\$(realpath /data/user/0/$packageName 2>/dev/null)\"" + shellQuote("/files/hollow_drive")
+            FileSource.SANDBOX -> shellQuote(base)
         }
         val want = if (rel.isEmpty()) "\"\$RB\"" else "\"\$RB\"" + shellQuote("/$rel")
         return "RB=\$(realpath ${shellQuote(base)} 2>/dev/null) || { echo 'Nothing here yet.' >&2; exit 4; }\n" +
-            "EXP=$expectedBase\n" +
+            "EXP=\$(realpath $expectedBase 2>/dev/null || echo $expectedBase)\n" +
             "[ \"\$RB\" = \"\$EXP\" ] || { echo 'Storage folder was redirected, refused.' >&2; exit 7; }\n" +
             "WANT=$want\n" +
             "R=\$(realpath ${shellQuote(if (rel.isEmpty()) base else "$base/$rel")} 2>/dev/null) || { echo 'Not found.' >&2; exit 4; }\n" +

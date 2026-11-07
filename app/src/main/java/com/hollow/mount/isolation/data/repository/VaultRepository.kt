@@ -25,7 +25,7 @@ sealed interface VaultPreviewResult {
 }
 
 class VaultRepository(
-    private val context: Context,
+    val context: Context,
     private val dao: IsolationDao
 ) {
     companion object {

@@ -58,6 +58,7 @@ enum class FileCategory {
     IMAGE,
     VIDEO,
     AUDIO,
+    APK,
     ARCHIVE,
     CODE_OR_TEXT,
     PDF_OR_DOC,
@@ -97,6 +98,7 @@ data class StorageBreakdown(
     val videosBytes: Long = 0L,
     val audioBytes: Long = 0L,
     val docsAndCodeBytes: Long = 0L,
+    val apksBytes: Long = 0L,
     val archivesBytes: Long = 0L,
     val encryptedVaultBytes: Long = 0L
 )
@@ -118,6 +120,7 @@ data class FileManagerUiState(
     val activeRoot: StorageRootType = StorageRootType.WORKSPACE,
     val activeSeparateDrivePkg: String? = null,
     val activeDriveTitle: String = "Hollow Drive",
+    val activeCategoryFilter: Set<FileCategory>? = null,
     val rootPath: String = "",
     val currentPath: String = "",
     val breadcrumbs: List<BreadcrumbSegment> = emptyList(),
@@ -178,24 +181,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         fun resolveSeparateAppDriveRoot(
             context: android.content.Context,
             packageName: String,
-            mode: IsolationMode? = null
+            @Suppress("UNUSED_PARAMETER") mode: IsolationMode? = null
         ): File {
             try { context.getExternalFilesDir(null) } catch (_: Throwable) {}
-            val resolvedMode = mode ?: run {
-                val prefs = IsolationRuleManager.getReadableSharedPrefs(context)
-                val saved = prefs.getString("${packageName}_mode", IsolationMode.SANDBOX_REDIRECT.name)
-                try {
-                    IsolationMode.valueOf(saved ?: IsolationMode.SANDBOX_REDIRECT.name)
-                } catch (_: Exception) {
-                    IsolationMode.SANDBOX_REDIRECT
-                }
-            }
-            val effectiveMode = if (resolvedMode == IsolationMode.ENCRYPTED_VAULT) {
-                IsolationMode.ENCRYPTED_VAULT
-            } else {
-                IsolationMode.SANDBOX_REDIRECT
-            }
-            val canonicalAppDrive = IsolationRuleManager.getCanonicalDriveRoot(packageName, effectiveMode)
+            val canonicalAppDrive = IsolationRuleManager.getCanonicalDriveRoot(packageName, IsolationMode.SANDBOX_REDIRECT)
             val canUseCanonical = try {
                 if (!canonicalAppDrive.exists()) canonicalAppDrive.mkdirs()
                 canonicalAppDrive.exists() && canonicalAppDrive.canWrite()
@@ -235,9 +224,23 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     state
                 }
             }
-            ensureStarterWorkspaceFiles()
+            removeLegacyDummyFiles()
             refreshDirectory()
             refreshStorageBreakdown()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.hollow.mount.isolation.mount.RootStorageShield.mountEpoch.collect { epoch ->
+                if (epoch > 0L) {
+                    val canonicalDrive = IsolationRuleManager.getCanonicalDriveRoot(
+                        pkg = ctx.packageName,
+                        mode = IsolationMode.SHARED_WORKSPACE
+                    )
+                    IsolationRuleManager.initializeDriveStructure(canonicalDrive)
+                    removeLegacyDummyFiles()
+                    refreshDirectory()
+                    refreshStorageBreakdown()
+                }
+            }
         }
     }
 
@@ -245,86 +248,36 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         _notice.value = null
     }
 
-    private fun ensureStarterWorkspaceFiles() {
+    private fun removeLegacyDummyFiles() {
         val root = workspaceRoot
-        val marker = File(root, ".workspace_seeded_v1")
-        if (marker.exists()) return
         try {
-            val docsDir = File(root, "Documents").apply { mkdirs() }
-            File(root, "Pictures").mkdirs()
-            File(root, "DCIM/Camera").mkdirs()
-            File(root, "Movies").mkdirs()
-            File(root, "Music").mkdirs()
-            val downloadsDir = File(root, "Downloads").apply { mkdirs() }
-            File(root, "Download").mkdirs()
-            val archivesDir = File(root, "Archives").apply { mkdirs() }
-            val scriptsDir = File(root, "Scripts").apply { mkdirs() }
-            val notesDir = File(root, "Notes").apply { mkdirs() }
-            File(root, "Decrypted").mkdirs()
-
-            File(docsDir, "Hollow_Drive_Guide.md").writeText(
-                """
-                # Hollow Drive (Default Shared Virtual Storage)
-                
-                ## 1. How Hollow Drive Works
-                - By default, every isolated app connects to **Hollow Drive** as its virtual `/storage/emulated/0` and Camera Roll.
-                - Photos, videos, downloads, and documents placed in Hollow Drive are accessible to your isolated apps while your real phone storage stays completely hidden.
-                - When you assign an app to a **Separate App Drive**, it appears right below Hollow Drive in Files like an SD card volume.
-                """.trimIndent()
+            val dummyPaths = listOf(
+                ".workspace_seeded_v1",
+                "Documents/Hollow_Drive_Guide.md",
+                "Documents/isolation_policy.json",
+                "Scripts/verify_mounts.sh",
+                "Notes/Recovery_Checklist.txt",
+                "Downloads/Audit_Report_Sample.csv",
+                "Archives/Starter_Templates.zip",
+                "Pictures/.seeded_v1",
+                "Pictures/Camera Roll/Alpine_Dawn_Sanctuary.png",
+                "Pictures/Camera Roll/Golden_Dunes_Horizon.png",
+                "Pictures/Camera Roll/Field_Notes_Manifest.txt",
+                "Pictures/Private Snaps/Encrypted_Topology_01.png",
+                "Pictures/Private Snaps/Midnight_ Botanical.png",
+                "Pictures/Security Art/Vault_Cipher_Keycard.png",
+                "Pictures/Screenshots/Mount_Namespace_Audit.png"
             )
-
-            File(docsDir, "isolation_policy.json").writeText(
-                """
-                {
-                  "schemaVersion": 3,
-                  "defaultDrive": "Hollow Drive (Shared Virtual Storage)",
-                  "cipher": "AES-256-GCM",
-                  "keystoreBacked": true,
-                  "defaultRules": {
-                    "blockRootPollution": true,
-                    "hideCameraRoll": true,
-                    "whitelistedDirs": ["Download", "Music"]
-                  }
-                }
-                """.trimIndent()
-            )
-
-            File(scriptsDir, "verify_mounts.sh").writeText(
-                """
-                #!/system/bin/sh
-                # Hollow Namespace Diagnostic Helper
-                echo "=== Hollow Active Mount Namespace Check ==="
-                grep -E "emulated|isovault" /proc/self/mounts || echo "Standard mount table"
-                getenforce 2>/dev/null || echo "SELinux status queried"
-                """.trimIndent()
-            )
-
-            File(notesDir, "Recovery_Checklist.txt").writeText(
-                "1. Verify LSPosed / Vector module scope includes target apps.\n" +
-                    "2. Force-stop target app after changing storage drive or identity mode.\n" +
-                    "3. Export important locker files before factory reset (Keystore keys are hardware-bound).\n"
-            )
-
-            File(downloadsDir, "Audit_Report_Sample.csv").writeText(
-                "timestamp,package,action,path\n" +
-                    "2026-10-25T10:15:00Z,com.snapchat.android,REDIRECTED,/storage/emulated/0/Hollow_Workspace/Pictures\n" +
-                    "2026-10-25T10:16:22Z,com.whatsapp,REDIRECTED,/storage/emulated/0/Hollow_Workspace/Download\n"
-            )
-
-            val sampleZip = File(archivesDir, "Starter_Templates.zip")
-            if (!sampleZip.exists()) {
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(sampleZip))).use { zos ->
-                    zos.putNextEntry(ZipEntry("README_ARCHIVE.txt"))
-                    zos.write("This is a real ZIP archive inside Hollow Drive.\nTap 'Extract' to unpack it!".toByteArray())
-                    zos.closeEntry()
-
-                    zos.putNextEntry(ZipEntry("config/sample_whitelist.conf"))
-                    zos.write("allow_folder=Download\nallow_folder=Documents\nstrict_media_guard=true\n".toByteArray())
-                    zos.closeEntry()
+            for (rel in dummyPaths) {
+                val f = File(root, rel)
+                if (f.exists()) f.delete()
+            }
+            for (emptyDirRel in listOf("Scripts", "Pictures/Private Snaps", "Pictures/Security Art")) {
+                val d = File(root, emptyDirRel)
+                if (d.exists() && d.isDirectory && (d.list()?.isEmpty() == true)) {
+                    d.delete()
                 }
             }
-
-            marker.writeText("seeded")
         } catch (_: Exception) {
         }
     }
@@ -359,6 +312,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     activeRoot = type,
                     activeSeparateDrivePkg = null,
                     activeDriveTitle = type.title,
+                    activeCategoryFilter = null,
                     rootPath = rootDir.absolutePath,
                     currentPath = targetDir.absolutePath,
                     selectedPaths = emptySet(),
@@ -371,16 +325,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun openSeparateAppDrive(packageName: String, appName: String) {
+    fun openCategoryFilter(categories: Set<FileCategory>, title: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val driveDir = resolveSeparateAppDriveRoot(ctx, packageName)
+            val rootDir = resolveRootDir(StorageRootType.WORKSPACE)
             _uiState.update {
                 it.copy(
-                    activeRoot = StorageRootType.APP_INTERNAL,
-                    activeSeparateDrivePkg = packageName,
-                    activeDriveTitle = "$appName Drive",
-                    rootPath = driveDir.absolutePath,
-                    currentPath = driveDir.absolutePath,
+                    activeRoot = StorageRootType.WORKSPACE,
+                    activeSeparateDrivePkg = null,
+                    activeDriveTitle = title,
+                    activeCategoryFilter = categories,
+                    rootPath = rootDir.absolutePath,
+                    currentPath = rootDir.absolutePath,
                     selectedPaths = emptySet(),
                     searchQuery = "",
                     errorMessage = null
@@ -391,12 +346,94 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun openSeparateAppDrive(packageName: String, appName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            com.hollow.mount.isolation.mount.RootStorageShield.ensurePackageMountedAsync(packageName)
+            val driveDir = resolveSeparateAppDriveRoot(ctx, packageName)
+            val targetDir = resolveBestAppStartFolder(driveDir, packageName)
+            _uiState.update {
+                it.copy(
+                    activeRoot = StorageRootType.APP_INTERNAL,
+                    activeSeparateDrivePkg = packageName,
+                    activeDriveTitle = "$appName Drive",
+                    activeCategoryFilter = null,
+                    rootPath = driveDir.absolutePath,
+                    currentPath = targetDir.absolutePath,
+                    selectedPaths = emptySet(),
+                    searchQuery = "",
+                    errorMessage = null
+                )
+            }
+            refreshDirectory()
+            refreshStorageBreakdown()
+        }
+    }
+
+    /**
+     * Opens an isolated app's folder inside the shared Hollow Drive (e.g. WhatsApp's
+     * `Android/media/com.whatsapp/WhatsApp/Media` or `Android/media/<pkg>`) so the user can
+     * browse that app's isolated files with a single tap from the Files home screen.
+     */
+    fun openAppWorkspaceFolder(packageName: String, appName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            com.hollow.mount.isolation.mount.RootStorageShield.ensurePackageMountedAsync(packageName)
+            val rootDir = resolveRootDir(StorageRootType.WORKSPACE)
+            IsolationRuleManager.initializeDriveStructure(rootDir, packageName)
+            val targetDir = resolveBestAppStartFolder(rootDir, packageName)
+            _uiState.update {
+                it.copy(
+                    activeRoot = StorageRootType.WORKSPACE,
+                    activeSeparateDrivePkg = null,
+                    activeDriveTitle = "Hollow Drive",
+                    activeCategoryFilter = null,
+                    rootPath = rootDir.absolutePath,
+                    currentPath = targetDir.absolutePath,
+                    selectedPaths = emptySet(),
+                    searchQuery = "",
+                    errorMessage = null
+                )
+            }
+            refreshDirectory()
+            refreshStorageBreakdown()
+        }
+    }
+
+    private fun resolveBestAppStartFolder(driveRoot: File, packageName: String): File {
+        if (packageName.contains("whatsapp", ignoreCase = true)) {
+            val waPrefix = if (packageName == "com.whatsapp.w4b") "WhatsApp Business" else "WhatsApp"
+            val candidates = listOf(
+                File(driveRoot, "Android/media/$packageName/$waPrefix/Media"),
+                File(driveRoot, "$waPrefix/Media"),
+                File(driveRoot, "Android/media/$packageName")
+            )
+            for (c in candidates) {
+                if (c.exists() && c.isDirectory) return c
+            }
+            return candidates.first().apply { try { mkdirs() } catch (_: Throwable) {} }
+        }
+        if (packageName.contains("snapchat", ignoreCase = true)) {
+            val candidates = listOf(
+                File(driveRoot, "Pictures/Snapchat"),
+                File(driveRoot, "DCIM/Snapchat"),
+                File(driveRoot, "Android/media/$packageName")
+            )
+            for (c in candidates) {
+                if (c.exists() && c.isDirectory && (c.list()?.isNotEmpty() == true)) return c
+            }
+        }
+        val appMedia = File(driveRoot, "Android/media/$packageName")
+        if (appMedia.exists() && appMedia.isDirectory && (appMedia.list()?.isNotEmpty() == true)) {
+            return appMedia
+        }
+        return driveRoot
+    }
+
     fun inspectSeparateDriveStats(packageName: String, appName: String, badge: String): SeparateAppDriveInfo {
         val dir = resolveSeparateAppDriveRoot(ctx, packageName)
         var bytes = 0L
         var count = 0
         try {
-            dir.walkTopDown().maxDepth(4).forEach { f ->
+            dir.walkTopDown().maxDepth(10).forEach { f ->
                 if (f.absolutePath != dir.absolutePath && !f.name.startsWith(".")) {
                     count++
                     if (f.isFile) bytes += f.length()
@@ -585,6 +622,18 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
 
+            if (currentDir.absolutePath.contains("/.HollowMount")) {
+                if (com.hollow.mount.isolation.mount.RootStorageShield.mountEpoch.value == 0L) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(state.activeSeparateDrivePkg)
+                }
+                if (!currentDir.exists() || !currentDir.canRead() || currentDir.listFiles() == null) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                    if (!currentDir.exists()) {
+                        try { currentDir.mkdirs() } catch (_: Throwable) {}
+                    }
+                }
+            }
+
             if (!currentDir.exists() || !currentDir.canRead()) {
                 _uiState.update {
                     it.copy(
@@ -597,9 +646,32 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 return@launch
             }
 
-            val rawFiles: List<File> = if (state.searchQuery.isNotBlank()) {
+            val categoryFilter = state.activeCategoryFilter
+            val rawFiles: List<File> = if (categoryFilter != null) {
+                val roots = linkedSetOf<File>().apply {
+                    add(workspaceRoot)
+                    val drivesDir = File(SEPARATE_DRIVES_BASE_PATH)
+                    if (drivesDir.exists()) add(drivesDir)
+                }
+                val seen = HashSet<String>()
+                val collected = mutableListOf<File>()
+                for (r in roots) {
+                    if (!r.exists()) continue
+                    r.walkTopDown().maxDepth(10).forEach { f ->
+                        if (f.isFile &&
+                            !f.name.startsWith(".") &&
+                            seen.add(f.absolutePath) &&
+                            categorizeFile(f) in categoryFilter &&
+                            (state.searchQuery.isBlank() || f.name.contains(state.searchQuery, ignoreCase = true))
+                        ) {
+                            collected.add(f)
+                        }
+                    }
+                }
+                collected
+            } else if (state.searchQuery.isNotBlank()) {
                 currentDir.walkTopDown()
-                    .maxDepth(4)
+                    .maxDepth(10)
                     .filter { f ->
                         f.absolutePath != currentDir.absolutePath &&
                             (state.showHiddenFiles || !f.name.startsWith(".")) &&
@@ -608,7 +680,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     .take(250)
                     .toList()
             } else {
-                currentDir.listFiles()?.filter { f ->
+                var listed = currentDir.listFiles()
+                if (listed == null && currentDir.absolutePath.contains("/.HollowMount")) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                    listed = currentDir.listFiles()
+                }
+                listed?.filter { f ->
                     state.showHiddenFiles || !f.name.startsWith(".")
                 } ?: emptyList()
             }
@@ -648,6 +725,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 var vid = 0L
                 var aud = 0L
                 var doc = 0L
+                var apk = 0L
                 var arc = 0L
                 var vlt = 0L
 
@@ -661,13 +739,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 val seenPaths = HashSet<String>()
                 for (root in scanRoots) {
                     if (!root.exists()) continue
-                    root.walkTopDown().maxDepth(5).forEach { f ->
+                    root.walkTopDown().maxDepth(10).forEach { f ->
                         if (f.isFile && !f.name.startsWith(".") && seenPaths.add(f.absolutePath)) {
                             val len = f.length()
                             when (categorizeFile(f)) {
                                 FileCategory.IMAGE -> img += len
                                 FileCategory.VIDEO -> vid += len
                                 FileCategory.AUDIO -> aud += len
+                                FileCategory.APK -> apk += len
                                 FileCategory.ARCHIVE -> arc += len
                                 FileCategory.CODE_OR_TEXT, FileCategory.PDF_OR_DOC -> doc += len
                                 FileCategory.ENCRYPTED_VAULT -> vlt += len
@@ -687,6 +766,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             videosBytes = vid,
                             audioBytes = aud,
                             docsAndCodeBytes = doc,
+                            apksBytes = apk,
                             archivesBytes = arc,
                             encryptedVaultBytes = vlt
                         )
@@ -726,7 +806,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "svg" -> FileCategory.IMAGE
             "mp4", "mkv", "mov", "webm", "avi", "3gp" -> FileCategory.VIDEO
             "mp3", "m4a", "wav", "ogg", "flac", "aac", "opus" -> FileCategory.AUDIO
-            "zip", "tar", "gz", "7z", "rar", "jar", "apk" -> FileCategory.ARCHIVE
+            "apk", "apks", "xapk", "apkm" -> FileCategory.APK
+            "zip", "tar", "gz", "7z", "rar", "jar" -> FileCategory.ARCHIVE
             "txt", "md", "json", "xml", "log", "csv", "sh", "kt", "java", "py", "js", "html", "css", "ini", "conf", "properties", "yml", "yaml" -> FileCategory.CODE_OR_TEXT
             "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx" -> FileCategory.PDF_OR_DOC
             else -> FileCategory.OTHER
@@ -1144,7 +1225,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         if (file.isDirectory) {
             count = 0
             totalBytes = 0L
-            file.walkTopDown().maxDepth(5).forEach { child ->
+            file.walkTopDown().maxDepth(10).forEach { child ->
                 if (child.absolutePath != file.absolutePath) {
                     count++
                     if (child.isFile) totalBytes += child.length()

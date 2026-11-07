@@ -308,7 +308,6 @@ fun StatusBadge(
 fun ModeBadge(mode: IsolationMode) {
     val scheme = MaterialTheme.colorScheme
     val (color, label) = when (mode) {
-        IsolationMode.ENCRYPTED_VAULT -> Pair(scheme.primary, "Per-App Locker")
         IsolationMode.SANDBOX_REDIRECT -> Pair(scheme.secondary, "Per-App Sandbox")
         IsolationMode.SHARED_WORKSPACE -> Pair(scheme.primary, "Hollow Workspace")
         IsolationMode.FAKE_EMPTY -> Pair(scheme.tertiary, "Hide Photos")

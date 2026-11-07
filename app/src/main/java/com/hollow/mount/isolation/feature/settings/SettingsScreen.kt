@@ -68,11 +68,6 @@ private enum class SettingsSection(
     val subtitle: String,
     val icon: ImageVector
 ) {
-    STORAGE_ENGINE(
-        title = "Storage Isolation Engine",
-        subtitle = "Private root volumes, AES-256 rest encryption & picker policy",
-        icon = Icons.Default.Storage
-    ),
     APPEARANCE(
         title = "Appearance & Theme",
         subtitle = "Dark theme, dynamic wallpaper colors & launcher icons",
@@ -155,55 +150,6 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
                 when (activeSubSection) {
-                    SettingsSection.STORAGE_ENGINE -> {
-                        item {
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = scheme.surface),
-                                shape = RoundedCornerShape(20.dp),
-                                border = BorderStroke(1.dp, scheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
-                                    Text(
-                                        text = "Root Storage Sandboxing",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
-                                        fontFamily = JakartaFontFamily,
-                                        color = scheme.onSurface
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    ToggleRow(
-                                        title = "Private volumes (Root)",
-                                        description = "Mount a dedicated storage sandbox per app when rooted",
-                                        checked = settings.rootVolumesEnabled,
-                                        enabled = true,
-                                        onChange = { viewModel.setRootVolumesEnabled(it) }
-                                    )
-                                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
-                                    ToggleRow(
-                                        title = "Lock volumes when unmounted",
-                                        description = "Automatically encrypt app volumes with AES-256 when closed",
-                                        checked = settings.encryptVolumesAtRest,
-                                        enabled = settings.rootVolumesEnabled,
-                                        onChange = { viewModel.setEncryptVolumesAtRest(it) }
-                                    )
-                                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
-                                    ToggleRow(
-                                        title = "Block system photo picker",
-                                        description = "Require isolated apps to use only their own isolated gallery",
-                                        checked = settings.pickerPolicy == PickerPolicy.BLOCK,
-                                        enabled = true,
-                                        onChange = { blocked ->
-                                            viewModel.setPickerPolicy(
-                                                if (blocked) PickerPolicy.BLOCK else PickerPolicy.ALLOW
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     SettingsSection.APPEARANCE -> {
                         item {
                             Card(
@@ -491,10 +437,6 @@ fun SettingsScreen(
                 GroupedList(horizontalPadding = 0.dp) {
                     SettingsSection.entries.forEach { section ->
                         val dynamicStatus = when (section) {
-                            SettingsSection.STORAGE_ENGINE -> {
-                                if (settings.rootVolumesEnabled) "Private Volumes Active • AES-256"
-                                else "Standard Sandbox Engine"
-                            }
                             SettingsSection.APPEARANCE -> {
                                 val themeMode = if (settings.darkTheme) "Dark" else "Light"
                                 val dyn = if (settings.dynamicColor) "Material You" else "Default"

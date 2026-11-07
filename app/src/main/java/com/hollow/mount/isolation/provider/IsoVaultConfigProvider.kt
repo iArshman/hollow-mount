@@ -105,18 +105,16 @@ class IsoVaultConfigProvider : ContentProvider() {
             val isolated = prefs.getBoolean("${pkg}_isolated", true) && !explicitlyDisabled
             val modeName = prefs.getString("${pkg}_mode", IsolationMode.SHARED_WORKSPACE.name)
                 ?: IsolationMode.SHARED_WORKSPACE.name
-            val parsedMode = try {
-                IsolationMode.valueOf(modeName)
-            } catch (_: Exception) {
-                IsolationMode.SHARED_WORKSPACE
-            }
+            val parsedMode = IsolationMode.fromStoredName(modeName, IsolationMode.SHARED_WORKSPACE)
+            val allowPicker = prefs.getBoolean("${pkg}_picker_allow", true)
+            val appPickerPolicy = if (allowPicker) "ALLOW" else "BLOCK"
             return RuleSnapshot(
                 configured = true,
                 isolated = isolated,
                 mode = parsedMode,
                 whitelist = prefs.getString("${pkg}_whitelist", "") ?: "",
                 blockPollution = prefs.getBoolean("${pkg}_pollution", true),
-                pickerPolicy = globalPickerPolicy()
+                pickerPolicy = appPickerPolicy
             )
         }
 
@@ -439,7 +437,7 @@ class IsoVaultConfigProvider : ContentProvider() {
                     if (dir.exists()) {
                         dir.walkTopDown()
                             .onEnter { d -> !IsolationRuleManager.shouldSkipMediaScanDirectory(d, driveRoot) }
-                            .maxDepth(5)
+                            .maxDepth(8)
                             .filter { f ->
                                 val ext = f.extension.lowercase()
                                 IsolationRuleManager.shouldIncludeMediaFile(f, driveRoot) &&

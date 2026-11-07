@@ -35,6 +35,17 @@ class VaultViewModel(
     private val _operationProgress = MutableStateFlow<Float?>(null)
     val operationProgress: StateFlow<Float?> = _operationProgress.asStateFlow()
 
+    private val _isUnlocked = MutableStateFlow(
+        !com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isPinConfigured(vaultRepository.context) ||
+            com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isUnlocked()
+    )
+    val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
+
+    private val _isPinSetup = MutableStateFlow(
+        com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isPinConfigured(vaultRepository.context)
+    )
+    val isPinSetup: StateFlow<Boolean> = _isPinSetup.asStateFlow()
+
     val vaultFiles: StateFlow<List<VaultFileItem>> = vaultRepository.vaultFiles.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -51,6 +62,26 @@ class VaultViewModel(
     )
 
     val allInstalledApps: StateFlow<List<InstalledAppInfo>> = configRepository.allInstalledApps
+
+    fun unlockWithPin(pin: String): Boolean {
+        val success = com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.verifyAndUnlock(vaultRepository.context, pin)
+        if (success) {
+            _isUnlocked.value = true
+        }
+        return success
+    }
+
+    fun setupNewPin(pin: String) {
+        com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setPin(vaultRepository.context, pin)
+        _isPinSetup.value = true
+        _isUnlocked.value = true
+        settingsRepository.postStatusMessage("Safe Folder PIN created. Key derived from PIN.")
+    }
+
+    fun lockVault() {
+        com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.lock()
+        _isUnlocked.value = false
+    }
 
     fun clearPreview() {
         _previewDecryptedText.value = null

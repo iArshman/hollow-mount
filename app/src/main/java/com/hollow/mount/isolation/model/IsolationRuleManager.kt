@@ -28,7 +28,6 @@ object IsolationRuleManager {
     const val CANONICAL_BASE_PATH = "/storage/emulated/0/Android/data/com.hollow.mount/files/.HollowMount"
     const val HOLLOW_DRIVE_PATH = "$CANONICAL_BASE_PATH/Hollow_Drive"
     const val SEPARATE_DRIVES_BASE_PATH = "$CANONICAL_BASE_PATH/Drives"
-    const val ENCRYPTED_DRIVES_BASE_PATH = "$CANONICAL_BASE_PATH/EncryptedDrives"
 
     // Legacy locations
     const val LEGACY_DOWNLOAD_DOT_BASE_PATH = "/storage/emulated/0/Download/.HollowMount"
@@ -133,7 +132,6 @@ object IsolationRuleManager {
             IsolationMode.READ_ONLY,
             IsolationMode.FAKE_EMPTY -> File(HOLLOW_DRIVE_PATH)
             IsolationMode.SANDBOX_REDIRECT -> File(SEPARATE_DRIVES_BASE_PATH, sanitizePackageName(pkg))
-            IsolationMode.ENCRYPTED_VAULT -> File(ENCRYPTED_DRIVES_BASE_PATH, sanitizePackageName(pkg))
         }
     }
 
@@ -153,7 +151,6 @@ object IsolationRuleManager {
             IsolationMode.READ_ONLY,
             IsolationMode.FAKE_EMPTY -> File(appBase, "Hollow_Drive")
             IsolationMode.SANDBOX_REDIRECT -> File(appBase, "Separate_Drive")
-            IsolationMode.ENCRYPTED_VAULT -> File(appBase, "Encrypted_Drive")
         }
     }
 
@@ -189,6 +186,10 @@ object IsolationRuleManager {
             val nm = File(dir, ".nomedia")
             if (!nm.exists()) nm.createNewFile()
         } catch (_: Throwable) {}
+    }
+
+    fun clearInitializedCache() {
+        initializedDriveKeys.clear()
     }
 
     /**
@@ -309,7 +310,8 @@ object IsolationRuleManager {
         packageName: String,
         mode: IsolationMode,
         blockRootPollution: Boolean = true,
-        whitelistedFolders: Set<String> = emptySet()
+        whitelistedFolders: Set<String> = emptySet(),
+        allowSystemPicker: Boolean = true
     ) {
         val cleanWhitelist = whitelistedFolders.map { it.trim() }.filter { it.isNotBlank() }.toSet()
         publish(
@@ -317,7 +319,8 @@ object IsolationRuleManager {
             isolated = true,
             mode = mode,
             blockRootPollution = blockRootPollution,
-            whitelist = cleanWhitelist.joinToString(",")
+            whitelist = cleanWhitelist.joinToString(","),
+            allowSystemPicker = allowSystemPicker
         )
         com.hollow.mount.isolation.mount.RootStorageShield.ensurePackageMountedAsync(packageName)
     }
@@ -326,14 +329,16 @@ object IsolationRuleManager {
         packageName: String,
         mode: IsolationMode,
         blockRootPollution: Boolean,
-        whitelistedFolders: Set<String>
+        whitelistedFolders: Set<String>,
+        allowSystemPicker: Boolean = true
     ) {
         publish(
             pkg = packageName,
             isolated = false,
             mode = mode,
             blockRootPollution = blockRootPollution,
-            whitelist = whitelistedFolders.joinToString(",")
+            whitelist = whitelistedFolders.joinToString(","),
+            allowSystemPicker = allowSystemPicker
         )
     }
 
@@ -342,7 +347,8 @@ object IsolationRuleManager {
         isolated: Boolean,
         mode: IsolationMode,
         blockRootPollution: Boolean,
-        whitelist: String
+        whitelist: String,
+        allowSystemPicker: Boolean
     ) {
         val app = IsoVaultApp.instanceOrNull() ?: return
         try {
@@ -353,6 +359,7 @@ object IsolationRuleManager {
                 .putString("${pkg}_mode", mode.name)
                 .putBoolean("${pkg}_pollution", blockRootPollution)
                 .putString("${pkg}_whitelist", whitelist)
+                .putBoolean("${pkg}_picker_allow", allowSystemPicker)
                 .commit()
             ensureWorldReadable(app)
         } catch (_: Throwable) {
@@ -453,7 +460,6 @@ object IsolationRuleManager {
 
         val perAppBases = listOf(
             "$SEPARATE_DRIVES_BASE_PATH/",
-            "$ENCRYPTED_DRIVES_BASE_PATH/",
             "$LEGACY_DOWNLOAD_DOT_BASE_PATH/Drives/",
             "$LEGACY_DOWNLOAD_DOT_BASE_PATH/EncryptedDrives/",
             "$LEGACY_INTERNAL_BASE_PATH/Drives/",

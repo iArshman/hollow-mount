@@ -111,6 +111,166 @@ fun VaultScreen(
         }
     }
 
+    val isUnlocked by viewModel.isUnlocked.collectAsState()
+    val isPinSetup by viewModel.isPinSetup.collectAsState()
+    var enteredPin by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf<String?>(null) }
+    var confirmPin by remember { mutableStateOf("") }
+    var isConfirmingPinStep by remember { mutableStateOf(false) }
+
+    if (!isUnlocked) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = scheme.surface),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, scheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(scheme.primaryContainer)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = scheme.onPrimaryContainer,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Text(
+                        text = if (!isPinSetup) {
+                            if (!isConfirmingPinStep) "Set Safe Folder PIN" else "Confirm Your PIN"
+                        } else {
+                            "Safe Folder is Locked"
+                        },
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = JakartaFontFamily,
+                        color = scheme.onSurface
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Text(
+                        text = if (!isPinSetup) {
+                            "This PIN derives your AES-256 encryption key. Even if the app is reinstalled or data is cleared, your PIN recovers all your files."
+                        } else {
+                            "Enter your PIN to derive your key and access your private files."
+                        },
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceVariant,
+                        fontFamily = JakartaFontFamily,
+                        lineHeight = 16.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    OutlinedTextField(
+                        value = if (!isPinSetup && isConfirmingPinStep) confirmPin else enteredPin,
+                        onValueChange = { input ->
+                            val filtered = input.filter { it.isDigit() }.take(8)
+                            pinError = null
+                            if (!isPinSetup && isConfirmingPinStep) {
+                                confirmPin = filtered
+                            } else {
+                                enteredPin = filtered
+                            }
+                        },
+                        label = {
+                            Text(
+                                if (!isPinSetup && isConfirmingPinStep) "Confirm PIN" else "Enter PIN (4-8 digits)",
+                                fontFamily = JakartaFontFamily
+                            )
+                        },
+                        singleLine = true,
+                        isError = pinError != null,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    pinError?.let { err ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = err,
+                            color = scheme.error,
+                            fontSize = 12.sp,
+                            fontFamily = JakartaFontFamily
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (onBack != null) {
+                            TextButton(
+                                onClick = onBack,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Back", fontFamily = JakartaFontFamily)
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                if (!isPinSetup) {
+                                    if (!isConfirmingPinStep) {
+                                        if (enteredPin.length < 4) {
+                                            pinError = "PIN must be at least 4 digits."
+                                            return@Button
+                                        }
+                                        isConfirmingPinStep = true
+                                    } else {
+                                        if (confirmPin != enteredPin) {
+                                            pinError = "PINs do not match. Try again."
+                                            isConfirmingPinStep = false
+                                            confirmPin = ""
+                                            return@Button
+                                        }
+                                        viewModel.setupNewPin(enteredPin)
+                                    }
+                                } else {
+                                    val success = viewModel.unlockWithPin(enteredPin)
+                                    if (!success) {
+                                        pinError = "Incorrect PIN. Encryption key could not be derived."
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = if (!isPinSetup && !isConfirmingPinStep) "Next" else "Unlock",
+                                fontFamily = JakartaFontFamily,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()

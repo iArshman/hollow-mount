@@ -11,7 +11,7 @@ data class AppIsolationConfig(
     val appName: String,
     val isIsolated: Boolean = false,
     val isolationMode: IsolationMode = IsolationMode.SHARED_WORKSPACE,
-    val encryptMediaOnly: Boolean = false,
+    val encryptMediaOnly: Boolean = true,
     val blockRootPollution: Boolean = true,
     val whitelistedFolders: String = "", // comma-separated
     val customMountPath: String = "",

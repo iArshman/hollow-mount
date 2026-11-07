@@ -191,8 +191,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     init {
         viewModelScope.launch(Dispatchers.IO) {
             wipeCache()
-            ensureStarterAlbumsSeeded()
+            removeLegacySeededGalleryFiles()
             reloadProGallery()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.hollow.mount.isolation.mount.RootStorageShield.mountEpoch.collect { epoch ->
+                if (epoch > 0L) {
+                    removeLegacySeededGalleryFiles()
+                    reloadProGallery()
+                }
+            }
         }
     }
 
@@ -221,153 +229,30 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             .apply()
     }
 
-    // ---- Starter Studio Media Seeding ------------------------------------------------------
-
-    private fun ensureStarterAlbumsSeeded() {
-        val marker = File(albumsRootDir, ".seeded_v1")
-        if (marker.exists()) return
+    private fun removeLegacySeededGalleryFiles() {
         try {
-            val cameraRoll = File(albumsRootDir, "Camera Roll").apply { mkdirs() }
-            val privateSnaps = File(albumsRootDir, "Private Snaps").apply { mkdirs() }
-            val studioArt = File(albumsRootDir, "Security Art").apply { mkdirs() }
-            val screenshots = File(albumsRootDir, "Screenshots").apply { mkdirs() }
-
-            createProceduralArtwork(
-                target = File(cameraRoll, "Alpine_Dawn_Sanctuary.png"),
-                title = "Alpine Sanctuary",
-                subtitle = "ISO-VAULT CAMERA ROLL • 1080×1350",
-                colors = intArrayOf(0xFF0A382C.toInt(), 0xFF156953.toInt(), 0xFF53D6B4.toInt()),
-                accentColor = 0xFFFFDFBA.toInt(),
-                seed = 1
+            val dummyFiles = listOf(
+                ".seeded_v1",
+                "Camera Roll/Alpine_Dawn_Sanctuary.png",
+                "Camera Roll/Golden_Dunes_Horizon.png",
+                "Camera Roll/Field_Notes_Manifest.txt",
+                "Private Snaps/Encrypted_Topology_01.png",
+                "Private Snaps/Midnight_ Botanical.png",
+                "Security Art/Vault_Cipher_Keycard.png",
+                "Screenshots/Mount_Namespace_Audit.png"
             )
-            createProceduralArtwork(
-                target = File(cameraRoll, "Golden_Dunes_Horizon.png"),
-                title = "Golden Horizon",
-                subtitle = "RAW CAPTURE • F/1.8 • ISO 64",
-                colors = intArrayOf(0xFF2D1B0E.toInt(), 0xFF8B4A14.toInt(), 0xFFF3B352.toInt()),
-                accentColor = 0xFFFFF3E0.toInt(),
-                seed = 2
-            )
-            createProceduralArtwork(
-                target = File(privateSnaps, "Encrypted_Topology_01.png"),
-                title = "Zero-Trust Mesh",
-                subtitle = "PRIVATE SNAP • AES-256 READY",
-                colors = intArrayOf(0xFF101B2D.toInt(), 0xFF243B61.toInt(), 0xFF6B98D6.toInt()),
-                accentColor = 0xFF8CE7D0.toInt(),
-                seed = 3
-            )
-            createProceduralArtwork(
-                target = File(privateSnaps, "Midnight_ Botanical.png"),
-                title = "Midnight Flora",
-                subtitle = "ISOLATED SANDBOX COLLECTION",
-                colors = intArrayOf(0xFF18122B.toInt(), 0xFF392F5A.toInt(), 0xFF8E7CC3.toInt()),
-                accentColor = 0xFFF7D1CD.toInt(),
-                seed = 4
-            )
-            createProceduralArtwork(
-                target = File(studioArt, "Vault_Cipher_Keycard.png"),
-                title = "AES-256-GCM",
-                subtitle = "HARDWARE KEYSTORE VERIFIED",
-                colors = intArrayOf(0xFF091E1A.toInt(), 0xFF0F4C3E.toInt(), 0xFF20967B.toInt()),
-                accentColor = 0xFFA7F3D0.toInt(),
-                seed = 5
-            )
-            createProceduralArtwork(
-                target = File(screenshots, "Mount_Namespace_Audit.png"),
-                title = "Namespace Guard",
-                subtitle = "SELINUX ENFORCING • BIND MOUNT",
-                colors = intArrayOf(0xFF1C1F26.toInt(), 0xFF2E3646.toInt(), 0xFF596A8A.toInt()),
-                accentColor = 0xFFFFC875.toInt(),
-                seed = 6
-            )
-
-            File(cameraRoll, "Field_Notes_Manifest.txt").writeText(
-                "IsoVault Pro Media Gallery Manifest\n" +
-                    "===================================\n" +
-                    "• Albums are stored inside your private workspace.\n" +
-                    "• Tap any photo to open the Pro Lightbox with pinch-to-zoom, 90° rotation, filters, EXIF & SHA-256 inspection.\n" +
-                    "• Select any photo and tap 'Lock to Vault' to encrypt it with AES-256-GCM.\n"
-            )
-
-            marker.writeText("seeded")
+            for (rel in dummyFiles) {
+                val f = File(albumsRootDir, rel)
+                if (f.exists()) f.delete()
+            }
+            for (dirName in listOf("Private Snaps", "Security Art", "Camera Roll", "Screenshots")) {
+                val d = File(albumsRootDir, dirName)
+                if (d.exists() && d.isDirectory && (d.list()?.isEmpty() == true)) {
+                    d.delete()
+                }
+            }
         } catch (_: Exception) {
         }
-    }
-
-    private fun createProceduralArtwork(
-        target: File,
-        title: String,
-        subtitle: String,
-        colors: IntArray,
-        accentColor: Int,
-        seed: Int
-    ) {
-        if (target.exists()) return
-        val width = 720
-        val height = 900
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, 0f, width.toFloat(), height.toFloat(),
-                colors, null, Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
-
-        // Geometric circles & architectural lines
-        val shapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = accentColor
-            alpha = 38
-            style = Paint.Style.FILL
-        }
-        canvas.drawCircle(width * 0.78f, height * 0.24f, 210f + (seed * 12), shapePaint)
-        shapePaint.alpha = 24
-        canvas.drawCircle(width * 0.22f, height * 0.68f, 260f, shapePaint)
-
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = accentColor
-            alpha = 85
-            style = Paint.Style.STROKE
-            strokeWidth = 3f
-        }
-        canvas.drawRoundRect(RectF(48f, 48f, width - 48f, height - 48f), 36f, 36f, strokePaint)
-        canvas.drawCircle(width * 0.5f, height * 0.42f, 140f, strokePaint)
-
-        // Inner emblem
-        val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = accentColor
-            alpha = 55
-            style = Paint.Style.FILL
-        }
-        val pathOffset = (seed % 3) * 18f
-        canvas.drawRoundRect(
-            RectF(width * 0.34f - pathOffset, height * 0.30f, width * 0.66f + pathOffset, height * 0.54f),
-            42f, 42f, innerPaint
-        )
-
-        // Typography overlay
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
-            textSize = 46f
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-        }
-        canvas.drawText(title, 84f, height - 150f, titlePaint)
-
-        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = accentColor
-            alpha = 220
-            textSize = 21f
-            letterSpacing = 0.08f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
-        canvas.drawText(subtitle, 84f, height - 105f, subPaint)
-
-        FileOutputStream(target).use { out ->
-            bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
-        }
-        bmp.recycle()
     }
 
     // ---- Pro Gallery Controls --------------------------------------------------------------
@@ -452,45 +337,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             val dir = File(albumsRootDir, clean)
             if (!dir.exists()) dir.mkdirs()
-            // Create a cover card in the new album so it immediately shows up in Albums
-            createProceduralArtwork(
-                target = File(dir, "${clean.replace(' ', '_')}_Cover.png"),
-                title = clean,
-                subtitle = "PRIVATE ALBUM • ISOVAULT PRO",
-                colors = intArrayOf(0xFF0E3A2F.toInt(), 0xFF1F6E58.toInt(), 0xFF4BC4A4.toInt()),
-                accentColor = 0xFFFFE5B4.toInt(),
-                seed = clean.hashCode()
-            )
             _notice.value = "Created album '$clean'."
             reloadProGallery()
-        }
-    }
-
-    fun createStudioArtworkInAlbum(title: String, subtitle: String, albumName: String, themeIndex: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val safeAlbum = albumName.ifBlank { "Camera Roll" }
-                val dir = File(albumsRootDir, safeAlbum).apply { mkdirs() }
-                val fileName = "${title.trim().ifBlank { "Artwork" }.replace(' ', '_')}_${System.currentTimeMillis() % 10000}.png"
-                val palette = when (themeIndex % 4) {
-                    0 -> intArrayOf(0xFF0A382C.toInt(), 0xFF156953.toInt(), 0xFF53D6B4.toInt())
-                    1 -> intArrayOf(0xFF121C33.toInt(), 0xFF284275.toInt(), 0xFF6B98E8.toInt())
-                    2 -> intArrayOf(0xFF331812.toInt(), 0xFF7D3726.toInt(), 0xFFE8836B.toInt())
-                    else -> intArrayOf(0xFF211536.toInt(), 0xFF4D317A.toInt(), 0xFFA782E8.toInt())
-                }
-                createProceduralArtwork(
-                    target = File(dir, fileName),
-                    title = title.ifBlank { "IsoVault Studio" },
-                    subtitle = subtitle.ifBlank { "PRIVATE ALBUM CAPTURE" },
-                    colors = palette,
-                    accentColor = 0xFFFFDFBA.toInt(),
-                    seed = (System.currentTimeMillis() % 100).toInt()
-                )
-                _notice.value = "Saved '$fileName' to $safeAlbum."
-                reloadProGallery()
-            } catch (e: Exception) {
-                _notice.value = "Failed to generate artwork: ${e.message}"
-            }
         }
     }
 
@@ -596,6 +444,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val result = mutableListOf<GalleryMediaItem>()
         val seenNameAndSize = HashSet<String>()
         val hollowDrive = FileManagerViewModel.resolveHollowDriveRoot(ctx)
+        val separateDrivesBase = File(com.hollow.mount.isolation.model.IsolationRuleManager.SEPARATE_DRIVES_BASE_PATH)
         val roots = listOf(
             albumsRootDir,
             File(hollowDrive, "DCIM"),
@@ -605,13 +454,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             File(hollowDrive, "Documents"),
             File(hollowDrive, "Music"),
             File(hollowDrive, "Android/media"),
-            File(hollowDrive, "Decrypted")
+            File(hollowDrive, "WhatsApp/Media"),
+            File(hollowDrive, "WhatsApp Business/Media"),
+            File(hollowDrive, "Decrypted"),
+            separateDrivesBase
         )
         for (root in roots) {
             if (!root.exists()) continue
             root.walkTopDown()
-                .onEnter { d -> ! com.hollow.mount.isolation.model.IsolationRuleManager.shouldSkipMediaScanDirectory(d, hollowDrive) }
-                .maxDepth(5)
+                .onEnter { d -> !com.hollow.mount.isolation.model.IsolationRuleManager.shouldSkipMediaScanDirectory(d, hollowDrive) }
+                .maxDepth(9)
                 .forEach { file ->
                     if (com.hollow.mount.isolation.model.IsolationRuleManager.shouldIncludeMediaFile(file, hollowDrive)) {
                         val sz = file.length()

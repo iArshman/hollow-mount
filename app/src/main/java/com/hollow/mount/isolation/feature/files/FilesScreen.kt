@@ -167,6 +167,10 @@ fun FilesScreen(
                         galleryInitialMode = mode
                         subView = GoogleFilesSubView.GALLERY
                     },
+                    onOpenCategoryFiles = { categories, title ->
+                        fmViewModel.openCategoryFilter(categories, title)
+                        subView = GoogleFilesSubView.FOLDER_EXPLORER
+                    },
                     onOpenSafeFolder = {
                         subView = GoogleFilesSubView.SAFE_FOLDER
                     },
@@ -176,6 +180,10 @@ fun FilesScreen(
                     },
                     onOpenSeparateDrive = { pkg, name ->
                         fmViewModel.openSeparateAppDrive(pkg, name)
+                        subView = GoogleFilesSubView.FOLDER_EXPLORER
+                    },
+                    onOpenWorkspaceAppFolder = { pkg, name ->
+                        fmViewModel.openAppWorkspaceFolder(pkg, name)
                         subView = GoogleFilesSubView.FOLDER_EXPLORER
                     },
                     onOpenApps = onNavigateToApps
@@ -211,16 +219,17 @@ private fun GoogleFilesBrowseHome(
     isoViewModel: VaultViewModel,
     fmViewModel: FileManagerViewModel,
     onOpenCategoryGallery: (String) -> Unit,
+    onOpenCategoryFiles: (Set<FileCategory>, String) -> Unit,
     onOpenSafeFolder: () -> Unit,
     onOpenFolder: (StorageRootType, String?) -> Unit,
     onOpenSeparateDrive: (packageName: String, appName: String) -> Unit = { _, _ -> },
+    onOpenWorkspaceAppFolder: (packageName: String, appName: String) -> Unit = { _, _ -> },
     onOpenApps: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     val uiState by fmViewModel.uiState.collectAsState()
     val vaultFiles by isoViewModel.vaultFiles.collectAsState()
     val totalEncryptedBytes by isoViewModel.totalEncryptedBytes.collectAsState()
-    val isolatedCount by isoViewModel.isolatedCount.collectAsState()
     val notice by fmViewModel.notice.collectAsState()
     val breakdown = uiState.storageBreakdown
 
@@ -306,7 +315,7 @@ private fun GoogleFilesBrowseHome(
             )
         }
 
-        // 2. Categories Section (Google Files 2x3 Grid)
+        // 2. Categories Section
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -322,14 +331,6 @@ private fun GoogleFilesBrowseHome(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     GoogleFilesCategoryTile(
-                        title = "Downloads",
-                        subtitle = "Saved files",
-                        icon = Icons.Default.Download,
-                        iconTint = Color(0xFF0B57D0),
-                        onClick = { onOpenFolder(StorageRootType.WORKSPACE, "Downloads") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    GoogleFilesCategoryTile(
                         title = "Images",
                         subtitle = formatBytes(breakdown.imagesBytes),
                         icon = Icons.Default.Image,
@@ -337,12 +338,6 @@ private fun GoogleFilesBrowseHome(
                         onClick = { onOpenCategoryGallery("PHOTOS") },
                         modifier = Modifier.weight(1f)
                     )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
                     GoogleFilesCategoryTile(
                         title = "Videos",
                         subtitle = formatBytes(breakdown.videosBytes),
@@ -351,12 +346,31 @@ private fun GoogleFilesBrowseHome(
                         onClick = { onOpenCategoryGallery("VIDEOS") },
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     GoogleFilesCategoryTile(
                         title = "Audio",
                         subtitle = formatBytes(breakdown.audioBytes),
                         icon = Icons.Default.AudioFile,
                         iconTint = Color(0xFFE37400),
                         onClick = { onOpenCategoryGallery("AUDIO") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    GoogleFilesCategoryTile(
+                        title = "Documents",
+                        subtitle = formatBytes(breakdown.docsAndCodeBytes),
+                        icon = Icons.Default.Description,
+                        iconTint = Color(0xFF7627BB),
+                        onClick = {
+                            onOpenCategoryFiles(
+                                setOf(FileCategory.PDF_OR_DOC, FileCategory.CODE_OR_TEXT),
+                                "Documents"
+                            )
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -366,26 +380,23 @@ private fun GoogleFilesBrowseHome(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     GoogleFilesCategoryTile(
-                        title = "Documents",
-                        subtitle = formatBytes(breakdown.docsAndCodeBytes),
-                        icon = Icons.Default.Description,
-                        iconTint = Color(0xFF7627BB),
-                        onClick = { onOpenFolder(StorageRootType.WORKSPACE, "Documents") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    GoogleFilesCategoryTile(
-                        title = "Apps",
-                        subtitle = "$isolatedCount protected",
+                        title = "Apps (APKs)",
+                        subtitle = formatBytes(breakdown.apksBytes),
                         icon = Icons.Default.Apps,
                         iconTint = scheme.primary,
-                        onClick = onOpenApps,
-                        modifier = Modifier.weight(1f)
+                        onClick = {
+                            onOpenCategoryFiles(
+                                setOf(FileCategory.APK),
+                                "Apps (APKs)"
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
         }
 
-        // 3. Collections Section (Safe Folder & Starred — just like Google Files!)
+        // 3. Collections Section (Safe Folder)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -396,36 +407,21 @@ private fun GoogleFilesBrowseHome(
                     fontFamily = JakartaFontFamily
                 )
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                GoogleFilesCollectionCard(
+                    title = "Safe folder",
+                    subtitle = "${vaultFiles.size} items • ${formatBytes(totalEncryptedBytes)}",
+                    icon = Icons.Default.Lock,
+                    accent = scheme.primary,
+                    onClick = onOpenSafeFolder,
                     modifier = Modifier.fillMaxWidth()
-                ) {
-                    GoogleFilesCollectionCard(
-                        title = "Safe folder",
-                        subtitle = "${vaultFiles.size} items • ${formatBytes(totalEncryptedBytes)}",
-                        icon = Icons.Default.Lock,
-                        accent = scheme.primary,
-                        onClick = onOpenSafeFolder,
-                        modifier = Modifier.weight(1f)
-                    )
-                    GoogleFilesCollectionCard(
-                        title = "Starred",
-                        subtitle = "Favorites",
-                        icon = Icons.Default.Star,
-                        accent = Color(0xFFE37400),
-                        onClick = { onOpenCategoryGallery("STARRED") },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                )
             }
         }
 
-        // 4. Storage Devices: Internal Storage (Hollow Drive) & External Storage (Assigned App Drives)
+        // 4. Storage Devices: Internal Storage (Hollow Drive) & Isolated App Drives / Folders
         item {
             val allApps by isoViewModel.allInstalledApps.collectAsState()
-            val separateDriveApps = allApps.filter {
-                it.isIsolated && it.isolationMode != IsolationMode.SHARED_WORKSPACE
-            }
+            val isolatedApps = allApps.filter { it.isIsolated }
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -451,23 +447,34 @@ private fun GoogleFilesBrowseHome(
                     onClick = { onOpenFolder(StorageRootType.WORKSPACE, null) }
                 )
 
-                // Assigned App Drives (Appearing like SD Cards / External Storage below Hollow Drive)
-                if (separateDriveApps.isNotEmpty()) {
+                // Isolated App Storage Access (both Separate Drives and Hollow Drive app folders like WhatsApp Media)
+                if (isolatedApps.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Assigned drives (External storage)",
+                        text = "Protected app storage",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
-                    separateDriveApps.forEach { app ->
+                    isolatedApps.forEach { app ->
+                        val isSeparate = app.isolationMode != IsolationMode.SHARED_WORKSPACE
                         GoogleFilesStorageDeviceCard(
-                            title = "${app.appName} Drive",
-                            subtitle = "Dedicated isolated storage volume • Tap to explore",
-                            icon = Icons.AutoMirrored.Filled.InsertDriveFile,
-                            progressFraction = 0.15f,
-                            onClick = { onOpenSeparateDrive(app.packageName, app.appName) }
+                            title = if (isSeparate) "${app.appName} Drive" else "${app.appName} Media (Hollow Drive)",
+                            subtitle = if (isSeparate) {
+                                "Dedicated isolated storage volume • Tap to explore"
+                            } else {
+                                "Shared Hollow Drive folder • Tap to open ${app.appName} files"
+                            },
+                            icon = if (isSeparate) Icons.AutoMirrored.Filled.InsertDriveFile else Icons.Default.Folder,
+                            progressFraction = 0.18f,
+                            onClick = {
+                                if (isSeparate) {
+                                    onOpenSeparateDrive(app.packageName, app.appName)
+                                } else {
+                                    onOpenWorkspaceAppFolder(app.packageName, app.appName)
+                                }
+                            }
                         )
                     }
                 } else {
@@ -477,7 +484,7 @@ private fun GoogleFilesBrowseHome(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "All apps use unified Hollow Drive by default. Per-app assigned drives appear here like SD cards.",
+                            text = "All apps use unified Hollow Drive by default. Enable isolation on any app to access its files here.",
                             fontSize = 12.sp,
                             color = scheme.onSurfaceVariant,
                             fontFamily = JakartaFontFamily,
@@ -1564,6 +1571,7 @@ private fun CleanFileRowCard(
         entry.category == FileCategory.IMAGE -> Icons.Default.Image to Color(0xFFD93025)
         entry.category == FileCategory.VIDEO -> Icons.Default.VideoFile to Color(0xFF188038)
         entry.category == FileCategory.AUDIO -> Icons.Default.AudioFile to Color(0xFFE37400)
+        entry.category == FileCategory.APK -> Icons.Default.Apps to scheme.primary
         entry.category == FileCategory.ARCHIVE -> Icons.Default.FolderZip to Color(0xFF0B57D0)
         entry.category == FileCategory.CODE_OR_TEXT || entry.category == FileCategory.PDF_OR_DOC ->
             Icons.Default.Description to Color(0xFF7627BB)

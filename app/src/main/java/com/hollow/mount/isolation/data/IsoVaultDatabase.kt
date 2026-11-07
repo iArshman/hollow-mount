@@ -18,11 +18,8 @@ class IsoVaultConverters {
     fun fromIsolationMode(mode: IsolationMode): String = mode.name
 
     @TypeConverter
-    fun toIsolationMode(name: String): IsolationMode = try {
-        IsolationMode.valueOf(name)
-    } catch (_: Exception) {
-        IsolationMode.SHARED_WORKSPACE
-    }
+    fun toIsolationMode(name: String): IsolationMode =
+        IsolationMode.fromStoredName(name, IsolationMode.SHARED_WORKSPACE)
 }
 
 @Database(
@@ -30,7 +27,7 @@ class IsoVaultConverters {
         AppIsolationConfig::class,
         VaultFileItem::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 @TypeConverters(IsoVaultConverters::class)
@@ -100,6 +97,12 @@ abstract class IsoVaultDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("UPDATE `app_isolation_configs` SET `encryptMediaOnly` = 1")
+            }
+        }
+
         fun getDatabase(context: Context): IsoVaultDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -107,7 +110,7 @@ abstract class IsoVaultDatabase : RoomDatabase() {
                     IsoVaultDatabase::class.java,
                     "isovault_database"
                 )
-                    .addMigrations(MIGRATION_8_9)
+                    .addMigrations(MIGRATION_8_9, MIGRATION_9_10)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()

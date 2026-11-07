@@ -108,10 +108,12 @@ object AesVaultCipher {
     @Volatile
     private var provider: MasterKeyProvider? = null
 
-    /** Replaces the key provider. Intended for tests, where the Android Keystore is unavailable. */
+    /** Replaces the key provider. Intended for tests and PIN unlock. */
     fun setKeyProvider(newProvider: MasterKeyProvider?) {
         provider = newProvider
     }
+
+    fun hasActiveKeyProvider(): Boolean = provider != null
 
     private fun keyProvider(): MasterKeyProvider {
         provider?.let { return it }

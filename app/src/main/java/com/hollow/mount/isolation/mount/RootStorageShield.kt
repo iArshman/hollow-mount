@@ -1,6 +1,9 @@
 package com.hollow.mount.isolation.mount
 
 import com.hollow.mount.isolation.model.IsolationRuleManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -16,31 +19,28 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    `/storage/emulated/0/Android/data/com.hollow.mount/files/.HollowMount` and into each
  *    enabled app's private `/storage/emulated/0/Android/data/<pkg>/files/.HollowMount` directory.
  *    On Android 11–16, the OS blocks all third-party apps from reading another app's
- *    `Android/data/<pkg>` folder, while `<pkg>` itself accesses its own `Android/data/<pkg>`
- *    at 100% native filesystem speed with zero lag.
- * 3. Maintains an unmounted zero-extra-space hardlink mirror (`/data/media/.hollow_mount/.vault_safe`)
- *    so that even if Hollow Mount or an isolated app is uninstalled and `installd` cleans up
- *    `Android/data/<pkg>`, the underlying file inodes (`st_nlink >= 1`) are never deleted.
+ *    `Android/data/<pkg>` folder, while `<pkg>` itself and Hollow Mount access the mounted
+ *    drives at 100% native filesystem speed.
  */
 object RootStorageShield {
 
     const val MASTER_VAULT_ROOT = "/data/media/.hollow_mount"
     const val MASTER_HOLLOW_DRIVE = "$MASTER_VAULT_ROOT/Hollow_Drive"
     const val MASTER_DRIVES_BASE = "$MASTER_VAULT_ROOT/Drives"
-    const val MASTER_ENCRYPTED_BASE = "$MASTER_VAULT_ROOT/EncryptedDrives"
-    const val MASTER_SAFE_MIRROR = "$MASTER_VAULT_ROOT/.vault_safe"
 
     private const val LOWER_DATA_MEDIA_0 = "/data/media/0"
-    private const val LEGACY_PUBLIC_DOWNLOAD_DIR = "$LOWER_DATA_MEDIA_0/Download/.HollowMount"
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mountedPackages = ConcurrentHashMap.newKeySet<String>()
+    private val lastMountMsByPkg = ConcurrentHashMap<String, Long>()
     private val baseInitialized = AtomicBoolean(false)
 
+    private val _mountEpoch = MutableStateFlow(0L)
+    val mountEpoch: StateFlow<Long> = _mountEpoch.asStateFlow()
+
     /**
-     * Asynchronously initializes `/data/media/.hollow_mount`, evacuates and deletes any legacy
-     * `/storage/emulated/0/Download/.HollowMount` directory so Google Files cannot read it, and
-     * bind-mounts the master vault into Hollow Mount and all [isolatedPackages].
+     * Asynchronously initializes `/data/media/.hollow_mount` and bind-mounts the master vault
+     * into Hollow Mount (`com.hollow.mount`) and all [isolatedPackages].
      */
     fun syncAndMountAsync(isolatedPackages: Collection<String>) {
         val snapshot = isolatedPackages
@@ -57,12 +57,16 @@ object RootStorageShield {
 
     /**
      * Asynchronously ensures a single package's private `Android/data/<pkg>/files/.HollowMount`
-     * mount points are attached to `/data/media/.hollow_mount`.
+     * mount points are attached to `/data/media/.hollow_mount` (including inside any newly
+     * spawned PID of [pkg]).
      */
     fun ensurePackageMountedAsync(pkg: String) {
         val cleanPkg = IsolationRuleManager.sanitizePackageName(pkg)
         if (!IsolationRuleManager.isValidPackageName(cleanPkg)) return
-        if (mountedPackages.contains(cleanPkg) && baseInitialized.get()) return
+        val now = System.currentTimeMillis()
+        val prev = lastMountMsByPkg[cleanPkg] ?: 0L
+        if (baseInitialized.get() && (now - prev) < 2500L) return
+        lastMountMsByPkg[cleanPkg] = now
         executor.execute {
             try {
                 syncAndMountBlocking(setOf(cleanPkg))
@@ -71,6 +75,42 @@ object RootStorageShield {
         }
     }
 
+    /**
+     * Synchronously ensures Hollow Mount's own vault mount (and optional [pkg] drive mount)
+     * is attached before `FileManagerViewModel` reads files on `Dispatchers.IO`.
+     */
+    fun ensureMountedBlocking(pkg: String? = null): Boolean {
+        val cleanPkg = pkg?.let { IsolationRuleManager.sanitizePackageName(it) }
+            ?.takeIf { IsolationRuleManager.isValidPackageName(it) }
+        val targetSet = if (cleanPkg != null) setOf(cleanPkg) else emptySet()
+        return try {
+            syncAndMountBlocking(targetSet)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Fast root permission & SELinux context repair on `/data/media/.hollow_mount` so Hollow Mount's
+     * File Manager and Gallery can read any newly created subfolder or file immediately.
+     */
+    fun repairVaultPermissionsBlocking(): Boolean {
+        val script = """
+            MASTER='$MASTER_VAULT_ROOT'
+            if [ -d "${'$'}MASTER" ]; then
+                chown -R 1023:1078 "${'$'}MASTER" 2>/dev/null || chown -R 1023:1023 "${'$'}MASTER" 2>/dev/null || true
+                chmod -R 2777 "${'$'}MASTER" 2>/dev/null || true
+                chcon -R u:object_r:media_rw_data_file:s0 "${'$'}MASTER" 2>/dev/null || true
+            fi
+        """.trimIndent()
+        return try {
+            MountManager.runAsRoot(script, timeoutSeconds = 8L).exitCode == 0
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @Synchronized
     internal fun syncAndMountBlocking(packages: Set<String>): Boolean {
         val allPkgs = LinkedHashSet<String>()
         allPkgs.addAll(mountedPackages)
@@ -86,34 +126,10 @@ object RootStorageShield {
 
         val innerScript = """
             MASTER='$MASTER_VAULT_ROOT'
-            SAFE='$MASTER_SAFE_MIRROR'
             LOWER='$LOWER_DATA_MEDIA_0'
             MGR_PKG='${IsolationRuleManager.MODULE_PKG}'
 
-            mkdir -p "${'$'}MASTER/Hollow_Drive" "${'$'}MASTER/Drives" "${'$'}MASTER/EncryptedDrives"
-            mkdir -p "${'$'}SAFE/Hollow_Drive" "${'$'}SAFE/Drives" "${'$'}SAFE/EncryptedDrives"
-
-            # 1. Restore any files from the unmounted hardlink mirror if an app uninstall unlinked them
-            cp -anl "${'$'}SAFE/Hollow_Drive/." "${'$'}MASTER/Hollow_Drive/" 2>/dev/null || true
-            cp -anl "${'$'}SAFE/Drives/." "${'$'}MASTER/Drives/" 2>/dev/null || true
-            cp -anl "${'$'}SAFE/EncryptedDrives/." "${'$'}MASTER/EncryptedDrives/" 2>/dev/null || true
-
-            # 2. Evacuate and delete legacy public /storage/emulated/0/Download/.HollowMount
-            #    so Google Files and other apps with MANAGE_EXTERNAL_STORAGE cannot read it.
-            for LEGACY_DIR in "$LEGACY_PUBLIC_DOWNLOAD_DIR" "${'$'}LOWER/Download/HollowMount" "${'$'}LOWER/.HollowMount" "${'$'}LOWER/Hollow_Workspace"; do
-                if [ -d "${'$'}LEGACY_DIR" ]; then
-                    if [ -d "${'$'}LEGACY_DIR/Hollow_Drive" ]; then
-                        cp -a "${'$'}LEGACY_DIR/Hollow_Drive/." "${'$'}MASTER/Hollow_Drive/" 2>/dev/null || true
-                    fi
-                    if [ -d "${'$'}LEGACY_DIR/Drives" ]; then
-                        cp -a "${'$'}LEGACY_DIR/Drives/." "${'$'}MASTER/Drives/" 2>/dev/null || true
-                    fi
-                    if [ -d "${'$'}LEGACY_DIR/EncryptedDrives" ]; then
-                        cp -a "${'$'}LEGACY_DIR/EncryptedDrives/." "${'$'}MASTER/EncryptedDrives/" 2>/dev/null || true
-                    fi
-                    rm -rf "${'$'}LEGACY_DIR" 2>/dev/null || true
-                fi
-            done
+            mkdir -p "${'$'}MASTER/Hollow_Drive" "${'$'}MASTER/Drives"
 
             ensure_app_android_data_dir() {
                 PKG_NAME="${'$'}1"
@@ -135,8 +151,7 @@ object RootStorageShield {
                 DST="${'$'}2"
                 mkdir -p "${'$'}SRC" "${'$'}DST" 2>/dev/null || true
                 if ! grep -Fq " ${'$'}DST " /proc/mounts 2>/dev/null; then
-                    # Preserve any files written into DST before the bind mount was attached
-                    cp -a "${'$'}DST/." "${'$'}SRC/" 2>/dev/null || true
+                    cp -rn "${'$'}DST/." "${'$'}SRC/" 2>/dev/null || true
                     mount --bind "${'$'}SRC" "${'$'}DST" 2>/dev/null || true
                 fi
             }
@@ -155,20 +170,18 @@ object RootStorageShield {
                 done
             }
 
-            # 3. Bind-mount the master vault into Hollow Mount's own private Android/data directory
+            # 1. Bind-mount the master vault into Hollow Mount's own private Android/data directory
             ensure_app_android_data_dir "${'$'}MGR_PKG"
             MGR_REL="Android/data/${'$'}MGR_PKG/files/.HollowMount"
             bind_all_trees "${'$'}MASTER/Hollow_Drive" "${'$'}MGR_REL/Hollow_Drive"
             bind_all_trees "${'$'}MASTER/Drives" "${'$'}MGR_REL/Drives"
-            bind_all_trees "${'$'}MASTER/EncryptedDrives" "${'$'}MGR_REL/EncryptedDrives"
 
             for PID in ${'$'}(pidof "${'$'}MGR_PKG" 2>/dev/null); do
                 if command -v nsenter >/dev/null 2>&1; then
                     nsenter -t "${'$'}PID" -m -- sh -c "
-                        mkdir -p '/storage/emulated/0/${'$'}MGR_REL/Hollow_Drive' '/storage/emulated/0/${'$'}MGR_REL/Drives' '/storage/emulated/0/${'$'}MGR_REL/EncryptedDrives' 2>/dev/null || true
+                        mkdir -p '/storage/emulated/0/${'$'}MGR_REL/Hollow_Drive' '/storage/emulated/0/${'$'}MGR_REL/Drives' 2>/dev/null || true
                         grep -Fq ' /storage/emulated/0/${'$'}MGR_REL/Hollow_Drive ' /proc/mounts || mount --bind '${'$'}MASTER/Hollow_Drive' '/storage/emulated/0/${'$'}MGR_REL/Hollow_Drive' 2>/dev/null || true
                         grep -Fq ' /storage/emulated/0/${'$'}MGR_REL/Drives ' /proc/mounts || mount --bind '${'$'}MASTER/Drives' '/storage/emulated/0/${'$'}MGR_REL/Drives' 2>/dev/null || true
-                        grep -Fq ' /storage/emulated/0/${'$'}MGR_REL/EncryptedDrives ' /proc/mounts || mount --bind '${'$'}MASTER/EncryptedDrives' '/storage/emulated/0/${'$'}MGR_REL/EncryptedDrives' 2>/dev/null || true
                     " 2>/dev/null || true
                 fi
             done
@@ -177,18 +190,22 @@ object RootStorageShield {
                 PKG="${'$'}1"
                 ensure_app_android_data_dir "${'$'}PKG"
                 APP_REL="Android/data/${'$'}PKG/files/.HollowMount"
-                mkdir -p "${'$'}MASTER/Drives/${'$'}PKG" "${'$'}MASTER/EncryptedDrives/${'$'}PKG"
+                mkdir -p "${'$'}MASTER/Drives/${'$'}PKG"
                 bind_all_trees "${'$'}MASTER/Hollow_Drive" "${'$'}APP_REL/Hollow_Drive"
                 bind_all_trees "${'$'}MASTER/Drives/${'$'}PKG" "${'$'}APP_REL/Separate_Drive"
-                bind_all_trees "${'$'}MASTER/EncryptedDrives/${'$'}PKG" "${'$'}APP_REL/Encrypted_Drive"
 
                 for PID in ${'$'}(pidof "${'$'}PKG" 2>/dev/null); do
                     if command -v nsenter >/dev/null 2>&1; then
                         nsenter -t "${'$'}PID" -m -- sh -c "
-                            mkdir -p '/storage/emulated/0/${'$'}APP_REL/Hollow_Drive' '/storage/emulated/0/${'$'}APP_REL/Separate_Drive' '/storage/emulated/0/${'$'}APP_REL/Encrypted_Drive' 2>/dev/null || true
-                            grep -Fq ' /storage/emulated/0/${'$'}APP_REL/Hollow_Drive ' /proc/mounts || mount --bind '${'$'}MASTER/Hollow_Drive' '/storage/emulated/0/${'$'}APP_REL/Hollow_Drive' 2>/dev/null || true
-                            grep -Fq ' /storage/emulated/0/${'$'}APP_REL/Separate_Drive ' /proc/mounts || mount --bind '${'$'}MASTER/Drives/${'$'}PKG' '/storage/emulated/0/${'$'}APP_REL/Separate_Drive' 2>/dev/null || true
-                            grep -Fq ' /storage/emulated/0/${'$'}APP_REL/Encrypted_Drive ' /proc/mounts || mount --bind '${'$'}MASTER/EncryptedDrives/${'$'}PKG' '/storage/emulated/0/${'$'}APP_REL/Encrypted_Drive' 2>/dev/null || true
+                            mkdir -p '/storage/emulated/0/${'$'}APP_REL/Hollow_Drive' '/storage/emulated/0/${'$'}APP_REL/Separate_Drive' 2>/dev/null || true
+                            if ! grep -Fq ' /storage/emulated/0/${'$'}APP_REL/Hollow_Drive ' /proc/mounts; then
+                                cp -rn '/storage/emulated/0/${'$'}APP_REL/Hollow_Drive/.' '${'$'}MASTER/Hollow_Drive/' 2>/dev/null || true
+                                mount --bind '${'$'}MASTER/Hollow_Drive' '/storage/emulated/0/${'$'}APP_REL/Hollow_Drive' 2>/dev/null || true
+                            fi
+                            if ! grep -Fq ' /storage/emulated/0/${'$'}APP_REL/Separate_Drive ' /proc/mounts; then
+                                cp -rn '/storage/emulated/0/${'$'}APP_REL/Separate_Drive/.' '${'$'}MASTER/Drives/${'$'}PKG/' 2>/dev/null || true
+                                mount --bind '${'$'}MASTER/Drives/${'$'}PKG' '/storage/emulated/0/${'$'}APP_REL/Separate_Drive' 2>/dev/null || true
+                            fi
                         " 2>/dev/null || true
                     fi
                 done
@@ -196,15 +213,10 @@ object RootStorageShield {
 
             $pkgLoopBuilder
 
-            # 4. Set ownership (media_rw:media_rw = 1023:1023), world-shared permissions inside the vault, and SELinux label
-            chown -R 1023:1023 "${'$'}MASTER" 2>/dev/null || true
+            # 2. Ensure ownership (media_rw:ext_data_rw = 1023:1078), world-shared permissions inside the vault, and SELinux label
+            chown -R 1023:1078 "${'$'}MASTER" 2>/dev/null || chown -R 1023:1023 "${'$'}MASTER" 2>/dev/null || true
             chmod -R 2777 "${'$'}MASTER" 2>/dev/null || true
             chcon -R u:object_r:media_rw_data_file:s0 "${'$'}MASTER" 2>/dev/null || true
-
-            # 5. Update the unmounted hardlink mirror so uninstalling any app never loses data
-            cp -al "${'$'}MASTER/Hollow_Drive/." "${'$'}SAFE/Hollow_Drive/" 2>/dev/null || true
-            cp -al "${'$'}MASTER/Drives/." "${'$'}SAFE/Drives/" 2>/dev/null || true
-            cp -al "${'$'}MASTER/EncryptedDrives/." "${'$'}SAFE/EncryptedDrives/" 2>/dev/null || true
         """.trimIndent()
 
         val wrappedGlobalScript = """
@@ -219,6 +231,12 @@ object RootStorageShield {
         if (res.exitCode == 0) {
             baseInitialized.set(true)
             mountedPackages.addAll(allPkgs)
+            val now = System.currentTimeMillis()
+            for (p in allPkgs) {
+                lastMountMsByPkg[p] = now
+            }
+            IsolationRuleManager.clearInitializedCache()
+            _mountEpoch.value = now
             return true
         }
         return false

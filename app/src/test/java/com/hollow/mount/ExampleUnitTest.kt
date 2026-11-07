@@ -161,9 +161,10 @@ class ExampleUnitTest {
         assertTrue(whatsappSeparate.absolutePath.startsWith(IsolationRuleManager.SEPARATE_DRIVES_BASE_PATH))
         assertTrue(telegramSeparate.absolutePath.startsWith(IsolationRuleManager.SEPARATE_DRIVES_BASE_PATH))
 
-        val whatsappEncrypted = IsolationRuleManager.getCanonicalDriveRoot("com.whatsapp", IsolationMode.ENCRYPTED_VAULT)
-        assertTrue(whatsappEncrypted.absolutePath.startsWith(IsolationRuleManager.ENCRYPTED_DRIVES_BASE_PATH))
-        assertNotEquals(whatsappSeparate.absolutePath, whatsappEncrypted.absolutePath)
+        assertEquals(
+            IsolationMode.SANDBOX_REDIRECT,
+            IsolationMode.fromStoredName("ENCRYPTED_VAULT")
+        )
 
         // Verify per-app bind-mount gateway paths inside each isolated app's private Android/data/<pkg>/files/.HollowMount
         val waProcessShared = IsolationRuleManager.getAppProcessDriveRoot("com.whatsapp", IsolationMode.SHARED_WORKSPACE)
