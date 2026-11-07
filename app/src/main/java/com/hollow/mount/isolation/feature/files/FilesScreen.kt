@@ -97,7 +97,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import com.hollow.mount.isolation.util.ShareHelper
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -748,6 +750,7 @@ private fun CleanFolderExplorerView(
     onBackToBrowseHome: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val uiState by fmViewModel.uiState.collectAsState()
     val notice by fmViewModel.notice.collectAsState()
 
@@ -832,6 +835,16 @@ private fun CleanFolderExplorerView(
                             )
                         }
                         Row {
+                            IconButton(onClick = {
+                                val selectedFiles = uiState.selectedPaths
+                                    .map { File(it) }
+                                    .filter { it.isFile && it.exists() }
+                                if (selectedFiles.isNotEmpty()) {
+                                    ShareHelper.shareMultipleFiles(context, selectedFiles)
+                                }
+                            }) {
+                                Icon(Icons.Default.Share, contentDescription = "Share", tint = scheme.primary)
+                            }
                             IconButton(onClick = { fmViewModel.copySelectedToClipboard() }) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = "Copy")
                             }
@@ -1564,6 +1577,7 @@ private fun CleanFileRowCard(
     onDelete: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     var showMenu by remember { mutableStateOf(false) }
 
     val (icon, tint) = when {
@@ -1715,8 +1729,16 @@ private fun CleanFileRowCard(
                     }
                     if (!entry.isDirectory) {
                         DropdownMenuItem(
-                            text = { Text("Save / Share", fontFamily = JakartaFontFamily) },
+                            text = { Text("Share", fontFamily = JakartaFontFamily) },
                             leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                            onClick = {
+                                showMenu = false
+                                ShareHelper.shareFile(context, File(entry.path))
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Save to Storage", fontFamily = JakartaFontFamily) },
+                            leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
                             onClick = {
                                 showMenu = false
                                 onExport()

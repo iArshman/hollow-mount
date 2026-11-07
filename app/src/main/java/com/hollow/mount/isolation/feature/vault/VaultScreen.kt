@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
@@ -676,7 +677,7 @@ fun VaultFileCard(
                     )
                     DropdownMenuItem(
                         text = { Text("Save to phone", fontFamily = JakartaFontFamily) },
-                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
                         onClick = {
                             showMenu = false
                             onExport()

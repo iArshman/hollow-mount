@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
@@ -51,6 +52,8 @@ import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.ui.platform.LocalContext
+import com.hollow.mount.isolation.util.ShareHelper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -107,6 +110,7 @@ fun GalleryScreen(
     onBack: (() -> Unit)? = null
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val proState by gallery.proState.collectAsState()
     val notice by gallery.notice.collectAsState()
 
@@ -216,6 +220,20 @@ fun GalleryScreen(
                             )
                         }
                         Row {
+                            IconButton(onClick = {
+                                val selectedFiles = proState.items
+                                    .filter { it.id in proState.selectedIds }
+                                    .mapNotNull { it.localFile }
+                                if (selectedFiles.isNotEmpty()) {
+                                    ShareHelper.shareMultipleFiles(context, selectedFiles)
+                                }
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "Share",
+                                    tint = scheme.primary
+                                )
+                            }
                             IconButton(onClick = { gallery.batchLockSelectedToVault() }) {
                                 Icon(
                                     imageVector = Icons.Default.Lock,
@@ -525,6 +543,9 @@ fun GalleryScreen(
                 gallery.lockItemToVault(currentItem)
                 activeLightboxItem = null
             },
+            onShare = {
+                ShareHelper.shareGalleryMediaItem(context, currentItem)
+            },
             onExport = {
                 exportTargetMedia = currentItem
                 exportMediaLauncher.launch(currentItem.name)
@@ -750,6 +771,7 @@ private fun CleanPhotoLightbox(
     onDismiss: () -> Unit,
     onToggleFavorite: () -> Unit,
     onMoveToSafeFolder: () -> Unit,
+    onShare: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -895,7 +917,12 @@ private fun CleanPhotoLightbox(
                 }
                 LightboxBottomButton(
                     icon = Icons.Default.Share,
-                    label = "Save",
+                    label = "Share",
+                    onClick = onShare
+                )
+                LightboxBottomButton(
+                    icon = Icons.Default.Download,
+                    label = "Export",
                     onClick = onExport
                 )
                 LightboxBottomButton(
