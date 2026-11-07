@@ -169,12 +169,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 // Only used in JVM/Robolectric test environments where /storage/emulated/0 does not exist
                 File(context.filesDir, "hollow_drive").apply { mkdirs() }
             }
-
-            listOf(
-                "Archives",
-                "Notes",
-                "Decrypted"
-            ).forEach { sub -> try { File(activeDir, sub).mkdirs() } catch (_: Throwable) {} }
             return activeDir
         }
 
@@ -224,7 +218,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     state
                 }
             }
-            removeLegacyDummyFiles()
             refreshDirectory()
             refreshStorageBreakdown()
         }
@@ -236,7 +229,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         mode = IsolationMode.SHARED_WORKSPACE
                     )
                     IsolationRuleManager.initializeDriveStructure(canonicalDrive)
-                    removeLegacyDummyFiles()
                     refreshDirectory()
                     refreshStorageBreakdown()
                 }
@@ -248,39 +240,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         _notice.value = null
     }
 
-    private fun removeLegacyDummyFiles() {
-        val root = workspaceRoot
-        try {
-            val dummyPaths = listOf(
-                ".workspace_seeded_v1",
-                "Documents/Hollow_Drive_Guide.md",
-                "Documents/isolation_policy.json",
-                "Scripts/verify_mounts.sh",
-                "Notes/Recovery_Checklist.txt",
-                "Downloads/Audit_Report_Sample.csv",
-                "Archives/Starter_Templates.zip",
-                "Pictures/.seeded_v1",
-                "Pictures/Camera Roll/Alpine_Dawn_Sanctuary.png",
-                "Pictures/Camera Roll/Golden_Dunes_Horizon.png",
-                "Pictures/Camera Roll/Field_Notes_Manifest.txt",
-                "Pictures/Private Snaps/Encrypted_Topology_01.png",
-                "Pictures/Private Snaps/Midnight_ Botanical.png",
-                "Pictures/Security Art/Vault_Cipher_Keycard.png",
-                "Pictures/Screenshots/Mount_Namespace_Audit.png"
-            )
-            for (rel in dummyPaths) {
-                val f = File(root, rel)
-                if (f.exists()) f.delete()
-            }
-            for (emptyDirRel in listOf("Scripts", "Pictures/Private Snaps", "Pictures/Security Art")) {
-                val d = File(root, emptyDirRel)
-                if (d.exists() && d.isDirectory && (d.list()?.isEmpty() == true)) {
-                    d.delete()
-                }
-            }
-        } catch (_: Exception) {
-        }
-    }
 
     // ---- Navigation & Root Switching -------------------------------------------------------
 

@@ -197,8 +197,8 @@ object IsolationRuleManager {
      * Cached in-memory per `(driveRoot, pkg)` so repeated calls cost 0 disk I/O.
      */
     @SuppressLint("SetWorldReadable", "SetWorldWritable")
-    fun initializeDriveStructure(driveRoot: File, pkg: String? = null): File {
-        val cacheKey = "${driveRoot.absolutePath}|${pkg ?: ""}"
+    fun initializeDriveStructure(driveRoot: File, @Suppress("UNUSED_PARAMETER") pkg: String? = null): File {
+        val cacheKey = driveRoot.absolutePath
         if (initializedDriveKeys.contains(cacheKey) && driveRoot.exists()) {
             return driveRoot
         }
@@ -213,44 +213,6 @@ object IsolationRuleManager {
             driveRoot.setExecutable(true, false)
             ensureNoMedia(driveRoot)
 
-            val subDirs = mutableListOf(
-                "DCIM",
-                "DCIM/Camera",
-                "DCIM/Snapchat",
-                "Pictures",
-                "Pictures/Snapchat",
-                "Movies",
-                "Download",
-                "Downloads",
-                "Documents",
-                "Music"
-            )
-            if (!pkg.isNullOrBlank() && isValidPackageName(pkg)) {
-                subDirs.add("Android/data/$pkg")
-                subDirs.add("Android/media/$pkg")
-                if (pkg.contains("whatsapp", ignoreCase = true)) {
-                    val waPrefix = if (pkg == "com.whatsapp.w4b") "WhatsApp Business" else "WhatsApp"
-                    listOf("Images", "Video", "Voice Notes", "Audio", "Documents", "Stickers", "Animated Gifs").forEach { mediaType ->
-                        val relMedia = "Android/media/$pkg/$waPrefix/Media/$waPrefix $mediaType"
-                        val legacyMedia = "$waPrefix/Media/$waPrefix $mediaType"
-                        subDirs.add(relMedia)
-                        subDirs.add("$relMedia/Sent")
-                        subDirs.add("$relMedia/Private")
-                        subDirs.add(legacyMedia)
-                        subDirs.add("$legacyMedia/Sent")
-                        subDirs.add("$legacyMedia/Private")
-                    }
-                }
-            }
-            for (sub in subDirs) {
-                File(driveRoot, sub).apply {
-                    if (!exists()) mkdirs()
-                    setReadable(true, false)
-                    setWritable(true, false)
-                    setExecutable(true, false)
-                    ensureNoMedia(this)
-                }
-            }
             initializedDriveKeys.add(cacheKey)
         } catch (_: Throwable) {
         }
