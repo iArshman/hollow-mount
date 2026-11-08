@@ -52,7 +52,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhotoAlbum
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -679,7 +679,7 @@ private fun CleanPhotoTile(
 ) {
     val scheme = MaterialTheme.colorScheme
     val thumb by produceState<ImageBitmap?>(initialValue = null, item.id, item.modifiedMillis) {
-        if (item.kind == FileKind.IMAGE) {
+        if (item.kind == FileKind.IMAGE || item.kind == FileKind.VIDEO) {
             value = gallery.loadMediaBitmap(item, fullRes = false)?.asImageBitmap()
         }
     }
@@ -706,6 +706,16 @@ private fun CleanPhotoTile(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            if (item.kind == FileKind.VIDEO) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Play Video",
+                    tint = Color.White.copy(alpha = 0.8f),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(48.dp)
+                )
+            }
         } else {
             Box(
                 contentAlignment = Alignment.Center,
@@ -723,6 +733,7 @@ private fun CleanPhotoTile(
                 )
             }
         }
+
 
         if (item.isFavorite) {
             Icon(
@@ -785,6 +796,7 @@ private fun CleanPhotoLightbox(
         value = gallery.loadMediaBitmap(item, fullRes = true)?.asImageBitmap()
     }
 
+    val context = LocalContext.current
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
 
@@ -811,6 +823,11 @@ private fun CleanPhotoLightbox(
                                 } else {
                                     scale = 2.4f
                                 }
+                            },
+                            onTap = {
+                                if (item.kind == FileKind.VIDEO) {
+                                    ShareHelper.playMediaItem(context, item)
+                                }
                             }
                         )
                     }
@@ -824,19 +841,29 @@ private fun CleanPhotoLightbox(
             ) {
                 val bmp = fullBitmap
                 if (bmp != null) {
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = item.name,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer(
-                                scaleX = scale,
-                                scaleY = scale,
-                                translationX = offset.x,
-                                translationY = offset.y
+                    Box(contentAlignment = Alignment.Center) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = item.name,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offset.x,
+                                    translationY = offset.y
+                                )
+                        )
+                        if (item.kind == FileKind.VIDEO) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Play Video",
+                                tint = Color.White.copy(alpha = 0.8f),
+                                modifier = Modifier.size(64.dp)
                             )
-                    )
+                        }
+                    }
                 } else {
                     CircularProgressIndicator(color = Color.White)
                 }
