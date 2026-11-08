@@ -280,7 +280,6 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         val ctx = param.args.firstOrNull() as? android.content.Context ?: return
                         if (capturedContext == null) {
                             capturedContext = ctx
-                            cachedRuleAuthoritative = false
                         }
                     }
                 }
@@ -288,8 +287,8 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         } catch (_: Throwable) {}
 
         val rule = resolveRuleForPackage(pkg)
-        if (!rule.isIsolated && cachedRuleAuthoritative) {
-            XposedBridge.log("[IsoVault] Skipping storage hooks for $pkg (explicitly disabled)")
+        if (!rule.isIsolated) {
+            XposedBridge.log("[IsoVault] Skipping storage hooks for $pkg (not isolated in Hollow Mount)")
             return
         }
 
@@ -407,16 +406,26 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             }
             if (prefs.getBoolean("${pkg}_configured", false)) {
                 val explicitlyDisabled = prefs.getBoolean("${pkg}_explicitly_disabled", false)
-                val isolated = prefs.getBoolean("${pkg}_isolated", true) && !explicitlyDisabled
+                val isolated = prefs.getBoolean("${pkg}_isolated", false) && !explicitlyDisabled
                 val modeStr = prefs.getString("${pkg}_mode", "SHARED_WORKSPACE") ?: "SHARED_WORKSPACE"
                 val mode = IsolationMode.fromStoredName(modeStr, IsolationMode.SHARED_WORKSPACE)
-                val pollution = prefs.getBoolean("${pkg}_pollution", true)
+                val pollution = prefs.getBoolean("${pkg}_pollution", false)
                 val whitelistStr = prefs.getString("${pkg}_whitelist", "") ?: ""
                 val whitelist = whitelistStr.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
                 val allowPicker = prefs.getBoolean("${pkg}_picker_allow", true)
                 val picker = if (allowPicker) PickerPolicy.ALLOW else PickerPolicy.BLOCK
                 cachedRuleAuthoritative = true
                 return IsolationRuleManager.AppRule(pkg, isolated, mode, pollution, whitelist, picker)
+            } else {
+                // Shared preferences reloaded cleanly and app is not configured in Hollow Mount
+                cachedRuleAuthoritative = true
+                return IsolationRuleManager.AppRule(
+                    packageName = pkg,
+                    isIsolated = false,
+                    mode = IsolationMode.SHARED_WORKSPACE,
+                    blockRootPollution = false,
+                    whitelistedFolders = emptySet()
+                )
             }
         } catch (_: Throwable) {}
 
@@ -438,30 +447,34 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     cachedRuleAuthoritative = true
                     if (bundle.getBoolean("isConfigured", false)) {
                         val explicitlyDisabled = bundle.getBoolean("explicitlyDisabled", false)
-                        val isolated = bundle.getBoolean("isIsolated", true) && !explicitlyDisabled
+                        val isolated = bundle.getBoolean("isIsolated", false) && !explicitlyDisabled
                         val modeStr = bundle.getString("mode", "SHARED_WORKSPACE") ?: "SHARED_WORKSPACE"
                         val mode = IsolationMode.fromStoredName(modeStr, IsolationMode.SHARED_WORKSPACE)
-                        val pollution = bundle.getBoolean("blockPollution", true)
+                        val pollution = bundle.getBoolean("blockPollution", false)
                         val whitelistStr = bundle.getString("whitelistedFolders", "") ?: ""
                         val whitelist = whitelistStr.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
                         val picker = parsePickerPolicy(bundle.getString("pickerPolicy"))
                         return IsolationRuleManager.AppRule(pkg, isolated, mode, pollution, whitelist, picker)
+                    } else {
+                        return IsolationRuleManager.AppRule(
+                            packageName = pkg,
+                            isIsolated = false,
+                            mode = IsolationMode.SHARED_WORKSPACE,
+                            blockRootPollution = false,
+                            whitelistedFolders = emptySet()
+                        )
                     }
                 }
             }
         } catch (_: Throwable) {}
 
-        // 3. Default: connect regular apps in scope to Hollow Drive (SHARED_WORKSPACE),
-        //    but do not isolate home launchers by default.
-        val isLauncherPkg = pkg.contains("launcher", ignoreCase = true) ||
-                pkg == "com.miui.home" ||
-                pkg == "com.bbk.launcher2" ||
-                pkg == "net.oneplus.launcher"
+        // 3. Default: Apps enabled in LSPosed scope that are not isolated inside Hollow Mount
+        // MUST NEVER be isolated by default.
         return IsolationRuleManager.AppRule(
             packageName = pkg,
-            isIsolated = !isLauncherPkg,
+            isIsolated = false,
             mode = IsolationMode.SHARED_WORKSPACE,
-            blockRootPollution = true,
+            blockRootPollution = false,
             whitelistedFolders = emptySet()
         )
     }
@@ -2670,6 +2683,8 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         if (isHandlingHook.get() == true) return
                         if (isVolumeMounted()) return
+                        val rule = resolveRuleForPackage(pkg)
+                        if (!rule.isIsolated) return
                         isHandlingHook.set(true)
                         try {
                             param.result = getOrCreateSandboxRoot(pkg)
@@ -2690,11 +2705,12 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         if (isHandlingHook.get() == true) return
+                        val rule = resolveRuleForPackage(pkg)
+                        if (!rule.isIsolated) return
                         val type = param.args[0] as? String ?: "Files"
                         if (isVolumeMounted()) return
                         isHandlingHook.set(true)
                         try {
-                            val rule = resolveRuleForPackage(pkg)
                             if (isWhitelisted(type, rule.whitelistedFolders)) return
                             val cleanType = IsolationRuleManager.sanitizeRelative(type).ifEmpty { "Files" }
                             val subDir = IsolationRuleManager.resolveSafeChild(getOrCreateSandboxRoot(pkg), cleanType)
@@ -2713,6 +2729,8 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         // Always report external storage as MEDIA_MOUNTED so WhatsApp & Snapchat never complain about unmounted SD card
         val mountedStateHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
+                val rule = resolveRuleForPackage(pkg)
+                if (!rule.isIsolated) return
                 param.result = Environment.MEDIA_MOUNTED
             }
         }
@@ -2723,11 +2741,15 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
         val emulatedTrueHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
+                val rule = resolveRuleForPackage(pkg)
+                if (!rule.isIsolated) return
                 param.result = true
             }
         }
         val removableFalseHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
+                val rule = resolveRuleForPackage(pkg)
+                if (!rule.isIsolated) return
                 param.result = false
             }
         }
@@ -2819,9 +2841,6 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
      * based on its active [IsolationMode].
      */
     private fun getOrCreateSandboxRoot(pkg: String): File {
-        try {
-            AndroidAppHelper.currentApplication()?.getExternalFilesDir(null)
-        } catch (_: Throwable) {}
         val rule = resolveRuleForPackage(pkg)
         val root = IsolationRuleManager.getAppProcessDriveRoot(pkg, rule.mode)
         return IsolationRuleManager.initializeDriveStructure(root, pkg)

@@ -137,10 +137,10 @@ class IsoVaultConfigProvider : ContentProvider() {
 
         return RuleSnapshot(
             configured = false,
-            isolated = true,
+            isolated = false,
             mode = IsolationMode.SHARED_WORKSPACE,
             whitelist = "",
-            blockPollution = true,
+            blockPollution = false,
             pickerPolicy = globalPickerPolicy()
         )
     }

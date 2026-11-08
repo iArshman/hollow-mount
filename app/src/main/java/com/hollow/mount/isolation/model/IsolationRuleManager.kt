@@ -469,7 +469,11 @@ object IsolationRuleManager {
             norm.contains("/hollow_drives") ||
             norm.contains("/Hollow_Workspace") ||
             norm.contains("/Hollow_Drives") ||
-            (pkg.isNotBlank() && norm.contains("/Android/data/$pkg"))
+            (pkg.isNotBlank() && (
+                norm.contains("/Android/data/$pkg") ||
+                norm.contains("/Android/obb/$pkg") ||
+                norm.contains("/Android/media/$pkg")
+            ))
         ) {
             return false
         }
