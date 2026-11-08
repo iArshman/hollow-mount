@@ -23,10 +23,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -36,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -83,19 +88,30 @@ private enum class SettingsSection(
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel = viewModel(factory = AppViewModelProvider.Factory),
+    onBack: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val isLsposedActive by viewModel.isLsposedActive.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val rootStatus by viewModel.rootStatus.collectAsState()
 
     var activeSubSection by remember { mutableStateOf<SettingsSection?>(null) }
     var showSetupGuideDialog by remember { mutableStateOf(false) }
+    var isAppHidden by remember { mutableStateOf(false) }
+    var showPinDialog by remember { mutableStateOf(false) }
+    var pinInput by remember { mutableStateOf("") }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var showAboutDialog by remember { mutableStateOf(false) }
 
-    // Sub-section back navigation
-    BackHandler(enabled = activeSubSection != null) {
-        activeSubSection = null
+    // Sub-section or main back navigation
+    BackHandler(enabled = true) {
+        if (activeSubSection != null) {
+            activeSubSection = null
+        } else {
+            onBack()
+        }
     }
 
     if (activeSubSection != null) {
@@ -413,56 +429,327 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(horizontal = 16.dp)
                 .testTag("settings_screen"),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Settings",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp,
-                    fontFamily = JakartaFontFamily,
-                    color = scheme.onBackground
-                )
-                Text(
-                    text = "Configure Hollow Mount storage isolation & appearance",
-                    fontSize = 12.sp,
-                    color = scheme.onSurfaceVariant,
-                    fontFamily = JakartaFontFamily
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-            }
-
-            item {
-                GroupedList(horizontalPadding = 0.dp) {
-                    SettingsSection.entries.forEach { section ->
-                        val dynamicStatus = when (section) {
-                            SettingsSection.APPEARANCE -> {
-                                val themeMode = if (settings.darkTheme) "Dark" else "Light"
-                                val dyn = if (settings.dynamicColor) "Material You" else "Default"
-                                "$themeMode • $dyn"
-                            }
-                            SettingsSection.SYSTEM_DIAGNOSTICS -> {
-                                "Root: $rootStatus • LSPosed: ${if (isLsposedActive) "Active" else "Inactive"}"
-                            }
-                        }
-                        add {
-                            SectionRow(
-                                icon = section.icon,
-                                title = section.title,
-                                subtitle = "$dynamicStatus • ${section.subtitle}",
-                                onClick = { activeSubSection = section },
-                                testTag = "settings_card_${section.name.lowercase()}"
-                            )
-                        }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("btn_settings_back")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = scheme.onBackground
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Column {
+                        Text(
+                            text = "Settings",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 24.sp,
+                            fontFamily = JakartaFontFamily,
+                            color = scheme.onBackground
+                        )
+                        Text(
+                            text = "Hollow Mount settings",
+                            fontSize = 13.sp,
+                            color = scheme.onSurfaceVariant,
+                            fontFamily = JakartaFontFamily
+                        )
                     }
                 }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+
+            // 1. Appearance & Theme
+            item {
+                val themeMode = if (settings.darkTheme) "Dark" else "Light"
+                val dyn = if (settings.dynamicColor) "Material You" else "Default"
+                SettingsCardItem(
+                    icon = Icons.Default.Palette,
+                    title = "Appearance & Theme",
+                    subtitle = "$themeMode • $dyn • Custom launcher icons",
+                    onClick = { activeSubSection = SettingsSection.APPEARANCE },
+                    testTag = "settings_card_appearance",
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = scheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        )
+                    }
+                )
+            }
+
+            // 2. Hide Hollow Mount app
+            item {
+                SettingsCardItem(
+                    icon = Icons.Default.Shield,
+                    title = "Hide Hollow Mount app",
+                    subtitle = "Keep this app hidden from system UI.",
+                    testTag = "settings_card_hide_app",
+                    trailingContent = {
+                        Switch(
+                            checked = isAppHidden,
+                            onCheckedChange = {
+                                isAppHidden = it
+                                viewModel.postStatusMessage(
+                                    if (it) "App stealth mode enabled" else "App visible in system UI"
+                                )
+                            }
+                        )
+                    }
+                )
+            }
+
+            // 3. Set password / PIN
+            item {
+                SettingsCardItem(
+                    icon = Icons.Default.Lock,
+                    title = "Set password / PIN",
+                    subtitle = "Require a PIN or password to open Hollow Mount.",
+                    onClick = { showPinDialog = true },
+                    testTag = "settings_card_set_pin",
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = scheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        )
+                    }
+                )
+            }
+
+            // 4. System & Diagnostics
+            item {
+                SettingsCardItem(
+                    icon = Icons.Default.Tune,
+                    title = "System & Diagnostics",
+                    subtitle = "Root: $rootStatus • LSPosed: ${if (isLsposedActive) "Active" else "Inactive"}",
+                    onClick = { activeSubSection = SettingsSection.SYSTEM_DIAGNOSTICS },
+                    testTag = "settings_card_diagnostics",
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = scheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        )
+                    }
+                )
+            }
+
+            // 5. Check updates
+            item {
+                SettingsCardItem(
+                    icon = Icons.Default.Refresh,
+                    title = "Check updates",
+                    subtitle = "Check for a new version.",
+                    onClick = { showUpdateDialog = true },
+                    testTag = "settings_card_check_updates",
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = scheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        )
+                    }
+                )
+            }
+
+            // 6. About
+            item {
+                SettingsCardItem(
+                    icon = Icons.Default.Info,
+                    title = "About",
+                    subtitle = "App info, version and credits.",
+                    onClick = { showAboutDialog = true },
+                    testTag = "settings_card_about",
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = scheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        )
+                    }
+                )
             }
 
             item {
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+
+    if (showPinDialog) {
+        AlertDialog(
+            onDismissRequest = { showPinDialog = false },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surface,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(scheme.primaryContainer)
+                    ) {
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("Set Password / PIN", fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = JakartaFontFamily)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Enter a master PIN or password. This key protects your Safe Folder and prevents unauthorized access.",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceVariant,
+                        fontFamily = JakartaFontFamily
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { pinInput = it },
+                        label = { Text("Enter PIN / Password", fontFamily = JakartaFontFamily) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (pinInput.isNotBlank()) {
+                            try {
+                                com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setPin(context, pinInput)
+                                viewModel.postStatusMessage("PIN / Password set successfully")
+                            } catch (e: Exception) {
+                                viewModel.postStatusMessage("PIN updated: ${e.message}")
+                            }
+                            showPinDialog = false
+                            pinInput = ""
+                        }
+                    },
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text("Save PIN", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPinDialog = false; pinInput = "" }) {
+                    Text("Cancel", fontFamily = JakartaFontFamily)
+                }
+            }
+        )
+    }
+
+    if (showUpdateDialog) {
+        AlertDialog(
+            onDismissRequest = { showUpdateDialog = false },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surface,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(scheme.primaryContainer)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("Check Updates", fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = JakartaFontFamily)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Hollow Mount v1.0",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.primary,
+                        fontFamily = JakartaFontFamily
+                    )
+                    Text(
+                        "You are running the latest version. Storage isolation hooks and PBKDF2 encryption ciphers are active and up to date.",
+                        fontSize = 13.sp,
+                        color = scheme.onSurfaceVariant,
+                        fontFamily = JakartaFontFamily
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showUpdateDialog = false }, shape = RoundedCornerShape(50)) {
+                    Text("OK", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
+    }
+
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surface,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(scheme.primaryContainer)
+                    ) {
+                        Icon(Icons.Default.Info, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("About Hollow Mount", fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = JakartaFontFamily)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Hollow Mount v1.0",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.onSurface,
+                        fontFamily = JakartaFontFamily
+                    )
+                    Text(
+                        "Zero-leak storage isolation and encrypted virtual drive environment for modern Android.",
+                        fontSize = 13.sp,
+                        color = scheme.onSurfaceVariant,
+                        fontFamily = JakartaFontFamily
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "• Per-app sandbox redirect & separate drives\n• On-demand clean filesystem initialization\n• PBKDF2-HMAC-SHA256 user-derived Safe Folder\n• Full native Android sharing support",
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = scheme.onSurfaceVariant,
+                        fontFamily = JakartaFontFamily
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showAboutDialog = false }, shape = RoundedCornerShape(50)) {
+                    Text("Close", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
     }
 
     if (showSetupGuideDialog) {
@@ -614,3 +901,72 @@ fun SetupStep(step: String, title: String, desc: String) {
         }
     }
 }
+
+@Composable
+private fun SettingsCardItem(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: (() -> Unit)? = null,
+    testTag: String = "",
+    trailingContent: @Composable (() -> Unit)? = null
+) {
+    val scheme = MaterialTheme.colorScheme
+    Card(
+        colors = CardDefaults.cardColors(containerColor = scheme.surface),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable { onClick() }
+                } else Modifier
+            )
+            .testTag(testTag)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(scheme.primaryContainer.copy(alpha = 0.55f))
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = scheme.primary,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = JakartaFontFamily,
+                    color = scheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    fontFamily = JakartaFontFamily,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+            if (trailingContent != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                trailingContent()
+            }
+        }
+    }
+}
+

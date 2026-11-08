@@ -34,6 +34,10 @@ class SettingsViewModel(
         settingsRepository.clearStatusMessage()
     }
 
+    fun postStatusMessage(message: String) {
+        settingsRepository.postStatusMessage(message)
+    }
+
     fun setDarkTheme(dark: Boolean) {
         settingsRepository.updateSettings { it.copy(darkTheme = dark) }
     }

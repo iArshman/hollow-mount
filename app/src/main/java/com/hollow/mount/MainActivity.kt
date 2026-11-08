@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -136,12 +137,19 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                 },
                 actions = {
                     IconButton(
-                        onClick = { viewModel.setDarkTheme(!settings.darkTheme) }
+                        onClick = {
+                            currentScreen = if (currentScreen == NavDestination.SETTINGS) {
+                                NavDestination.APPS
+                            } else {
+                                NavDestination.SETTINGS
+                            }
+                        },
+                        modifier = Modifier.testTag("btn_top_settings")
                     ) {
                         Icon(
-                            imageVector = if (settings.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                            contentDescription = "Toggle Dark Theme",
-                            tint = scheme.onSurfaceVariant
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Settings",
+                            tint = if (currentScreen == NavDestination.SETTINGS) scheme.primary else scheme.onSurfaceVariant
                         )
                     }
                 },
@@ -149,33 +157,6 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                     containerColor = scheme.background,
                     titleContentColor = scheme.onBackground
                 )
-            )
-        },
-        bottomBar = {
-            val navItems = listOf(
-                NavItem(label = "Isolate", icon = Icons.Filled.Shield, testTag = "nav_apps"),
-                NavItem(label = "Files", icon = Icons.Filled.Folder, testTag = "nav_files"),
-                NavItem(label = "Settings", icon = Icons.Filled.Settings, testTag = "nav_settings")
-            )
-            val selectedIndex = when (currentScreen) {
-                NavDestination.APPS -> 0
-                NavDestination.FILES -> 1
-                NavDestination.SETTINGS,
-                NavDestination.MOUNTS -> 2
-            }
-            FloatingNavigationBar(
-                items = navItems,
-                selectedIndex = selectedIndex,
-                onSelect = { idx ->
-                    when (idx) {
-                        0 -> currentScreen = NavDestination.APPS
-                        1 -> {
-                            filesInitialTab = 0
-                            currentScreen = NavDestination.FILES
-                        }
-                        2 -> currentScreen = NavDestination.SETTINGS
-                    }
-                }
             )
         }
     ) { innerPadding ->
@@ -193,7 +174,8 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
             ) { screen ->
                 when (screen) {
                     NavDestination.APPS -> AppsScreen(
-                        onBack = null
+                        onBack = null,
+                        onNavigateToFiles = { currentScreen = NavDestination.FILES }
                     )
                     NavDestination.FILES -> FilesScreen(
                         initialTab = filesInitialTab,
@@ -202,6 +184,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                     NavDestination.MOUNTS -> MountTerminalScreen(viewModel = viewModel)
                     NavDestination.SETTINGS -> SettingsScreen(
                         viewModel = viewModel,
+                        onBack = { currentScreen = NavDestination.APPS },
                         onOpenDiagnostics = { currentScreen = NavDestination.MOUNTS }
                     )
                 }
