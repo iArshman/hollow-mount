@@ -167,9 +167,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val ctx = application
     private val isoApp = application as? IsoVaultApp
     private val cacheDir = File(application.cacheDir, "gallery")
-    private val albumsRootDir: File by lazy {
-        File(FileManagerViewModel.resolveHollowDriveRoot(application), "Pictures").apply { mkdirs() }
-    }
+    private val albumsRootDir: File
+        get() = File(FileManagerViewModel.resolveHollowDriveRoot(ctx), "Pictures")
     private val lockerDir: File by lazy {
         File(application.filesDir, "locker").apply { mkdirs() }
     }
@@ -337,6 +336,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             val dir = File(albumsRootDir, clean)
             if (!dir.exists()) dir.mkdirs()
+            com.hollow.mount.isolation.model.IsolationRuleManager.makeWorldAccessibleInVault(dir)
             _notice.value = "Created album '$clean'."
             reloadProGallery()
         }
@@ -346,6 +346,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (uris.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             val destAlbum = File(albumsRootDir, targetAlbum.ifBlank { "Imported" }).apply { mkdirs() }
+            com.hollow.mount.isolation.model.IsolationRuleManager.makeWorldAccessibleInVault(destAlbum)
             var importedCount = 0
             for (uri in uris) {
                 try {
@@ -358,6 +359,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     val outFile = uniqueFile(destAlbum, name)
                     resolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                        com.hollow.mount.isolation.model.IsolationRuleManager.makeWorldAccessibleInVault(outFile)
                         importedCount++
                     }
                 } catch (_: Exception) {
@@ -442,30 +444,23 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun loadWorkspaceAlbumMedia(favs: Set<String>): List<GalleryMediaItem> {
         val result = mutableListOf<GalleryMediaItem>()
+        val seenPaths = HashSet<String>()
         val seenNameAndSize = HashSet<String>()
         val hollowDrive = FileManagerViewModel.resolveHollowDriveRoot(ctx)
         val separateDrivesBase = File(com.hollow.mount.isolation.model.IsolationRuleManager.SEPARATE_DRIVES_BASE_PATH)
         val roots = listOf(
-            albumsRootDir,
-            File(hollowDrive, "DCIM"),
-            File(hollowDrive, "Movies"),
-            File(hollowDrive, "Download"),
-            File(hollowDrive, "Downloads"),
-            File(hollowDrive, "Documents"),
-            File(hollowDrive, "Music"),
-            File(hollowDrive, "Android/media"),
-            File(hollowDrive, "WhatsApp/Media"),
-            File(hollowDrive, "WhatsApp Business/Media"),
-            File(hollowDrive, "Decrypted"),
+            hollowDrive,
             separateDrivesBase
         )
         for (root in roots) {
             if (!root.exists()) continue
             root.walkTopDown()
                 .onEnter { d -> !com.hollow.mount.isolation.model.IsolationRuleManager.shouldSkipMediaScanDirectory(d, hollowDrive) }
-                .maxDepth(9)
+                .maxDepth(10)
                 .forEach { file ->
-                    if (com.hollow.mount.isolation.model.IsolationRuleManager.shouldIncludeMediaFile(file, hollowDrive)) {
+                    if (seenPaths.add(file.absolutePath) &&
+                        com.hollow.mount.isolation.model.IsolationRuleManager.shouldIncludeMediaFile(file, hollowDrive)
+                    ) {
                         val sz = file.length()
                         val dedupKey = "${file.name.lowercase()}|$sz"
                         if (seenNameAndSize.add(dedupKey)) {

@@ -55,11 +55,28 @@ class SettingsViewModel(
         settingsRepository.updateSettings { it.copy(encryptVolumesAtRest = enabled) }
     }
 
+    fun setCustomDriveName(name: String) {
+        renameHollowMountFolder(name)
+    }
+
+    fun renameHollowMountFolder(newName: String) {
+        viewModelScope.launch {
+            val applied = settingsRepository.renameHollowMountFolder(newName)
+            settingsRepository.postStatusMessage("Hollow Mount folder renamed to /storage/emulated/0/$applied")
+        }
+    }
+
+    fun setHideAppFromLauncher(hide: Boolean) {
+        settingsRepository.setHideAppFromLauncher(hide)
+        settingsRepository.postStatusMessage(
+            if (hide) "Hollow Mount hidden from launcher" else "Hollow Mount visible in launcher"
+        )
+    }
+
     fun setHollowIconTheme(theme: HollowIconTheme) {
         viewModelScope.launch(Dispatchers.IO) {
             settingsRepository.updateSettings { it.copy(hollowIconTheme = theme) }
             settingsRepository.applyLauncherIconTheme(theme)
-            settingsRepository.postStatusMessage("Hollow Mount icon updated to ${theme.label}")
         }
     }
 

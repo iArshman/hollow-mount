@@ -142,28 +142,42 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val ctx = application
     private val isoApp = application as? IsoVaultApp
-    private val workspaceRoot: File by lazy { resolveHollowDriveRoot(ctx) }
+    private val workspaceRoot: File
+        get() = resolveHollowDriveRoot(ctx)
     private val lockerDir: File by lazy { File(application.filesDir, "locker").apply { mkdirs() } }
 
     companion object {
-        const val SHARED_ROOT_PATH = IsolationRuleManager.CANONICAL_BASE_PATH
-        const val SHARED_DRIVE_PATH = IsolationRuleManager.HOLLOW_DRIVE_PATH
-        const val SEPARATE_DRIVES_BASE_PATH = IsolationRuleManager.SEPARATE_DRIVES_BASE_PATH
+        val SHARED_ROOT_PATH: String
+            get() = IsolationRuleManager.CANONICAL_BASE_PATH
+        val SHARED_DRIVE_PATH: String
+            get() = IsolationRuleManager.HOLLOW_DRIVE_PATH
+        val SEPARATE_DRIVES_BASE_PATH: String
+            get() = IsolationRuleManager.SEPARATE_DRIVES_BASE_PATH
 
         fun resolveHollowDriveRoot(context: android.content.Context): File {
-            try { context.getExternalFilesDir(null) } catch (_: Throwable) {}
+            IsolationRuleManager.getActiveBaseFolderName(context)
             val canonicalDrive = IsolationRuleManager.getCanonicalDriveRoot(
                 pkg = context.packageName,
                 mode = com.hollow.mount.isolation.model.IsolationMode.SHARED_WORKSPACE
             )
-            val canUseCanonical = try {
+            var canUseCanonical = try {
                 if (!canonicalDrive.exists()) canonicalDrive.mkdirs()
-                canonicalDrive.exists() && canonicalDrive.canWrite()
+                IsolationRuleManager.makeWorldAccessibleInVault(canonicalDrive)
+                canonicalDrive.exists() && (canonicalDrive.canWrite() || canonicalDrive.canRead())
             } catch (_: Throwable) {
                 false
             }
 
-            val activeDir = if (canUseCanonical) {
+            if (!canUseCanonical && File("/storage/emulated/0").exists()) {
+                try {
+                    com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(null)
+                    if (!canonicalDrive.exists()) canonicalDrive.mkdirs()
+                    IsolationRuleManager.makeWorldAccessibleInVault(canonicalDrive)
+                    canUseCanonical = canonicalDrive.exists()
+                } catch (_: Throwable) {}
+            }
+
+            val activeDir = if (canUseCanonical || File("/storage/emulated/0").exists()) {
                 IsolationRuleManager.initializeDriveStructure(canonicalDrive)
             } else {
                 // Only used in JVM/Robolectric test environments where /storage/emulated/0 does not exist
@@ -177,16 +191,26 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             packageName: String,
             @Suppress("UNUSED_PARAMETER") mode: IsolationMode? = null
         ): File {
-            try { context.getExternalFilesDir(null) } catch (_: Throwable) {}
+            IsolationRuleManager.getActiveBaseFolderName(context)
             val canonicalAppDrive = IsolationRuleManager.getCanonicalDriveRoot(packageName, IsolationMode.SANDBOX_REDIRECT)
-            val canUseCanonical = try {
+            var canUseCanonical = try {
                 if (!canonicalAppDrive.exists()) canonicalAppDrive.mkdirs()
-                canonicalAppDrive.exists() && canonicalAppDrive.canWrite()
+                IsolationRuleManager.makeWorldAccessibleInVault(canonicalAppDrive)
+                canonicalAppDrive.exists() && (canonicalAppDrive.canWrite() || canonicalAppDrive.canRead())
             } catch (_: Throwable) {
                 false
             }
 
-            return if (canUseCanonical) {
+            if (!canUseCanonical && File("/storage/emulated/0").exists()) {
+                try {
+                    com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(packageName)
+                    if (!canonicalAppDrive.exists()) canonicalAppDrive.mkdirs()
+                    IsolationRuleManager.makeWorldAccessibleInVault(canonicalAppDrive)
+                    canUseCanonical = canonicalAppDrive.exists()
+                } catch (_: Throwable) {}
+            }
+
+            return if (canUseCanonical || File("/storage/emulated/0").exists()) {
                 IsolationRuleManager.initializeDriveStructure(canonicalAppDrive, packageName)
             } else {
                 File(context.filesDir, "hollow_drives/${IsolationRuleManager.sanitizePackageName(packageName)}").apply { mkdirs() }
@@ -212,7 +236,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) {
             val resolvedRoot = workspaceRoot.absolutePath
             _uiState.update { state ->
-                if (state.activeRoot == StorageRootType.WORKSPACE && state.rootPath == SHARED_DRIVE_PATH) {
+                if (state.activeRoot == StorageRootType.WORKSPACE) {
                     state.copy(rootPath = resolvedRoot, currentPath = resolvedRoot)
                 } else {
                     state
@@ -220,6 +244,28 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             }
             refreshDirectory()
             refreshStorageBreakdown()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            isoApp?.settingsRepository?.settings?.collect { appSettings ->
+                val newRoot = resolveHollowDriveRoot(ctx).absolutePath
+                var shouldRefresh = false
+                _uiState.update { state ->
+                    if (state.activeRoot == StorageRootType.WORKSPACE && state.rootPath != newRoot) {
+                        shouldRefresh = true
+                        state.copy(
+                            rootPath = newRoot,
+                            currentPath = newRoot,
+                            activeDriveTitle = appSettings.customDriveName.removePrefix(".").ifBlank { "Hollow Drive" }
+                        )
+                    } else {
+                        state
+                    }
+                }
+                if (shouldRefresh) {
+                    refreshDirectory()
+                    refreshStorageBreakdown()
+                }
+            }
         }
         viewModelScope.launch(Dispatchers.IO) {
             com.hollow.mount.isolation.mount.RootStorageShield.mountEpoch.collect { epoch ->
@@ -581,14 +627,23 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
 
-            if (currentDir.absolutePath.contains("/.HollowMount")) {
+            if (IsolationRuleManager.isVaultPath(currentDir.absolutePath)) {
                 if (com.hollow.mount.isolation.mount.RootStorageShield.mountEpoch.value == 0L) {
                     com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(state.activeSeparateDrivePkg)
+                }
+                if (!currentDir.exists()) {
+                    try {
+                        currentDir.mkdirs()
+                        IsolationRuleManager.makeWorldAccessibleInVault(currentDir)
+                    } catch (_: Throwable) {}
                 }
                 if (!currentDir.exists() || !currentDir.canRead() || currentDir.listFiles() == null) {
                     com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
                     if (!currentDir.exists()) {
-                        try { currentDir.mkdirs() } catch (_: Throwable) {}
+                        try {
+                            currentDir.mkdirs()
+                            IsolationRuleManager.makeWorldAccessibleInVault(currentDir)
+                        } catch (_: Throwable) {}
                     }
                 }
             }
@@ -640,7 +695,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     .toList()
             } else {
                 var listed = currentDir.listFiles()
-                if (listed == null && currentDir.absolutePath.contains("/.HollowMount")) {
+                if (listed == null && IsolationRuleManager.isVaultPath(currentDir.absolutePath)) {
                     com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
                     listed = currentDir.listFiles()
                 }
@@ -785,6 +840,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 return@launch
             }
             if (target.mkdirs()) {
+                IsolationRuleManager.makeWorldAccessibleInVault(target)
                 _notice.value = "Created folder '$clean'."
                 refreshDirectory()
             } else {
@@ -798,8 +854,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             .let { if (it.isBlank()) "untitled.txt" else if (!it.contains('.')) "$it.txt" else it }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val target = uniqueDestination(File(_uiState.value.currentPath), clean)
+                val parentDir = File(_uiState.value.currentPath).apply { mkdirs() }
+                val target = uniqueDestination(parentDir, clean)
                 target.writeText(content, Charsets.UTF_8)
+                IsolationRuleManager.makeWorldAccessibleInVault(target)
                 _notice.value = "Saved ${target.name}."
                 refreshDirectory()
                 refreshStorageBreakdown()
@@ -901,7 +959,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun importExternalUrisHere(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val destDir = File(_uiState.value.currentPath)
+            val destDir = File(_uiState.value.currentPath).apply { mkdirs() }
+            IsolationRuleManager.makeWorldAccessibleInVault(destDir)
             var count = 0
             for (uri in uris) {
                 try {
@@ -914,6 +973,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     val dst = uniqueDestination(destDir, name)
                     resolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(dst).use { out -> input.copyTo(out) }
+                        IsolationRuleManager.makeWorldAccessibleInVault(dst)
                         count++
                     }
                 } catch (_: Exception) {

@@ -42,6 +42,10 @@ class IsoVaultApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        IsolationRuleManager.getActiveBaseFolderName(this)
+        if (!IsolationRuleManager.getReadableSharedPrefs(this).contains(IsolationRuleManager.KEY_PICKER_POLICY)) {
+            IsolationRuleManager.publishPickerPolicy(SettingsStore.load(this).pickerPolicy)
+        }
 
         // Re-publish every stored rule so hooked apps see the current state after a reboot or update.
         applicationScope.launch { republishRules() }
@@ -49,10 +53,6 @@ class IsoVaultApp : Application() {
 
     private suspend fun republishRules() {
         runHollowCatching("IsoVaultApp") {
-            try {
-                getExternalFilesDir(null)?.let { File(it, ".HollowMount").mkdirs() }
-            } catch (_: Throwable) {}
-            IsolationRuleManager.publishPickerPolicy(SettingsStore.load(this).pickerPolicy)
             val isolatedPkgs = mutableSetOf<String>()
             for (cfg in configRepository.configs.first()) {
                 val whitelist = cfg.whitelistedFolders.split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet()

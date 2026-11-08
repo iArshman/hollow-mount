@@ -8,7 +8,7 @@ import java.io.File
 
 /**
  * Central single-source-of-truth for storage isolation rules, canonical drive locations,
- * and path canonicalization / traversal guards.
+ * custom Hollow Mount folder naming, and path canonicalization / traversal guards.
  *
  * All components (FileManagerViewModel, IsoVaultConfigProvider, StorageIsolationHook) resolve
  * drive paths exclusively through this object so that the Manager and all hooked apps always
@@ -20,16 +20,27 @@ object IsolationRuleManager {
     const val MANAGER_PKG = "com.hollow.mount"
     const val PREFS_NAME = "isovault_rules"
     const val KEY_PICKER_POLICY = "global_picker_policy"
+    const val KEY_BASE_FOLDER_NAME = "custom_base_folder_name"
+    const val DEFAULT_BASE_FOLDER_NAME = ".HollowMount"
+
+    @Volatile
+    private var activeBaseFolderName: String = DEFAULT_BASE_FOLDER_NAME
 
     /**
-     * Root-shielded canonical storage root (`/storage/emulated/0/Android/data/com.hollow.mount/files/.HollowMount`),
-     * bind-mounted by [com.hollow.mount.isolation.mount.RootStorageShield] to `/data/media/.hollow_mount`.
+     * Unified canonical storage root (`/storage/emulated/0/<activeBaseFolderName>`).
+     * Defaults to `/storage/emulated/0/.HollowMount` and can be renamed by the user in Settings.
      */
-    const val CANONICAL_BASE_PATH = "/storage/emulated/0/Android/data/com.hollow.mount/files/.HollowMount"
-    const val HOLLOW_DRIVE_PATH = "$CANONICAL_BASE_PATH/Hollow_Drive"
-    const val SEPARATE_DRIVES_BASE_PATH = "$CANONICAL_BASE_PATH/Drives"
+    val CANONICAL_BASE_PATH: String
+        get() = "/storage/emulated/0/$activeBaseFolderName"
 
-    // Legacy locations
+    val HOLLOW_DRIVE_PATH: String
+        get() = "$CANONICAL_BASE_PATH/Hollow_Drive"
+
+    val SEPARATE_DRIVES_BASE_PATH: String
+        get() = "$CANONICAL_BASE_PATH/Drives"
+
+    // Legacy locations preserved for idempotent path extraction and migration
+    const val LEGACY_ANDROID_DATA_BASE_PATH = "/storage/emulated/0/Android/data/com.hollow.mount/files/.HollowMount"
     const val LEGACY_DOWNLOAD_DOT_BASE_PATH = "/storage/emulated/0/Download/.HollowMount"
     const val LEGACY_DOWNLOAD_BASE_PATH = "/storage/emulated/0/Download/HollowMount"
     const val LEGACY_INTERNAL_BASE_PATH = "/data/user/0/com.hollow.mount/files/HollowMount"
@@ -40,7 +51,7 @@ object IsolationRuleManager {
     private val PACKAGE_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
     private val initializedDriveKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    private val STANDARD_TOP_LEVEL_DIRS = setOf(
+    val STANDARD_TOP_LEVEL_DIRS = setOf(
         "android", "dcim", "pictures", "movies", "music", "download", "downloads",
         "documents", "alarms", "audiobooks", "notifications", "podcasts", "ringtones", "recordings"
     )
@@ -78,6 +89,83 @@ object IsolationRuleManager {
         val pickerPolicy: PickerPolicy = PickerPolicy.ALLOW
     )
 
+    fun sanitizeFolderName(rawName: String?): String {
+        val cleaned = (rawName ?: "")
+            .replace("\\", "_")
+            .replace("/", "_")
+            .replace("\u0000", "")
+            .trim()
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
+            return DEFAULT_BASE_FOLDER_NAME
+        }
+        if (cleaned.lowercase() in STANDARD_TOP_LEVEL_DIRS) {
+            return ".$cleaned"
+        }
+        return cleaned
+    }
+
+    fun getActiveBaseFolderName(context: Context? = null): String {
+        if (context != null) {
+            try {
+                val stored = getReadableSharedPrefs(context).getString(KEY_BASE_FOLDER_NAME, null)
+                if (!stored.isNullOrBlank()) {
+                    activeBaseFolderName = sanitizeFolderName(stored)
+                }
+            } catch (_: Throwable) {}
+        }
+        return activeBaseFolderName
+    }
+
+    fun updateActiveBaseFolderNameInMemory(folderName: String?) {
+        if (!folderName.isNullOrBlank()) {
+            val clean = sanitizeFolderName(folderName)
+            if (clean != activeBaseFolderName) {
+                activeBaseFolderName = clean
+                initializedDriveKeys.clear()
+            }
+        }
+    }
+
+    /**
+     * Renames the Hollow Mount base folder on `/storage/emulated/0/<newFolderName>`,
+     * migrating existing files from the previous folder if present.
+     */
+    fun setCustomBaseFolderName(context: Context, newFolderName: String): String {
+        val cleanNew = sanitizeFolderName(newFolderName)
+        val oldName = getActiveBaseFolderName(context)
+        if (cleanNew != oldName) {
+            val oldDir = File("/storage/emulated/0/$oldName")
+            val newDir = File("/storage/emulated/0/$cleanNew")
+            try {
+                if (oldDir.exists() && oldDir.isDirectory && oldDir.absolutePath != newDir.absolutePath) {
+                    if (!newDir.exists()) {
+                        if (!oldDir.renameTo(newDir)) {
+                            oldDir.copyRecursively(newDir, overwrite = false)
+                            oldDir.deleteRecursively()
+                        }
+                    } else {
+                        oldDir.copyRecursively(newDir, overwrite = false)
+                        oldDir.deleteRecursively()
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+        activeBaseFolderName = cleanNew
+        initializedDriveKeys.clear()
+        try {
+            getReadableSharedPrefs(context).edit()
+                .putString(KEY_BASE_FOLDER_NAME, cleanNew)
+                .commit()
+            ensureWorldReadable(context)
+        } catch (_: Throwable) {}
+
+        val newRoot = File(CANONICAL_BASE_PATH)
+        val newHollowDrive = File(HOLLOW_DRIVE_PATH)
+        initializeDriveStructure(newHollowDrive)
+        makeWorldAccessibleInVault(newHollowDrive, newRoot)
+        return cleanNew
+    }
+
     fun isValidPackageName(pkg: String): Boolean =
         pkg.isNotEmpty() && pkg.length <= 255 && PACKAGE_REGEX.matches(pkg)
 
@@ -88,9 +176,6 @@ object IsolationRuleManager {
 
     /**
      * Returns true if [dir] should be skipped when scanning a sandbox drive for Gallery / MediaStore items.
-     * Excludes WhatsApp/Telegram/app `Sent`, `Private`, `Stickers`, `Voice Notes`, `Backups`, `Databases`,
-     * and any hidden dot-directory (`.Shared`, `.Statuses`, `.Thumbs`, `.Trash`, etc.) so outgoing sent copies
-     * never duplicate camera captures in the Gallery.
      */
     fun shouldSkipMediaScanDirectory(dir: File, driveRoot: File): Boolean {
         if (dir.absolutePath == driveRoot.absolutePath) return false
@@ -102,8 +187,7 @@ object IsolationRuleManager {
     }
 
     /**
-     * Returns true if [file] is a user-visible gallery media file inside [driveRoot] (not inside `Sent/`,
-     * `Private/`, `Stickers/`, `Voice Notes/`, or any hidden `.` directory).
+     * Returns true if [file] is a user-visible gallery media file inside [driveRoot].
      */
     fun shouldIncludeMediaFile(file: File, driveRoot: File): Boolean {
         if (!file.isFile || file.name.startsWith(".") || file.length() <= 0L) return false
@@ -123,8 +207,8 @@ object IsolationRuleManager {
     }
 
     /**
-     * Returns the single canonical physical directory for [pkg] and [mode] inside Hollow Mount's
-     * root-bound tree.
+     * Returns the single canonical physical directory for [pkg] and [mode].
+     * Both Hollow Mount's File Manager and all hooked target apps use this exact same path.
      */
     fun getCanonicalDriveRoot(pkg: String, mode: IsolationMode): File {
         return when (mode) {
@@ -136,37 +220,25 @@ object IsolationRuleManager {
     }
 
     /**
-     * Returns the target app's own private Scoped Storage mount point
-     * (`/storage/emulated/0/Android/data/<pkg>/files/.HollowMount/...`), which is bind-mounted by
-     * [com.hollow.mount.isolation.mount.RootStorageShield] to `/data/media/.hollow_mount/...`.
+     * Returns the target app's drive root. Unified with [getCanonicalDriveRoot] so there is
+     * never a split-brain between the Manager's File Manager and the hooked app process.
      */
     fun getAppProcessDriveRoot(pkg: String, mode: IsolationMode): File {
-        val safePkg = sanitizePackageName(pkg)
-        if (safePkg.isEmpty() || safePkg == MODULE_PKG) {
-            return getCanonicalDriveRoot(pkg, mode)
-        }
-        val appBase = "/storage/emulated/0/Android/data/$safePkg/files/.HollowMount"
-        return when (mode) {
-            IsolationMode.SHARED_WORKSPACE,
-            IsolationMode.READ_ONLY,
-            IsolationMode.FAKE_EMPTY -> File(appBase, "Hollow_Drive")
-            IsolationMode.SANDBOX_REDIRECT -> File(appBase, "Separate_Drive")
-        }
+        return getCanonicalDriveRoot(pkg, mode)
     }
 
     /**
-     * Ensures newly created files and parent directories inside the bind-mounted vault have
-     * `0666`/`0777` permissions so Hollow Mount and other apps sharing `Hollow_Drive` can read
-     * them immediately without waiting for a root `chmod` pass, while the outer `Android/data/<pkg>`
-     * gate keeps Google Files and other non-enabled apps completely blocked.
+     * Ensures newly created files and parent directories inside the vault have
+     * `0666`/`0777` permissions so Hollow Mount and isolated apps can read/write
+     * them immediately without waiting for a root `chmod` pass.
      */
     @SuppressLint("SetWorldReadable", "SetWorldWritable")
-    fun makeWorldAccessibleInVault(target: File, rootDir: File) {
+    fun makeWorldAccessibleInVault(target: File, rootDir: File = File(CANONICAL_BASE_PATH)) {
         try {
             var cur: File? = target
             val rootPath = rootDir.absolutePath
             var depth = 0
-            while (cur != null && depth < 8) {
+            while (cur != null && depth < 10) {
                 if (cur.exists()) {
                     cur.setReadable(true, false)
                     cur.setWritable(true, false)
@@ -184,7 +256,11 @@ object IsolationRuleManager {
     private fun ensureNoMedia(dir: File) {
         try {
             val nm = File(dir, ".nomedia")
-            if (!nm.exists()) nm.createNewFile()
+            if (!nm.exists()) {
+                nm.createNewFile()
+                nm.setReadable(true, false)
+                nm.setWritable(true, false)
+            }
         } catch (_: Throwable) {}
     }
 
@@ -193,27 +269,30 @@ object IsolationRuleManager {
     }
 
     /**
-     * Ensures standard subdirectories and `.nomedia` markers exist inside [driveRoot].
-     * Cached in-memory per `(driveRoot, pkg)` so repeated calls cost 0 disk I/O.
+     * Initializes [driveRoot] and `.nomedia` markers without pre-creating clutter subfolders.
+     * Subfolders are created on demand when an enabled app or the user writes to them.
      */
     @SuppressLint("SetWorldReadable", "SetWorldWritable")
     fun initializeDriveStructure(driveRoot: File, @Suppress("UNUSED_PARAMETER") pkg: String? = null): File {
         val cacheKey = driveRoot.absolutePath
-        if (initializedDriveKeys.contains(cacheKey) && driveRoot.exists()) {
+        if (initializedDriveKeys.contains(cacheKey) && driveRoot.exists() && driveRoot.canWrite()) {
             return driveRoot
         }
         try {
             val baseDir = File(CANONICAL_BASE_PATH)
             if (!baseDir.exists()) baseDir.mkdirs()
+            baseDir.setReadable(true, false)
+            baseDir.setWritable(true, false)
+            baseDir.setExecutable(true, false)
             ensureNoMedia(baseDir)
 
             if (!driveRoot.exists()) driveRoot.mkdirs()
-            driveRoot.setReadable(true, false)
-            driveRoot.setWritable(true, false)
-            driveRoot.setExecutable(true, false)
+            makeWorldAccessibleInVault(driveRoot, baseDir)
             ensureNoMedia(driveRoot)
 
-            initializedDriveKeys.add(cacheKey)
+            if (driveRoot.exists()) {
+                initializedDriveKeys.add(cacheKey)
+            }
         } catch (_: Throwable) {
         }
         return driveRoot
@@ -329,6 +408,25 @@ object IsolationRuleManager {
     }
 
     /**
+     * True if [path] is inside any active or legacy Hollow Mount vault directory.
+     */
+    fun isVaultPath(path: String): Boolean {
+        val norm = path.replace("\\", "/")
+        val activeBase = CANONICAL_BASE_PATH
+        return norm == activeBase ||
+            norm.startsWith("$activeBase/") ||
+            norm.contains("/$activeBaseFolderName/") ||
+            norm.contains("/.HollowMount") ||
+            norm.contains("/.hollow_mount") ||
+            norm.startsWith(LEGACY_ANDROID_DATA_BASE_PATH) ||
+            norm.startsWith(LEGACY_INTERNAL_BASE_PATH) ||
+            norm.startsWith("/data/data/com.hollow.mount/files/HollowMount") ||
+            norm.startsWith(LEGACY_DOWNLOAD_BASE_PATH) ||
+            norm.startsWith(LEGACY_DOWNLOAD_DOT_BASE_PATH) ||
+            norm.startsWith(LEGACY_DOT_BASE_PATH)
+    }
+
+    /**
      * Detects known tracker/SDK clutter folders OR hidden dot-folders created directly at the
      * root of external storage.
      */
@@ -342,7 +440,11 @@ object IsolationRuleManager {
         val rel = extractRelative(path)
         if (rel.isEmpty()) return false
         val firstSegment = rel.substringBefore('/')
-        if (firstSegment.startsWith(".") && firstSegment != ".nomedia" && !firstSegment.equals(".HollowMount", ignoreCase = true)) {
+        if (firstSegment.startsWith(".") &&
+            firstSegment != ".nomedia" &&
+            !firstSegment.equals(".HollowMount", ignoreCase = true) &&
+            !firstSegment.equals(activeBaseFolderName, ignoreCase = true)
+        ) {
             return true
         }
         return false
@@ -361,9 +463,7 @@ object IsolationRuleManager {
         ) {
             return false
         }
-        if (norm.startsWith(CANONICAL_BASE_PATH) ||
-            norm.contains("/Download/HollowMount") ||
-            norm.contains("/.HollowMount") ||
+        if (isVaultPath(norm) ||
             norm.contains("/IsoVault_Sandbox") ||
             norm.contains("/hollow_drive") ||
             norm.contains("/hollow_drives") ||
@@ -379,9 +479,13 @@ object IsolationRuleManager {
     fun extractRelative(path: String): String {
         val norm = path.replace("\\", "/")
 
-        // 0. Handle any path inside `/.HollowMount/` or `/.hollow_mount/` (including per-app
-        //    `/Android/data/<pkg>/files/.HollowMount/...` and `/data/media/.hollow_mount/...`)
-        for (marker in listOf("/.HollowMount/", "/.hollow_mount/")) {
+        // 0. Handle any path inside `/<activeBaseFolderName>/`, `/.HollowMount/`, or `/.hollow_mount/`
+        val markers = LinkedHashSet<String>().apply {
+            add("/$activeBaseFolderName/")
+            add("/.HollowMount/")
+            add("/.hollow_mount/")
+        }
+        for (marker in markers) {
             val idx = norm.indexOf(marker)
             if (idx >= 0) {
                 val afterMarker = norm.substring(idx + marker.length)
@@ -409,6 +513,7 @@ object IsolationRuleManager {
         //    strip the drive root prefix so extractRelative is 100% idempotent.
         val sharedPrefixes = listOf(
             "$HOLLOW_DRIVE_PATH/",
+            "$LEGACY_ANDROID_DATA_BASE_PATH/Hollow_Drive/",
             "$LEGACY_DOWNLOAD_DOT_BASE_PATH/Hollow_Drive/",
             "$LEGACY_INTERNAL_BASE_PATH/Hollow_Drive/",
             "/data/data/com.hollow.mount/files/HollowMount/Hollow_Drive/",
@@ -422,6 +527,7 @@ object IsolationRuleManager {
 
         val perAppBases = listOf(
             "$SEPARATE_DRIVES_BASE_PATH/",
+            "$LEGACY_ANDROID_DATA_BASE_PATH/Drives/",
             "$LEGACY_DOWNLOAD_DOT_BASE_PATH/Drives/",
             "$LEGACY_DOWNLOAD_DOT_BASE_PATH/EncryptedDrives/",
             "$LEGACY_INTERNAL_BASE_PATH/Drives/",

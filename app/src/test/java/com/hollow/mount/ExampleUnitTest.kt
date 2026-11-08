@@ -144,9 +144,9 @@ class ExampleUnitTest {
 
     @Test
     fun canonicalDriveRootsUnifySharedAndIsolateSeparateApps() {
+        IsolationRuleManager.updateActiveBaseFolderNameInMemory(".HollowMount")
         assertEquals(
-            "Canonical base path must be inside Hollow Mount's Scoped Storage Android/data directory (bind-mounted from /data/media/.hollow_mount) so Google Files and MANAGE_EXTERNAL_STORAGE apps cannot read it",
-            "/storage/emulated/0/Android/data/com.hollow.mount/files/.HollowMount",
+            "/storage/emulated/0/.HollowMount",
             IsolationRuleManager.CANONICAL_BASE_PATH
         )
 
@@ -166,17 +166,30 @@ class ExampleUnitTest {
             IsolationMode.fromStoredName("ENCRYPTED_VAULT")
         )
 
-        // Verify per-app bind-mount gateway paths inside each isolated app's private Android/data/<pkg>/files/.HollowMount
+        // Verify unified drive paths so File Manager and isolated apps read/write the exact same directory
         val waProcessShared = IsolationRuleManager.getAppProcessDriveRoot("com.whatsapp", IsolationMode.SHARED_WORKSPACE)
         val waProcessSeparate = IsolationRuleManager.getAppProcessDriveRoot("com.whatsapp", IsolationMode.SANDBOX_REDIRECT)
         assertEquals(
-            "/storage/emulated/0/Android/data/com.whatsapp/files/.HollowMount/Hollow_Drive",
+            whatsappShared.absolutePath,
             waProcessShared.absolutePath
         )
         assertEquals(
-            "/storage/emulated/0/Android/data/com.whatsapp/files/.HollowMount/Separate_Drive",
+            whatsappSeparate.absolutePath,
             waProcessSeparate.absolutePath
         )
+
+        // Verify custom folder name support
+        IsolationRuleManager.updateActiveBaseFolderNameInMemory(".MyCustomVault")
+        assertEquals("/storage/emulated/0/.MyCustomVault", IsolationRuleManager.CANONICAL_BASE_PATH)
+        assertEquals(
+            "/storage/emulated/0/.MyCustomVault/Hollow_Drive",
+            IsolationRuleManager.getCanonicalDriveRoot("com.whatsapp", IsolationMode.SHARED_WORKSPACE).absolutePath
+        )
+        assertEquals(
+            "Pictures/custom.jpg",
+            IsolationRuleManager.extractRelative("/storage/emulated/0/.MyCustomVault/Hollow_Drive/Pictures/custom.jpg")
+        )
+        IsolationRuleManager.updateActiveBaseFolderNameInMemory(".HollowMount")
     }
 
     @Test

@@ -92,17 +92,121 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewModelProvider.Factory)) {
     val scheme = MaterialTheme.colorScheme
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var isUnlocked by remember {
+        mutableStateOf(
+            !com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isPinConfigured(context) ||
+                com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isUnlocked()
+        )
+    }
+    var unlockInput by remember { mutableStateOf("") }
+    var unlockError by remember { mutableStateOf<String?>(null) }
+
     var currentScreen by remember { mutableStateOf(NavDestination.APPS) }
     var filesInitialTab by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
     val statusMessage by viewModel.statusMessage.collectAsState()
-    val settings by viewModel.settings.collectAsState()
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
             viewModel.clearStatusMessage()
         }
+    }
+
+    if (!isUnlocked) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = scheme.background
+        ) { innerPadding ->
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 24.dp)
+            ) {
+                androidx.compose.material3.Card(
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                    colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = scheme.surface),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outlineVariant),
+                    modifier = Modifier.fillMaxSize(fraction = 0.95f).padding(vertical = 80.dp)
+                ) {
+                    androidx.compose.foundation.layout.Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp)
+                    ) {
+                        HollowDynamicEmblem(
+                            iconTheme = com.hollow.mount.isolation.model.HollowIconTheme.OBSIDIAN_MINIMAL,
+                            size = 56.dp
+                        )
+                        androidx.compose.foundation.layout.Spacer(modifier = Modifier.padding(top = 16.dp))
+                        Text(
+                            text = "Hollow Mount Locked",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = JakartaFontFamily,
+                            color = scheme.onSurface
+                        )
+                        Text(
+                            text = "Enter your PIN or password to unlock",
+                            fontSize = 13.sp,
+                            fontFamily = JakartaFontFamily,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 20.dp)
+                        )
+                        androidx.compose.material3.OutlinedTextField(
+                            value = unlockInput,
+                            onValueChange = {
+                                unlockInput = it
+                                unlockError = null
+                            },
+                            label = { Text("PIN / Password", fontFamily = JakartaFontFamily) },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp)
+                                .testTag("input_app_unlock_pin")
+                        )
+                        if (unlockError != null) {
+                            Text(
+                                text = unlockError!!,
+                                fontSize = 12.sp,
+                                color = scheme.error,
+                                fontFamily = JakartaFontFamily,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
+                        }
+                        androidx.compose.foundation.layout.Spacer(modifier = Modifier.padding(top = 16.dp))
+                        androidx.compose.material3.Button(
+                            onClick = {
+                                if (com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.verifyAndUnlock(context, unlockInput)) {
+                                    isUnlocked = true
+                                    unlockInput = ""
+                                    unlockError = null
+                                } else {
+                                    unlockError = "Incorrect PIN or password"
+                                }
+                            },
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                            modifier = Modifier.testTag("btn_app_unlock")
+                        ) {
+                            Text(
+                                text = "Unlock Hollow Mount",
+                                fontFamily = JakartaFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return
     }
 
     BackHandler(enabled = currentScreen != NavDestination.APPS) {
@@ -122,7 +226,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         HollowDynamicEmblem(
-                            iconTheme = settings.hollowIconTheme,
+                            iconTheme = com.hollow.mount.isolation.model.HollowIconTheme.OBSIDIAN_MINIMAL,
                             size = 34.dp
                         )
                         Spacer(modifier = Modifier.width(10.dp))

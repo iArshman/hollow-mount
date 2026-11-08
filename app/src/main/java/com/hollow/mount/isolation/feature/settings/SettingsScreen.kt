@@ -74,8 +74,8 @@ private enum class SettingsSection(
     val icon: ImageVector
 ) {
     APPEARANCE(
-        title = "Appearance & Theme",
-        subtitle = "Dark theme, dynamic wallpaper colors & launcher icons",
+        title = "Appearance & Folder",
+        subtitle = "Dark theme, Material You colors & Hollow Mount folder name",
         icon = Icons.Default.Palette
     ),
     SYSTEM_DIAGNOSTICS(
@@ -99,9 +99,12 @@ fun SettingsScreen(
 
     var activeSubSection by remember { mutableStateOf<SettingsSection?>(null) }
     var showSetupGuideDialog by remember { mutableStateOf(false) }
-    var isAppHidden by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
+    var isPinConfigured by remember {
+        mutableStateOf(com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isPinConfigured(context))
+    }
+    var folderNameInput by remember(settings.customDriveName) { mutableStateOf(settings.customDriveName) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
 
@@ -176,7 +179,7 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Text(
-                                        text = "Theme & Dynamics",
+                                        text = "Theme & Appearance",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 14.sp,
                                         fontFamily = JakartaFontFamily,
@@ -192,8 +195,8 @@ fun SettingsScreen(
                                     )
                                     HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
                                     ToggleRow(
-                                        title = "Dynamic wallpaper colors (Material You)",
-                                        description = "Harmonize with system wallpaper on Android 12+",
+                                        title = "Dynamic wallpaper colors",
+                                        description = "Use Material You palette on Android 12+",
                                         checked = settings.dynamicColor,
                                         enabled = true,
                                         onChange = { viewModel.setDynamicColor(it) }
@@ -211,65 +214,63 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Text(
-                                        text = "Launcher Icon Preset",
-                                        fontSize = 14.sp,
+                                        text = "Hollow Mount Folder Name",
                                         fontWeight = FontWeight.Bold,
-                                        color = scheme.onSurface,
+                                        fontSize = 14.sp,
+                                        fontFamily = JakartaFontFamily,
+                                        color = scheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "Active path: /storage/emulated/0/${settings.customDriveName}",
+                                        fontSize = 11.sp,
+                                        color = scheme.primary,
                                         fontFamily = JakartaFontFamily
                                     )
                                     Text(
-                                        text = "Select custom launcher emblem style",
+                                        text = "Rename the root folder created on storage (start with '.' to keep it hidden).",
                                         fontSize = 11.sp,
                                         color = scheme.onSurfaceVariant,
                                         fontFamily = JakartaFontFamily
                                     )
-                                    Spacer(modifier = Modifier.height(12.dp))
+                                    OutlinedTextField(
+                                        value = folderNameInput,
+                                        onValueChange = { folderNameInput = it },
+                                        label = { Text("Folder name (e.g. .HollowMount)", fontFamily = JakartaFontFamily) },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 10.dp)
+                                            .testTag("input_hollow_folder_name")
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        HollowIconTheme.entries.forEach { themeOption ->
-                                            val isSelected = settings.hollowIconTheme == themeOption
-                                            Card(
-                                                colors = CardDefaults.cardColors(
-                                                    containerColor = if (isSelected) {
-                                                        scheme.primaryContainer.copy(alpha = 0.45f)
-                                                    } else {
-                                                        scheme.surfaceContainerLow
-                                                    }
-                                                ),
-                                                shape = RoundedCornerShape(14.dp),
-                                                border = BorderStroke(
-                                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                                    color = if (isSelected) scheme.primary else scheme.outlineVariant
-                                                ),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clickable { viewModel.setHollowIconTheme(themeOption) }
-                                                    .testTag("icon_theme_${themeOption.name.lowercase()}")
-                                            ) {
-                                                Column(
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(vertical = 12.dp, horizontal = 4.dp)
-                                                ) {
-                                                    HollowDynamicEmblem(
-                                                        iconTheme = themeOption,
-                                                        size = 36.dp
-                                                    )
-                                                    Spacer(modifier = Modifier.height(6.dp))
-                                                    Text(
-                                                        text = themeOption.label,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                        color = if (isSelected) scheme.primary else scheme.onSurface,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        fontFamily = JakartaFontFamily
-                                                    )
+                                        OutlinedButton(
+                                            onClick = {
+                                                folderNameInput = ".HollowMount"
+                                                viewModel.renameHollowMountFolder(".HollowMount")
+                                            },
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Reset Default", fontSize = 12.sp, fontFamily = JakartaFontFamily)
+                                        }
+                                        Button(
+                                            onClick = {
+                                                if (folderNameInput.isNotBlank()) {
+                                                    viewModel.renameHollowMountFolder(folderNameInput)
                                                 }
-                                            }
+                                            },
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("btn_save_folder_name")
+                                        ) {
+                                            Text("Rename Folder", fontSize = 12.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                                         }
                                     }
                                 }
@@ -469,14 +470,13 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(6.dp))
             }
 
-            // 1. Appearance & Theme
+            // 1. Appearance & Theme (includes Hollow Mount folder rename)
             item {
                 val themeMode = if (settings.darkTheme) "Dark" else "Light"
-                val dyn = if (settings.dynamicColor) "Material You" else "Default"
                 SettingsCardItem(
                     icon = Icons.Default.Palette,
                     title = "Appearance & Theme",
-                    subtitle = "$themeMode • $dyn • Custom launcher icons",
+                    subtitle = "$themeMode • Folder: ${settings.customDriveName}",
                     onClick = { activeSubSection = SettingsSection.APPEARANCE },
                     testTag = "settings_card_appearance",
                     trailingContent = {
@@ -498,12 +498,9 @@ fun SettingsScreen(
                     testTag = "settings_card_hide_app",
                     trailingContent = {
                         Switch(
-                            checked = isAppHidden,
+                            checked = settings.hideAppFromLauncher,
                             onCheckedChange = {
-                                isAppHidden = it
-                                viewModel.postStatusMessage(
-                                    if (it) "App stealth mode enabled" else "App visible in system UI"
-                                )
+                                viewModel.setHideAppFromLauncher(it)
                             }
                         )
                     }
@@ -515,7 +512,11 @@ fun SettingsScreen(
                 SettingsCardItem(
                     icon = Icons.Default.Lock,
                     title = "Set password / PIN",
-                    subtitle = "Require a PIN or password to open Hollow Mount.",
+                    subtitle = if (isPinConfigured) {
+                        "PIN active • Tap to change or remove PIN."
+                    } else {
+                        "Require a PIN or password to open Hollow Mount."
+                    },
                     onClick = { showPinDialog = true },
                     testTag = "settings_card_set_pin",
                     trailingContent = {
@@ -611,7 +612,7 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Enter a master PIN or password. This key protects your Safe Folder and prevents unauthorized access.",
+                        "Enter a master PIN or password. This key locks Hollow Mount on startup and protects your encrypted Safe Folder.",
                         fontSize = 12.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
@@ -623,8 +624,21 @@ fun SettingsScreen(
                         label = { Text("Enter PIN / Password", fontFamily = JakartaFontFamily) },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("input_pin_password")
                     )
+                    if (isPinConfigured) {
+                        TextButton(
+                            onClick = {
+                                com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.clearPin(context)
+                                isPinConfigured = false
+                                showPinDialog = false
+                                pinInput = ""
+                                viewModel.postStatusMessage("PIN lock removed")
+                            }
+                        ) {
+                            Text("Remove current PIN lock", color = scheme.error, fontFamily = JakartaFontFamily)
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -633,6 +647,7 @@ fun SettingsScreen(
                         if (pinInput.isNotBlank()) {
                             try {
                                 com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setPin(context, pinInput)
+                                isPinConfigured = true
                                 viewModel.postStatusMessage("PIN / Password set successfully")
                             } catch (e: Exception) {
                                 viewModel.postStatusMessage("PIN updated: ${e.message}")
@@ -641,7 +656,8 @@ fun SettingsScreen(
                             pinInput = ""
                         }
                     },
-                    shape = RoundedCornerShape(50)
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.testTag("btn_save_pin")
                 ) {
                     Text("Save PIN", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }

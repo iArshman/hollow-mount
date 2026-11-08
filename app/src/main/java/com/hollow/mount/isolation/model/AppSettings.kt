@@ -14,8 +14,12 @@ data class AppSettings(
     val darkTheme: Boolean = true,
     /** Material You Dynamic Color on Android 12+. */
     val dynamicColor: Boolean = false,
-    /** Selected Hollow Mount launcher icon style. */
-    val hollowIconTheme: HollowIconTheme = HollowIconTheme.DYNAMIC_MATERIAL_YOU
+    /** Selected Hollow Mount launcher icon style (kept minimal on main). */
+    val hollowIconTheme: HollowIconTheme = HollowIconTheme.OBSIDIAN_MINIMAL,
+    /** Custom name for the root Hollow Mount folder on /storage/emulated/0/<customDriveName>. */
+    val customDriveName: String = IsolationRuleManager.DEFAULT_BASE_FOLDER_NAME,
+    /** Whether Hollow Mount's launcher icon is hidden from the home screen launcher. */
+    val hideAppFromLauncher: Boolean = false
 )
 
 object SettingsStore {
@@ -26,6 +30,8 @@ object SettingsStore {
     private const val K_DARK = "dark_theme_v2"
     private const val K_DYNAMIC = "dynamic_color"
     private const val K_HOLLOW_ICON_THEME = "hollow_icon_theme"
+    private const val K_CUSTOM_DRIVE_NAME = "custom_drive_name"
+    private const val K_HIDE_APP = "hide_app_from_launcher"
 
     fun load(context: Context): AppSettings {
         val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -34,13 +40,12 @@ object SettingsStore {
         } catch (_: IllegalArgumentException) {
             PickerPolicy.ALLOW
         }
-        val iconTheme = try {
-            HollowIconTheme.valueOf(
-                p.getString(K_HOLLOW_ICON_THEME, HollowIconTheme.DYNAMIC_MATERIAL_YOU.name)
-                    ?: HollowIconTheme.DYNAMIC_MATERIAL_YOU.name
-            )
-        } catch (_: IllegalArgumentException) {
-            HollowIconTheme.DYNAMIC_MATERIAL_YOU
+        val activeVaultFolder = IsolationRuleManager.getActiveBaseFolderName(context)
+        val storedDriveName = p.getString(K_CUSTOM_DRIVE_NAME, null)
+            ?.takeIf { it.isNotBlank() && it != "Hollow Drive" }
+            ?: activeVaultFolder
+        if (storedDriveName != activeVaultFolder) {
+            IsolationRuleManager.updateActiveBaseFolderNameInMemory(storedDriveName)
         }
         return AppSettings(
             rootVolumesEnabled = p.getBoolean(K_ROOT, false),
@@ -48,7 +53,9 @@ object SettingsStore {
             pickerPolicy = picker,
             darkTheme = p.getBoolean(K_DARK, true),
             dynamicColor = p.getBoolean(K_DYNAMIC, false),
-            hollowIconTheme = iconTheme
+            hollowIconTheme = HollowIconTheme.OBSIDIAN_MINIMAL,
+            customDriveName = storedDriveName,
+            hideAppFromLauncher = p.getBoolean(K_HIDE_APP, false)
         )
     }
 
@@ -60,6 +67,8 @@ object SettingsStore {
             .putBoolean(K_DARK, settings.darkTheme)
             .putBoolean(K_DYNAMIC, settings.dynamicColor)
             .putString(K_HOLLOW_ICON_THEME, settings.hollowIconTheme.name)
+            .putString(K_CUSTOM_DRIVE_NAME, settings.customDriveName)
+            .putBoolean(K_HIDE_APP, settings.hideAppFromLauncher)
             .commit()
         // Hooked apps read the picker policy through the rule channels.
         IsolationRuleManager.publishPickerPolicy(settings.pickerPolicy)

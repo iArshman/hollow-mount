@@ -9,26 +9,21 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Root-backed storage shield for Android 11–16 (Option 1).
+ * Root-assisted storage permission & migration manager for Android 10–16.
  *
- * 1. Physical files live in `/data/media/.hollow_mount` (`Hollow_Drive`, `Drives/<pkg>`,
- *    `EncryptedDrives/<pkg>`), which is outside `/data/media/0` (`/storage/emulated/0`) so
- *    Google Files, ZArchiver, Solid Explorer, and all `MANAGE_EXTERNAL_STORAGE` apps cannot
- *    see or access it even with "Show hidden files" enabled.
- * 2. Bind-mounts `/data/media/.hollow_mount` into Hollow Mount's own private
- *    `/storage/emulated/0/Android/data/com.hollow.mount/files/.HollowMount` and into each
- *    enabled app's private `/storage/emulated/0/Android/data/<pkg>/files/.HollowMount` directory.
- *    On Android 11–16, the OS blocks all third-party apps from reading another app's
- *    `Android/data/<pkg>` folder, while `<pkg>` itself and Hollow Mount access the mounted
- *    drives at 100% native filesystem speed.
+ * Ensures `/data/media/0/<activeBaseFolderName>` (`/storage/emulated/0/<activeBaseFolderName>`)
+ * has `0777` permissions, valid User-0 fscrypt encryption policy, and `media_rw` ownership so
+ * both Hollow Mount's File Manager and all hooked target apps read and write from the exact
+ * same physical directories without cross-fscrypt bind-mount errors or SELinux denials.
  */
 object RootStorageShield {
 
-    const val MASTER_VAULT_ROOT = "/data/media/.hollow_mount"
+    const val MASTER_VAULT_ROOT = "/data/media/0/.HollowMount"
     const val MASTER_HOLLOW_DRIVE = "$MASTER_VAULT_ROOT/Hollow_Drive"
     const val MASTER_DRIVES_BASE = "$MASTER_VAULT_ROOT/Drives"
 
     private const val LOWER_DATA_MEDIA_0 = "/data/media/0"
+    private const val LEGACY_DATA_MEDIA_VAULT = "/data/media/.hollow_mount"
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mountedPackages = ConcurrentHashMap.newKeySet<String>()
@@ -39,8 +34,8 @@ object RootStorageShield {
     val mountEpoch: StateFlow<Long> = _mountEpoch.asStateFlow()
 
     /**
-     * Asynchronously initializes `/data/media/.hollow_mount` and bind-mounts the master vault
-     * into Hollow Mount (`com.hollow.mount`) and all [isolatedPackages].
+     * Asynchronously initializes the active Hollow Mount vault folder and permissions for
+     * Hollow Mount (`com.hollow.mount`) and all [isolatedPackages].
      */
     fun syncAndMountAsync(isolatedPackages: Collection<String>) {
         val snapshot = isolatedPackages
@@ -56,9 +51,7 @@ object RootStorageShield {
     }
 
     /**
-     * Asynchronously ensures a single package's private `Android/data/<pkg>/files/.HollowMount`
-     * mount points are attached to `/data/media/.hollow_mount` (including inside any newly
-     * spawned PID of [pkg]).
+     * Asynchronously ensures a single package's drive directory and storage appops are ready.
      */
     fun ensurePackageMountedAsync(pkg: String) {
         val cleanPkg = IsolationRuleManager.sanitizePackageName(pkg)
@@ -76,8 +69,8 @@ object RootStorageShield {
     }
 
     /**
-     * Synchronously ensures Hollow Mount's own vault mount (and optional [pkg] drive mount)
-     * is attached before `FileManagerViewModel` reads files on `Dispatchers.IO`.
+     * Synchronously ensures Hollow Mount's vault permissions (and optional [pkg] drive)
+     * are ready before `FileManagerViewModel` reads files on `Dispatchers.IO`.
      */
     fun ensureMountedBlocking(pkg: String? = null): Boolean {
         val cleanPkg = pkg?.let { IsolationRuleManager.sanitizePackageName(it) }
@@ -91,17 +84,22 @@ object RootStorageShield {
     }
 
     /**
-     * Fast root permission & SELinux context repair on `/data/media/.hollow_mount` so Hollow Mount's
-     * File Manager and Gallery can read any newly created subfolder or file immediately.
+     * Fast root permission & SELinux context repair on `/data/media/0/<activeBaseFolderName>`
+     * so Hollow Mount's File Manager and Gallery can read/write any subfolder or file immediately.
      */
     fun repairVaultPermissionsBlocking(): Boolean {
+        val folderName = IsolationRuleManager.getActiveBaseFolderName()
+        val activeVaultPath = "$LOWER_DATA_MEDIA_0/$folderName"
         val script = """
-            MASTER='$MASTER_VAULT_ROOT'
-            if [ -d "${'$'}MASTER" ]; then
-                chown -R 1023:1078 "${'$'}MASTER" 2>/dev/null || chown -R 1023:1023 "${'$'}MASTER" 2>/dev/null || true
-                chmod -R 2777 "${'$'}MASTER" 2>/dev/null || true
-                chcon -R u:object_r:media_rw_data_file:s0 "${'$'}MASTER" 2>/dev/null || true
-            fi
+            VAULT=${shellQuote(activeVaultPath)}
+            MGR_PKG='${IsolationRuleManager.MODULE_PKG}'
+            appops set "${'$'}MGR_PKG" MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
+            appops set "${'$'}MGR_PKG" LEGACY_storage allow 2>/dev/null || true
+            mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
+            touch "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
+            chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
+            chmod -R 2777 "${'$'}VAULT" 2>/dev/null || true
+            restorecon -R "${'$'}VAULT" 2>/dev/null || true
         """.trimIndent()
         return try {
             MountManager.runAsRoot(script, timeoutSeconds = 8L).exitCode == 0
@@ -117,106 +115,70 @@ object RootStorageShield {
         allPkgs.addAll(packages)
         allPkgs.remove(IsolationRuleManager.MODULE_PKG)
 
+        val folderName = IsolationRuleManager.getActiveBaseFolderName()
+        val activeVaultPath = "$LOWER_DATA_MEDIA_0/$folderName"
+
         val pkgLoopBuilder = StringBuilder()
         for (pkg in allPkgs) {
             if (!IsolationRuleManager.isValidPackageName(pkg)) continue
             val qPkg = shellQuote(pkg)
-            pkgLoopBuilder.append("mount_app_sandbox $qPkg\n")
+            pkgLoopBuilder.append("prepare_app_sandbox $qPkg\n")
         }
 
         val innerScript = """
-            MASTER='$MASTER_VAULT_ROOT'
+            VAULT=${shellQuote(activeVaultPath)}
             LOWER='$LOWER_DATA_MEDIA_0'
+            LEGACY_MASTER='$LEGACY_DATA_MEDIA_VAULT'
             MGR_PKG='${IsolationRuleManager.MODULE_PKG}'
 
-            mkdir -p "${'$'}MASTER/Hollow_Drive" "${'$'}MASTER/Drives"
+            # 1. Grant Hollow Mount full storage access via appops so File Manager never fails
+            appops set "${'$'}MGR_PKG" MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
+            appops set "${'$'}MGR_PKG" LEGACY_storage allow 2>/dev/null || true
+            pm grant "${'$'}MGR_PKG" android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
+            pm grant "${'$'}MGR_PKG" android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null || true
 
-            ensure_app_android_data_dir() {
-                PKG_NAME="${'$'}1"
-                APP_DATA_DIR="${'$'}LOWER/Android/data/${'$'}PKG_NAME"
-                APP_FILES_DIR="${'$'}APP_DATA_DIR/files"
-                APP_HM_DIR="${'$'}APP_FILES_DIR/.HollowMount"
-                mkdir -p "${'$'}APP_HM_DIR" 2>/dev/null || true
-                APP_UID=${'$'}(stat -c '%u' "/data/user/0/${'$'}PKG_NAME" 2>/dev/null || stat -c '%u' "/data/data/${'$'}PKG_NAME" 2>/dev/null || echo "")
-                if [ -n "${'$'}APP_UID" ]; then
-                    chown "${'$'}APP_UID:1078" "${'$'}APP_DATA_DIR" "${'$'}APP_FILES_DIR" 2>/dev/null || chown "${'$'}APP_UID:1023" "${'$'}APP_DATA_DIR" "${'$'}APP_FILES_DIR" 2>/dev/null || true
-                    chmod 2770 "${'$'}APP_DATA_DIR" 2>/dev/null || true
-                    chmod 2777 "${'$'}APP_FILES_DIR" "${'$'}APP_HM_DIR" 2>/dev/null || true
-                fi
-                chcon -R u:object_r:media_rw_data_file:s0 "${'$'}APP_DATA_DIR" 2>/dev/null || true
-            }
-
-            bind_dir() {
-                SRC="${'$'}1"
-                DST="${'$'}2"
-                mkdir -p "${'$'}SRC" "${'$'}DST" 2>/dev/null || true
-                if ! grep -Fq " ${'$'}DST " /proc/mounts 2>/dev/null; then
-                    cp -rn "${'$'}DST/." "${'$'}SRC/" 2>/dev/null || true
-                    mount --bind "${'$'}SRC" "${'$'}DST" 2>/dev/null || true
-                fi
-            }
-
-            bind_all_trees() {
-                SRC="${'$'}1"
-                REL_ANDROID_DATA="${'$'}2"
-                bind_dir "${'$'}SRC" "${'$'}LOWER/${'$'}REL_ANDROID_DATA"
-                for TREE in "/mnt/pass_through/0/emulated/0" "/mnt/runtime/write/emulated/0" "/mnt/runtime/read/emulated/0" "/mnt/runtime/default/emulated/0" "/storage/emulated/0"; do
-                    if [ -d "${'$'}TREE/Android/data" ]; then
-                        mkdir -p "${'$'}TREE/${'$'}REL_ANDROID_DATA" 2>/dev/null || true
-                        if ! grep -Fq " ${'$'}TREE/${'$'}REL_ANDROID_DATA " /proc/mounts 2>/dev/null; then
-                            mount --bind "${'$'}SRC" "${'$'}TREE/${'$'}REL_ANDROID_DATA" 2>/dev/null || true
-                        fi
-                    fi
-                done
-            }
-
-            # 1. Bind-mount the master vault into Hollow Mount's own private Android/data directory
-            ensure_app_android_data_dir "${'$'}MGR_PKG"
-            MGR_REL="Android/data/${'$'}MGR_PKG/files/.HollowMount"
-            bind_all_trees "${'$'}MASTER/Hollow_Drive" "${'$'}MGR_REL/Hollow_Drive"
-            bind_all_trees "${'$'}MASTER/Drives" "${'$'}MGR_REL/Drives"
-
-            for PID in ${'$'}(pidof "${'$'}MGR_PKG" 2>/dev/null); do
-                if command -v nsenter >/dev/null 2>&1; then
-                    nsenter -t "${'$'}PID" -m -- sh -c "
-                        mkdir -p '/storage/emulated/0/${'$'}MGR_REL/Hollow_Drive' '/storage/emulated/0/${'$'}MGR_REL/Drives' 2>/dev/null || true
-                        grep -Fq ' /storage/emulated/0/${'$'}MGR_REL/Hollow_Drive ' /proc/mounts || mount --bind '${'$'}MASTER/Hollow_Drive' '/storage/emulated/0/${'$'}MGR_REL/Hollow_Drive' 2>/dev/null || true
-                        grep -Fq ' /storage/emulated/0/${'$'}MGR_REL/Drives ' /proc/mounts || mount --bind '${'$'}MASTER/Drives' '/storage/emulated/0/${'$'}MGR_REL/Drives' 2>/dev/null || true
-                    " 2>/dev/null || true
+            # 2. Unmount any stale Android/data/.HollowMount bind mounts from previous versions and heal SELinux contexts
+            grep -F '.HollowMount' /proc/mounts 2>/dev/null | awk '{print ${'$'}2}' | sort -r | while read -r MNT_TARGET; do
+                if [ -n "${'$'}MNT_TARGET" ]; then
+                    umount -l "${'$'}MNT_TARGET" 2>/dev/null || true
                 fi
             done
+            restorecon -R "${'$'}LOWER/Android/data/${'$'}MGR_PKG" 2>/dev/null || true
 
-            mount_app_sandbox() {
+            # 3. Ensure active vault directories exist inside User 0 media storage (/data/media/0/<folderName>)
+            mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
+            touch "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
+
+            # 4. Migrate any files from legacy /data/media/.hollow_mount or Android/data/.HollowMount if present
+            if [ -d "${'$'}LEGACY_MASTER/Hollow_Drive" ]; then
+                cp -rn "${'$'}LEGACY_MASTER/Hollow_Drive/." "${'$'}VAULT/Hollow_Drive/" 2>/dev/null || true
+            fi
+            if [ -d "${'$'}LEGACY_MASTER/Drives" ]; then
+                cp -rn "${'$'}LEGACY_MASTER/Drives/." "${'$'}VAULT/Drives/" 2>/dev/null || true
+            fi
+            if [ -d "${'$'}LOWER/Android/data/${'$'}MGR_PKG/files/.HollowMount/Hollow_Drive" ]; then
+                cp -rn "${'$'}LOWER/Android/data/${'$'}MGR_PKG/files/.HollowMount/Hollow_Drive/." "${'$'}VAULT/Hollow_Drive/" 2>/dev/null || true
+            fi
+
+            prepare_app_sandbox() {
                 PKG="${'$'}1"
-                ensure_app_android_data_dir "${'$'}PKG"
-                APP_REL="Android/data/${'$'}PKG/files/.HollowMount"
-                mkdir -p "${'$'}MASTER/Drives/${'$'}PKG"
-                bind_all_trees "${'$'}MASTER/Hollow_Drive" "${'$'}APP_REL/Hollow_Drive"
-                bind_all_trees "${'$'}MASTER/Drives/${'$'}PKG" "${'$'}APP_REL/Separate_Drive"
-
-                for PID in ${'$'}(pidof "${'$'}PKG" 2>/dev/null); do
-                    if command -v nsenter >/dev/null 2>&1; then
-                        nsenter -t "${'$'}PID" -m -- sh -c "
-                            mkdir -p '/storage/emulated/0/${'$'}APP_REL/Hollow_Drive' '/storage/emulated/0/${'$'}APP_REL/Separate_Drive' 2>/dev/null || true
-                            if ! grep -Fq ' /storage/emulated/0/${'$'}APP_REL/Hollow_Drive ' /proc/mounts; then
-                                cp -rn '/storage/emulated/0/${'$'}APP_REL/Hollow_Drive/.' '${'$'}MASTER/Hollow_Drive/' 2>/dev/null || true
-                                mount --bind '${'$'}MASTER/Hollow_Drive' '/storage/emulated/0/${'$'}APP_REL/Hollow_Drive' 2>/dev/null || true
-                            fi
-                            if ! grep -Fq ' /storage/emulated/0/${'$'}APP_REL/Separate_Drive ' /proc/mounts; then
-                                cp -rn '/storage/emulated/0/${'$'}APP_REL/Separate_Drive/.' '${'$'}MASTER/Drives/${'$'}PKG/' 2>/dev/null || true
-                                mount --bind '${'$'}MASTER/Drives/${'$'}PKG' '/storage/emulated/0/${'$'}APP_REL/Separate_Drive' 2>/dev/null || true
-                            fi
-                        " 2>/dev/null || true
-                    fi
-                done
+                mkdir -p "${'$'}VAULT/Drives/${'$'}PKG" 2>/dev/null || true
+                touch "${'$'}VAULT/Drives/${'$'}PKG/.nomedia" 2>/dev/null || true
+                if [ -d "${'$'}LOWER/Android/data/${'$'}PKG" ]; then
+                    restorecon -R "${'$'}LOWER/Android/data/${'$'}PKG" 2>/dev/null || true
+                fi
+                appops set "${'$'}PKG" LEGACY_storage allow 2>/dev/null || true
+                appops set "${'$'}PKG" MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
+                pm grant "${'$'}PKG" android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
+                pm grant "${'$'}PKG" android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null || true
             }
 
             $pkgLoopBuilder
 
-            # 2. Ensure ownership (media_rw:ext_data_rw = 1023:1078), world-shared permissions inside the vault, and SELinux label
-            chown -R 1023:1078 "${'$'}MASTER" 2>/dev/null || chown -R 1023:1023 "${'$'}MASTER" 2>/dev/null || true
-            chmod -R 2777 "${'$'}MASTER" 2>/dev/null || true
-            chcon -R u:object_r:media_rw_data_file:s0 "${'$'}MASTER" 2>/dev/null || true
+            # 5. Ensure world-accessible permissions inside the vault and proper Android media_rw ownership & SELinux context
+            chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
+            chmod -R 2777 "${'$'}VAULT" 2>/dev/null || true
+            restorecon -R "${'$'}VAULT" 2>/dev/null || true
         """.trimIndent()
 
         val wrappedGlobalScript = """

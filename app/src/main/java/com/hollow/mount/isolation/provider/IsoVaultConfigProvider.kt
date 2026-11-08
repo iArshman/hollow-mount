@@ -152,6 +152,7 @@ class IsoVaultConfigProvider : ContentProvider() {
     }
 
     private fun resolveInitializedDriveRoot(pkg: String, rule: RuleSnapshot): File {
+        IsolationRuleManager.getActiveBaseFolderName(context)
         val root = IsolationRuleManager.getCanonicalDriveRoot(pkg, rule.mode)
         return IsolationRuleManager.initializeDriveStructure(root, pkg)
     }
@@ -207,6 +208,7 @@ class IsoVaultConfigProvider : ContentProvider() {
             if (!targetFile.exists()) {
                 try { targetFile.createNewFile() } catch (_: Throwable) {}
             }
+            IsolationRuleManager.makeWorldAccessibleInVault(targetFile, driveRoot)
         } else if (!targetFile.exists() || !targetFile.isFile) {
             throw FileNotFoundException("Sandbox file not found: $cleanRel")
         }
@@ -273,6 +275,7 @@ class IsoVaultConfigProvider : ContentProvider() {
                 result.putString("whitelistedFolders", rule.whitelist)
                 result.putBoolean("blockPollution", rule.blockPollution)
                 result.putString("pickerPolicy", rule.pickerPolicy)
+                result.putString("baseFolderName", IsolationRuleManager.getActiveBaseFolderName(context))
                 result.putString("canonicalDrivePath", driveRoot.absolutePath)
             }
 
@@ -339,6 +342,9 @@ class IsoVaultConfigProvider : ContentProvider() {
                     return result
                 }
                 val ok = if (target.exists()) target.isDirectory else target.mkdirs()
+                if (ok) {
+                    IsolationRuleManager.makeWorldAccessibleInVault(target, driveRoot)
+                }
                 result.putBoolean("ok", ok)
                 result.putString("path", target.absolutePath)
             }
@@ -364,6 +370,9 @@ class IsoVaultConfigProvider : ContentProvider() {
                     if (!target.exists()) target.createNewFile() else true
                 } catch (_: Throwable) {
                     false
+                }
+                if (ok) {
+                    IsolationRuleManager.makeWorldAccessibleInVault(target, driveRoot)
                 }
                 result.putBoolean("ok", ok)
                 result.putString("path", target.absolutePath)

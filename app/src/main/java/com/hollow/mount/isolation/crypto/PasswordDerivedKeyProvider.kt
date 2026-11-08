@@ -106,6 +106,13 @@ class PasswordDerivedKeyProvider(
             }
         }
 
+        fun clearPin(context: Context) {
+            context.getSharedPreferences(PREFS_VAULT_AUTH, Context.MODE_PRIVATE).edit()
+                .remove(KEY_VERIFIER_HEX)
+                .commit()
+            AesVaultCipher.setKeyProvider(null)
+        }
+
         fun lock() {
             AesVaultCipher.setKeyProvider(null)
         }

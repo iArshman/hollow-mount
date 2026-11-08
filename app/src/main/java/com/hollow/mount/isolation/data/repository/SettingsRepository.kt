@@ -57,7 +57,23 @@ class SettingsRepository(
     val rootStatus: StateFlow<String> = _rootStatus.asStateFlow()
 
     init {
+        IsolationRuleManager.getActiveBaseFolderName(context)
+        ensureMainActivityEnabled()
         refreshDiagnostics()
+    }
+
+    private fun ensureMainActivityEnabled() {
+        runHollowCatching("SettingsRepository") {
+            val pm = context.packageManager
+            val mainComp = ComponentName(context, "com.hollow.mount.MainActivity")
+            if (pm.getComponentEnabledSetting(mainComp) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                pm.setComponentEnabledSetting(
+                    mainComp,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+            }
+        }
     }
 
     fun clearStatusMessage() {
@@ -82,6 +98,36 @@ class SettingsRepository(
             }
         }
         return next
+    }
+
+    fun setHideAppFromLauncher(hide: Boolean) {
+        updateSettings { it.copy(hideAppFromLauncher = hide) }
+        appScope.launch(Dispatchers.IO) {
+            runHollowCatching("SettingsRepository") {
+                val pm = context.packageManager
+                val mainComp = ComponentName(context, "com.hollow.mount.MainActivity")
+                val launcherAlias = ComponentName(context, "com.hollow.mount.MainActivityLauncherAlias")
+                // Always keep MainActivity enabled so system/LSPosed can open it
+                pm.setComponentEnabledSetting(
+                    mainComp,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+                pm.setComponentEnabledSetting(
+                    launcherAlias,
+                    if (hide) PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                    else PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+            }
+        }
+    }
+
+    suspend fun renameHollowMountFolder(newFolderName: String): String = withContext(Dispatchers.IO) {
+        val cleanName = IsolationRuleManager.setCustomBaseFolderName(context, newFolderName)
+        updateSettings { it.copy(customDriveName = cleanName) }
+        com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(null)
+        cleanName
     }
 
     fun refreshDiagnostics() {
@@ -109,44 +155,7 @@ class SettingsRepository(
         granted
     }
 
-    fun applyLauncherIconTheme(iconTheme: HollowIconTheme = _settings.value.hollowIconTheme) {
-        runHollowCatching("SettingsRepository") {
-            val pm = context.packageManager
-            val mainComp = ComponentName(context, "com.hollow.mount.MainActivity")
-            val cyberAlias = ComponentName(context, "com.hollow.mount.MainActivityCyberAlias")
-            val crimsonAlias = ComponentName(context, "com.hollow.mount.MainActivityCrimsonAlias")
-            val minimalAlias = ComponentName(context, "com.hollow.mount.MainActivityMinimalAlias")
-            val allThemeAliases = listOf(cyberAlias, crimsonAlias, minimalAlias)
-
-            val targetAliasClass = iconTheme.aliasClassName
-            if (targetAliasClass == null) {
-                pm.setComponentEnabledSetting(
-                    mainComp,
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                    PackageManager.DONT_KILL_APP
-                )
-                allThemeAliases.forEach {
-                    pm.setComponentEnabledSetting(
-                        it,
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                        PackageManager.DONT_KILL_APP
-                    )
-                }
-            } else {
-                pm.setComponentEnabledSetting(
-                    mainComp,
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    PackageManager.DONT_KILL_APP
-                )
-                allThemeAliases.forEach { alias ->
-                    val state = if (alias.className == targetAliasClass) {
-                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                    } else {
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-                    }
-                    pm.setComponentEnabledSetting(alias, state, PackageManager.DONT_KILL_APP)
-                }
-            }
-        }
+    fun applyLauncherIconTheme(@Suppress("UNUSED_PARAMETER") iconTheme: HollowIconTheme = _settings.value.hollowIconTheme) {
+        ensureMainActivityEnabled()
     }
 }
