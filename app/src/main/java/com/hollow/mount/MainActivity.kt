@@ -95,8 +95,8 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
     val context = androidx.compose.ui.platform.LocalContext.current
     var isUnlocked by remember {
         mutableStateOf(
-            !com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isPinConfigured(context) ||
-                com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isUnlocked()
+            !com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isAppLockConfigured(context) ||
+                com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isAppUnlocked()
         )
     }
     var unlockInput by remember { mutableStateOf("") }
@@ -184,12 +184,12 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         androidx.compose.foundation.layout.Spacer(modifier = Modifier.padding(top = 16.dp))
                         androidx.compose.material3.Button(
                             onClick = {
-                                if (com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.verifyAndUnlock(context, unlockInput)) {
+                                if (com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.verifyAndUnlockApp(context, unlockInput)) {
                                     isUnlocked = true
                                     unlockInput = ""
                                     unlockError = null
                                 } else {
-                                    unlockError = "Incorrect PIN or password"
+                                    unlockError = "Incorrect App Lock PIN or password"
                                 }
                             },
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(50),

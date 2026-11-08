@@ -48,9 +48,21 @@ class PasswordDerivedKeyProvider(
         private const val KEY_VERIFIER_HEX = "vault_pin_verifier"
         private const val VERIFIER_MAGIC = "ISOVAULT_PIN_VERIFIED_V1"
 
+        private const val PREFS_APP_LOCK_AUTH = "isovault_app_lock_prefs"
+        private const val KEY_APP_LOCK_SALT_HEX = "app_lock_pbkdf2_salt"
+        private const val KEY_APP_LOCK_VERIFIER_HEX = "app_lock_pin_verifier"
+        private const val APP_LOCK_VERIFIER_MAGIC = "HOLLOW_APP_LOCK_VERIFIED_V1"
+
+        @Volatile
+        private var appSessionUnlocked: Boolean = false
+
         fun generateRandomSalt(): ByteArray {
             return ByteArray(SALT_LENGTH_BYTES).also { SecureRandom().nextBytes(it) }
         }
+
+        // =====================================================================
+        // 1. Safe Folder Encryption PIN (PBKDF2 Master Key for AES-256 Vault)
+        // =====================================================================
 
         fun isPinConfigured(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS_VAULT_AUTH, Context.MODE_PRIVATE)
@@ -69,7 +81,8 @@ class PasswordDerivedKeyProvider(
         }
 
         /**
-         * Sets up a new PIN / Password and saves a verifiable ciphertext token.
+         * Sets up or updates the Safe Folder Encryption PIN / Password and derives the AES-256 master key.
+         * Completely independent from the App Lock PIN.
          */
         fun setPin(context: Context, pin: String) {
             val salt = getOrCreateSalt(context)
@@ -82,8 +95,8 @@ class PasswordDerivedKeyProvider(
         }
 
         /**
-         * Validates whether the entered PIN is correct. Returns true and activates the key provider
-         * if valid, or false if incorrect.
+         * Validates whether the entered Safe Folder Encryption PIN is correct.
+         * Returns true and activates the AES-256 key provider if valid, or false if incorrect.
          */
         fun verifyAndUnlock(context: Context, pin: String): Boolean {
             val prefs = context.getSharedPreferences(PREFS_VAULT_AUTH, Context.MODE_PRIVATE)
@@ -119,6 +132,81 @@ class PasswordDerivedKeyProvider(
 
         fun isUnlocked(): Boolean {
             return AesVaultCipher.hasActiveKeyProvider()
+        }
+
+        // =====================================================================
+        // 2. App Lock PIN (Hollow Mount Startup Lock — Separate from Encryption)
+        // =====================================================================
+
+        fun isAppLockConfigured(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(PREFS_APP_LOCK_AUTH, Context.MODE_PRIVATE)
+            return prefs.contains(KEY_APP_LOCK_SALT_HEX) && prefs.contains(KEY_APP_LOCK_VERIFIER_HEX)
+        }
+
+        private fun getOrCreateAppLockSalt(context: Context): ByteArray {
+            val prefs = context.getSharedPreferences(PREFS_APP_LOCK_AUTH, Context.MODE_PRIVATE)
+            val existing = prefs.getString(KEY_APP_LOCK_SALT_HEX, null)
+            if (existing != null) {
+                return hexToBytes(existing)
+            }
+            val newSalt = generateRandomSalt()
+            prefs.edit().putString(KEY_APP_LOCK_SALT_HEX, bytesToHex(newSalt)).commit()
+            return newSalt
+        }
+
+        /**
+         * Sets up or updates the App Lock PIN used to open Hollow Mount.
+         * Does NOT modify or unlock the Safe Folder Encryption key.
+         */
+        fun setAppLockPin(context: Context, pin: String) {
+            val salt = getOrCreateAppLockSalt(context)
+            val provider = PasswordDerivedKeyProvider(pin.toCharArray(), salt)
+            val verifierCiphertext = provider.wrap(APP_LOCK_VERIFIER_MAGIC.toByteArray(Charsets.UTF_8))
+            context.getSharedPreferences(PREFS_APP_LOCK_AUTH, Context.MODE_PRIVATE).edit()
+                .putString(KEY_APP_LOCK_VERIFIER_HEX, bytesToHex(verifierCiphertext))
+                .commit()
+            appSessionUnlocked = true
+        }
+
+        /**
+         * Verifies the App Lock PIN on app launch.
+         * Does NOT touch Safe Folder encryption keys.
+         */
+        fun verifyAndUnlockApp(context: Context, pin: String): Boolean {
+            val prefs = context.getSharedPreferences(PREFS_APP_LOCK_AUTH, Context.MODE_PRIVATE)
+            val saltHex = prefs.getString(KEY_APP_LOCK_SALT_HEX, null) ?: return false
+            val verifierHex = prefs.getString(KEY_APP_LOCK_VERIFIER_HEX, null) ?: return false
+
+            val salt = hexToBytes(saltHex)
+            val verifierCiphertext = hexToBytes(verifierHex)
+
+            return try {
+                val provider = PasswordDerivedKeyProvider(pin.toCharArray(), salt)
+                val decrypted = provider.unwrap(verifierCiphertext)
+                val matches = APP_LOCK_VERIFIER_MAGIC == String(decrypted, Charsets.UTF_8)
+                if (matches) {
+                    appSessionUnlocked = true
+                }
+                matches
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun clearAppLockPin(context: Context) {
+            context.getSharedPreferences(PREFS_APP_LOCK_AUTH, Context.MODE_PRIVATE).edit()
+                .remove(KEY_APP_LOCK_VERIFIER_HEX)
+                .remove(KEY_APP_LOCK_SALT_HEX)
+                .commit()
+            appSessionUnlocked = false
+        }
+
+        fun lockApp() {
+            appSessionUnlocked = false
+        }
+
+        fun isAppUnlocked(): Boolean {
+            return appSessionUnlocked
         }
 
         private fun bytesToHex(bytes: ByteArray): String =

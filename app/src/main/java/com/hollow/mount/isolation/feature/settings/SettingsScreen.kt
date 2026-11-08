@@ -100,8 +100,12 @@ fun SettingsScreen(
     var activeSubSection by remember { mutableStateOf<SettingsSection?>(null) }
     var showSetupGuideDialog by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
-    var pinInput by remember { mutableStateOf("") }
-    var isPinConfigured by remember {
+    var appLockPinInput by remember { mutableStateOf("") }
+    var encryptionPinInput by remember { mutableStateOf("") }
+    var isAppLockConfigured by remember {
+        mutableStateOf(com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isAppLockConfigured(context))
+    }
+    var isEncryptionPinConfigured by remember {
         mutableStateOf(com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isPinConfigured(context))
     }
     var folderNameInput by remember(settings.customDriveName) { mutableStateOf(settings.customDriveName) }
@@ -507,16 +511,14 @@ fun SettingsScreen(
                 )
             }
 
-            // 3. Set password / PIN
+            // 3. Set password / PIN (Separate App Lock PIN & Safe Folder Encryption PIN)
             item {
+                val appLockLabel = if (isAppLockConfigured) "On" else "Off"
+                val encPinLabel = if (isEncryptionPinConfigured) "Set" else "Not set"
                 SettingsCardItem(
                     icon = Icons.Default.Lock,
                     title = "Set password / PIN",
-                    subtitle = if (isPinConfigured) {
-                        "PIN active • Tap to change or remove PIN."
-                    } else {
-                        "Require a PIN or password to open Hollow Mount."
-                    },
+                    subtitle = "App Lock: $appLockLabel • Encryption PIN: $encPinLabel",
                     onClick = { showPinDialog = true },
                     testTag = "settings_card_set_pin",
                     trailingContent = {
@@ -591,7 +593,11 @@ fun SettingsScreen(
 
     if (showPinDialog) {
         AlertDialog(
-            onDismissRequest = { showPinDialog = false },
+            onDismissRequest = {
+                showPinDialog = false
+                appLockPinInput = ""
+                encryptionPinInput = ""
+            },
             shape = RoundedCornerShape(24.dp),
             containerColor = scheme.surface,
             title = {
@@ -606,65 +612,135 @@ fun SettingsScreen(
                         Icon(Icons.Default.Lock, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
                     }
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text("Set Password / PIN", fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = JakartaFontFamily)
+                    Text("App Lock & Encryption PIN", fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = JakartaFontFamily)
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // Section 1: App Lock PIN
                     Text(
-                        "Enter a master PIN or password. This key locks Hollow Mount on startup and protects your encrypted Safe Folder.",
-                        fontSize = 12.sp,
+                        text = "1. App Lock PIN (Hollow Mount Startup)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.onSurface,
+                        fontFamily = JakartaFontFamily
+                    )
+                    Text(
+                        text = "Locks opening the Hollow Mount app. Separate from Safe Folder encryption.",
+                        fontSize = 11.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
                     OutlinedTextField(
-                        value = pinInput,
-                        onValueChange = { pinInput = it },
-                        label = { Text("Enter PIN / Password", fontFamily = JakartaFontFamily) },
+                        value = appLockPinInput,
+                        onValueChange = { appLockPinInput = it },
+                        label = { Text("App Lock PIN / Password", fontFamily = JakartaFontFamily) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("input_app_lock_pin")
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isAppLockConfigured) {
+                            OutlinedButton(
+                                onClick = {
+                                    com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.clearAppLockPin(context)
+                                    isAppLockConfigured = false
+                                    appLockPinInput = ""
+                                    viewModel.postStatusMessage("App Lock PIN removed")
+                                },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Remove Lock", fontSize = 11.sp, color = scheme.error, fontFamily = JakartaFontFamily)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                if (appLockPinInput.isNotBlank()) {
+                                    com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setAppLockPin(context, appLockPinInput)
+                                    isAppLockConfigured = true
+                                    appLockPinInput = ""
+                                    viewModel.postStatusMessage("App Lock PIN saved")
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.weight(1f).testTag("btn_save_app_lock_pin")
+                        ) {
+                            Text("Save App Lock", fontSize = 11.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 4.dp))
+
+                    // Section 2: Safe Folder Encryption PIN
+                    Text(
+                        text = "2. Encryption PIN (Safe Folder Vault Key)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.onSurface,
+                        fontFamily = JakartaFontFamily
+                    )
+                    Text(
+                        text = "Derives the AES-256-GCM master key (PBKDF2-SHA256) exclusively for Safe Folder files.",
+                        fontSize = 11.sp,
+                        color = scheme.onSurfaceVariant,
+                        fontFamily = JakartaFontFamily
+                    )
+                    OutlinedTextField(
+                        value = encryptionPinInput,
+                        onValueChange = { encryptionPinInput = it },
+                        label = { Text("Encryption PIN / Password", fontFamily = JakartaFontFamily) },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().testTag("input_pin_password")
                     )
-                    if (isPinConfigured) {
-                        TextButton(
-                            onClick = {
-                                com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.clearPin(context)
-                                isPinConfigured = false
-                                showPinDialog = false
-                                pinInput = ""
-                                viewModel.postStatusMessage("PIN lock removed")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isEncryptionPinConfigured) {
+                            OutlinedButton(
+                                onClick = {
+                                    com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.clearPin(context)
+                                    isEncryptionPinConfigured = false
+                                    encryptionPinInput = ""
+                                    viewModel.postStatusMessage("Encryption PIN reset")
+                                },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Reset Key", fontSize = 11.sp, color = scheme.error, fontFamily = JakartaFontFamily)
                             }
+                        }
+                        Button(
+                            onClick = {
+                                if (encryptionPinInput.isNotBlank()) {
+                                    com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setPin(context, encryptionPinInput)
+                                    isEncryptionPinConfigured = true
+                                    encryptionPinInput = ""
+                                    viewModel.postStatusMessage("Safe Folder Encryption PIN saved")
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.weight(1f).testTag("btn_save_pin")
                         ) {
-                            Text("Remove current PIN lock", color = scheme.error, fontFamily = JakartaFontFamily)
+                            Text("Save Encryption PIN", fontSize = 11.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             },
             confirmButton = {
-                Button(
+                TextButton(
                     onClick = {
-                        if (pinInput.isNotBlank()) {
-                            try {
-                                com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setPin(context, pinInput)
-                                isPinConfigured = true
-                                viewModel.postStatusMessage("PIN / Password set successfully")
-                            } catch (e: Exception) {
-                                viewModel.postStatusMessage("PIN updated: ${e.message}")
-                            }
-                            showPinDialog = false
-                            pinInput = ""
-                        }
-                    },
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.testTag("btn_save_pin")
+                        showPinDialog = false
+                        appLockPinInput = ""
+                        encryptionPinInput = ""
+                    }
                 ) {
-                    Text("Save PIN", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPinDialog = false; pinInput = "" }) {
-                    Text("Cancel", fontFamily = JakartaFontFamily)
+                    Text("Done", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             }
         )
