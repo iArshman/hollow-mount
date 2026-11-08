@@ -163,4 +163,44 @@ object ShareHelper {
         }
         Toast.makeText(context, "Unable to access file stream for sharing", Toast.LENGTH_SHORT).show()
     }
+
+    fun playVideo(context: Context, file: File) {
+        if (!file.exists()) {
+            Toast.makeText(context, "File does not exist", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val uri = getShareableUri(context, file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, guessMimeType(file.name))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(context, "No video player found", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun playMediaItem(context: Context, item: GalleryMediaItem) {
+        val file = item.localFile
+        if (file != null && file.exists()) {
+            playVideo(context, file)
+            return
+        }
+        if (item.contentUri != null) {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(item.contentUri, guessMimeType(item.name))
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            } catch (e: Exception) {
+                Toast.makeText(context, "No video player found", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        Toast.makeText(context, "Unable to play media", Toast.LENGTH_SHORT).show()
+    }
 }

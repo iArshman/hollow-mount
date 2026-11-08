@@ -14,11 +14,15 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.media.MediaMetadataRetriever
+import android.media.ThumbnailUtils
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
+import android.util.Size
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.hollow.mount.IsoVaultApp
@@ -603,8 +607,43 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     // ---- Pro Gallery Thumbnails, Full Image, Editing & Vault Lock --------------------------
 
+    private fun extractVideoThumbnail(file: File, maxSide: Int): Bitmap? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ThumbnailUtils.createVideoThumbnail(file, Size(maxSide, maxSide), null)
+            } else {
+                @Suppress("DEPRECATION")
+                ThumbnailUtils.createVideoThumbnail(file.absolutePath, MediaStore.Images.Thumbnails.MINI_KIND)
+            }
+        } catch (_: Throwable) {
+            try {
+                val retriever = MediaMetadataRetriever()
+                retriever.setDataSource(file.absolutePath)
+                val bmp = retriever.getFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime()
+                retriever.release()
+                bmp
+            } catch (_: Throwable) { null }
+        }
+    }
+
+    private fun extractVideoThumbnailFromUri(uri: Uri, maxSide: Int): Bitmap? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ctx.contentResolver.loadThumbnail(uri, Size(maxSide, maxSide), null)
+            } else {
+                val retriever = MediaMetadataRetriever()
+                retriever.setDataSource(ctx, uri)
+                val bmp = retriever.getFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime()
+                retriever.release()
+                bmp
+            }
+        } catch (_: Throwable) { null }
+    }
+
     suspend fun loadMediaBitmap(item: GalleryMediaItem, fullRes: Boolean = false): Bitmap? = withContext(Dispatchers.IO) {
-        if (item.kind != FileKind.IMAGE) return@withContext null
+        if (item.kind != FileKind.IMAGE && item.kind != FileKind.VIDEO) return@withContext null
         val maxSide = if (fullRes) FULL_SIDE else THUMB_SIDE
         val cacheKey = "${item.id}|${item.modifiedMillis}|$maxSide"
         if (!fullRes) {
@@ -618,25 +657,51 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val bmp: Bitmap? = try {
                 when {
                     item.localFile != null && item.localFile.exists() -> {
-                        decodeSampled(item.localFile, maxSide)
+                        if (item.kind == FileKind.VIDEO) {
+                            extractVideoThumbnail(item.localFile, maxSide)
+                        } else {
+                            decodeSampled(item.localFile, maxSide)
+                        }
                     }
                     item.vaultItem != null -> {
                         val encFile = File(item.vaultItem.physicalPath)
                         if (!encFile.exists()) null
                         else {
-                            val bytes = if (item.vaultItem.isEncrypted) {
-                                val buffer = ByteArrayOutputStream()
-                                FileInputStream(encFile).use { AesVaultCipher.decryptStream(it, buffer) }
-                                buffer.toByteArray()
+                            if (item.kind == FileKind.VIDEO) {
+                                if (item.vaultItem.isEncrypted) {
+                                    val tempFile = File.createTempFile("v_thumb", ".mp4", ctx.cacheDir)
+                                    try {
+                                        FileInputStream(encFile).use { i ->
+                                            FileOutputStream(tempFile).use { o ->
+                                                AesVaultCipher.decryptStream(i, o)
+                                            }
+                                        }
+                                        extractVideoThumbnail(tempFile, maxSide)
+                                    } finally {
+                                        tempFile.delete()
+                                    }
+                                } else {
+                                    extractVideoThumbnail(encFile, maxSide)
+                                }
                             } else {
-                                encFile.readBytes()
+                                val bytes = if (item.vaultItem.isEncrypted) {
+                                    val buffer = ByteArrayOutputStream()
+                                    FileInputStream(encFile).use { AesVaultCipher.decryptStream(it, buffer) }
+                                    buffer.toByteArray()
+                                } else {
+                                    encFile.readBytes()
+                                }
+                                decodeSampledBytes(bytes, maxSide)
                             }
-                            decodeSampledBytes(bytes, maxSide)
                         }
                     }
                     item.contentUri != null -> {
-                        val bytes = ctx.contentResolver.openInputStream(item.contentUri)?.use { it.readBytes() }
-                        if (bytes != null) decodeSampledBytes(bytes, maxSide) else null
+                        if (item.kind == FileKind.VIDEO) {
+                            extractVideoThumbnailFromUri(item.contentUri, maxSide)
+                        } else {
+                            val bytes = ctx.contentResolver.openInputStream(item.contentUri)?.use { it.readBytes() }
+                            if (bytes != null) decodeSampledBytes(bytes, maxSide) else null
+                        }
                     }
                     item.remoteEntry != null -> {
                         if (fullRes) fullImage(item.remoteEntry) else thumbnail(item.remoteEntry)

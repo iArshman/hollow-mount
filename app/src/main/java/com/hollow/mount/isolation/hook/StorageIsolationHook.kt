@@ -637,6 +637,53 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         }
     }
 
+    private fun isVideoFile(file: File): Boolean {
+        val ext = file.extension.lowercase()
+        return ext == "mp4" || ext == "mkv" || ext == "webm" || ext == "mov" ||
+               ext == "3gp" || ext == "avi" || ext == "flv" || ext == "ts"
+    }
+
+    private fun decodeMediaThumbnail(file: File, requestedSize: android.util.Size? = null): android.graphics.Bitmap? {
+        if (!file.exists() || !file.canRead()) return null
+        if (isVideoFile(file)) {
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    val size = requestedSize ?: android.util.Size(512, 512)
+                    android.media.ThumbnailUtils.createVideoThumbnail(file, size, null)?.let { return it }
+                }
+            } catch (_: Throwable) {}
+            try {
+                @Suppress("DEPRECATION")
+                android.media.ThumbnailUtils.createVideoThumbnail(file.absolutePath, MediaStore.Images.Thumbnails.MINI_KIND)?.let { return it }
+            } catch (_: Throwable) {}
+            try {
+                val retriever = MediaMetadataRetriever()
+                retriever.setDataSource(file.absolutePath)
+                val bmp = retriever.getFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime()
+                retriever.release()
+                if (bmp != null) return bmp
+            } catch (_: Throwable) {}
+            return null
+        } else {
+            return try {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, opts)
+                val width = opts.outWidth
+                val height = opts.outHeight
+                val targetDim = requestedSize?.let { maxOf(it.width, it.height) } ?: 512
+                var sample = 1
+                while ((width / sample) > targetDim * 2 || (height / sample) > targetDim * 2) {
+                    sample *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+            } catch (_: Throwable) {
+                BitmapFactory.decodeFile(file.absolutePath)
+            }
+        }
+    }
+
     private fun guessExtension(uri: Uri): String {
         val path = uri.path ?: ""
         val last = path.substringAfterLast('/')
@@ -1384,12 +1431,33 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 when (methodName) {
                                     "openInputStream" -> param.result = FileInputStream(targetFile)
                                     "loadThumbnail" -> {
-                                        BitmapFactory.decodeFile(targetFile.absolutePath)?.let { bmp ->
+                                        val sizeArg = param.args.firstOrNull { it is android.util.Size } as? android.util.Size
+                                        decodeMediaThumbnail(targetFile, sizeArg)?.let { bmp ->
                                             param.result = bmp
                                         }
                                     }
                                     "openFileDescriptor", "openFile" -> {
                                         param.result = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                                    }
+                                    "openTypedAssetFileDescriptor" -> {
+                                        val mimeFilter = param.args.getOrNull(1) as? String
+                                        if (mimeFilter != null && mimeFilter.startsWith("image/") && isVideoFile(targetFile)) {
+                                            val bmp = decodeMediaThumbnail(targetFile)
+                                            if (bmp != null) {
+                                                val pipe = ParcelFileDescriptor.createPipe()
+                                                copyExecutor.execute {
+                                                    try {
+                                                        ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { out ->
+                                                            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+                                                        }
+                                                    } catch (_: Throwable) {}
+                                                }
+                                                param.result = AssetFileDescriptor(pipe[0], 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+                                                return
+                                            }
+                                        }
+                                        val pfd = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                                        param.result = AssetFileDescriptor(pfd, 0, targetFile.length())
                                     }
                                     else -> {
                                         val pfd = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -1407,7 +1475,10 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             when (methodName) {
                                 "openInputStream" -> param.result = ParcelFileDescriptor.AutoCloseInputStream(pfd)
                                 "loadThumbnail" -> {
-                                    pfd.use { BitmapFactory.decodeFileDescriptor(it.fileDescriptor) }?.let { bmp ->
+                                    val sizeArg = param.args.firstOrNull { it is android.util.Size } as? android.util.Size
+                                    decodeMediaThumbnail(targetFile, sizeArg)?.let { bmp ->
+                                        param.result = bmp
+                                    } ?: pfd.use { BitmapFactory.decodeFileDescriptor(it.fileDescriptor) }?.let { bmp ->
                                         param.result = bmp
                                     }
                                 }
@@ -1448,6 +1519,34 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         for (m in clientOpenMethods) {
             try { XposedBridge.hookAllMethods(ContentProviderClient::class.java, m, mediaStreamAndDescriptorHook) } catch (_: Throwable) {}
         }
+
+        val mediaStoreThumbHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (isHandlingHook.get() == true) return
+                val origId = (param.args.getOrNull(1) as? Number)?.toLong() ?: return
+                isHandlingHook.set(true)
+                try {
+                    val rule = resolveRuleForPackage(pkg)
+                    if (!rule.isIsolated) return
+                    val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                    val targetFile = virtualMediaMap[origId] ?: run {
+                        val scanned = collectAllSandboxMedia(sandboxRoot, pkg, "all")
+                        scanned.firstOrNull { registerSandboxMedia(it.file) == origId }?.file
+                    }
+                    if (targetFile != null) {
+                        decodeMediaThumbnail(targetFile)?.let { bmp ->
+                            param.result = bmp
+                        }
+                    }
+                } finally {
+                    isHandlingHook.set(false)
+                }
+            }
+        }
+        try {
+            XposedBridge.hookAllMethods(MediaStore.Video.Thumbnails::class.java, "getThumbnail", mediaStoreThumbHook)
+            XposedBridge.hookAllMethods(MediaStore.Images.Thumbnails::class.java, "getThumbnail", mediaStoreThumbHook)
+        } catch (_: Throwable) {}
 
         val rewriteToSandboxFile = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
