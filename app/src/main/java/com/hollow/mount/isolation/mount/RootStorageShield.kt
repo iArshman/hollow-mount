@@ -103,7 +103,8 @@ object RootStorageShield {
             mkdir -p "${'$'}NEW_VAULT/Hollow_Drive" "${'$'}NEW_VAULT/Drives" 2>/dev/null || true
             touch "${'$'}NEW_VAULT/.nomedia" "${'$'}NEW_VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
             chown -R 1023:1023 "${'$'}NEW_VAULT" 2>/dev/null || true
-            chmod -R 2777 "${'$'}NEW_VAULT" 2>/dev/null || true
+            chmod -R 2777 "${'$'}NEW_VAULT/Hollow_Drive" "${'$'}NEW_VAULT/Drives" 2>/dev/null || true
+            chmod 0711 "${'$'}NEW_VAULT" 2>/dev/null || true
             chcon -R u:object_r:media_rw_data_file:s0 "${'$'}NEW_VAULT" 2>/dev/null || true
         """.trimIndent()
         return try {
@@ -129,7 +130,8 @@ object RootStorageShield {
             mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
             touch "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
             chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
-            chmod -R 2777 "${'$'}VAULT" 2>/dev/null || true
+            chmod -R 2777 "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
+            chmod 0711 "${'$'}VAULT" 2>/dev/null || true
             chcon -R u:object_r:media_rw_data_file:s0 "${'$'}VAULT" 2>/dev/null || true
         """.trimIndent()
         return try {
@@ -187,10 +189,14 @@ object RootStorageShield {
 
             $pkgLoopBuilder
 
-            # 3. Set media_rw ownership, 2777 mode, and u:object_r:media_rw_data_file:s0 SELinux label
+            # 3. Set media_rw ownership, 2777 on drives, 0711 traverse-only on outer vault container, and media_rw_data_file:s0 label
             chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
-            chmod -R 2777 "${'$'}VAULT" 2>/dev/null || true
+            chmod -R 2777 "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
+            chmod 0711 "${'$'}VAULT" 2>/dev/null || true
             chcon -R u:object_r:media_rw_data_file:s0 "${'$'}VAULT" 2>/dev/null || true
+
+            # 4. Purge any leaked MediaProvider index rows referencing /data/local/ or /.HollowMount/
+            content delete --uri content://media/external/file --where "_data LIKE '/data/local/%' OR _data LIKE '%/.HollowMount/%'" 2>/dev/null || true
         """.trimIndent()
 
         val wrappedGlobalScript = """

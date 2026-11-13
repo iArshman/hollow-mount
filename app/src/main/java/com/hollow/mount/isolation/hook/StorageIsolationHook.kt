@@ -1800,38 +1800,93 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             )
         } catch (_: Throwable) {}
 
-        try {
-            XposedBridge.hookAllMethods(
-                android.content.ContextWrapper::class.java,
-                "sendBroadcast",
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (isHandlingHook.get() == true) return
-                        val intent = param.args.firstOrNull { it is Intent } as? Intent ?: return
-                        @Suppress("DEPRECATION")
-                        if (intent.action != Intent.ACTION_MEDIA_SCANNER_SCAN_FILE) return
-                        isHandlingHook.set(true)
-                        try {
-                            val rule = resolveRuleForPackage(pkg)
-                            if (!rule.isIsolated) return
-                            param.result = null // Swallow broadcast so system MediaScanner never indexes sandbox files
-                            val path = intent.data?.path ?: return
+        val mediaBroadcastHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (isHandlingHook.get() == true) return
+                val intent = param.args.firstOrNull { it is Intent } as? Intent ?: return
+                val action = intent.action ?: return
+                @Suppress("DEPRECATION")
+                if (action != Intent.ACTION_MEDIA_SCANNER_SCAN_FILE && action != Intent.ACTION_MEDIA_MOUNTED) return
+                isHandlingHook.set(true)
+                try {
+                    val rule = resolveRuleForPackage(pkg)
+                    if (!rule.isIsolated) return
+                    param.result = null // Swallow broadcast so system MediaProvider never indexes sandbox files
+                    val path = intent.data?.path ?: return
+                    val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                    val targetFile = try {
+                        resolveSandboxTargetForPath(sandboxRoot, path)
+                    } catch (_: Throwable) { null }
+                    if (targetFile != null &&
+                        rule.mode != IsolationMode.READ_ONLY &&
+                        IsolationRuleManager.shouldIncludeMediaFile(targetFile, sandboxRoot)
+                    ) {
+                        registerSandboxMedia(targetFile)
+                    }
+                } finally {
+                    isHandlingHook.set(false)
+                }
+            }
+        }
+        for (clsName in listOf("android.content.ContextWrapper", "android.app.ContextImpl")) {
+            try {
+                val cls = XposedHelpers.findClass(clsName, lpparam.classLoader)
+                for (m in listOf("sendBroadcast", "sendBroadcastAsUser", "sendOrderedBroadcast")) {
+                    try { XposedBridge.hookAllMethods(cls, m, mediaBroadcastHook) } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {}
+        }
+
+        // F. Intercept Android 10–16 MediaStore.scanFile / scanVolume via ContentResolver.call("scan_file" / "scan_volume")
+        // Prevents ModernMediaScanner inside com.google.android.providers.media.module from receiving
+        // any /data/local/<folderName> path over Binder IPC.
+        val mediaScanCallHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (isHandlingHook.get() == true) return
+                val methodArg = param.args.firstOrNull {
+                    it == "scan_file" || it == "scan_volume"
+                } as? String ?: return
+
+                isHandlingHook.set(true)
+                try {
+                    val rule = resolveRuleForPackage(pkg)
+                    if (!rule.isIsolated) return
+                    val out = Bundle()
+                    if (methodArg == "scan_file") {
+                        // In ContentResolver.call(authority/uri, method, arg, extras), arg is right after method
+                        val methodIdx = param.args.indexOfFirst { it == "scan_file" }
+                        val pathArg = param.args.getOrNull(methodIdx + 1) as? String
+                        if (!pathArg.isNullOrBlank()) {
                             val sandboxRoot = getOrCreateSandboxRoot(pkg)
                             val targetFile = try {
-                                resolveSandboxTargetForPath(sandboxRoot, path)
+                                resolveSandboxTargetForPath(sandboxRoot, pathArg)
                             } catch (_: Throwable) { null }
                             if (targetFile != null &&
                                 rule.mode != IsolationMode.READ_ONLY &&
                                 IsolationRuleManager.shouldIncludeMediaFile(targetFile, sandboxRoot)
                             ) {
-                                registerSandboxMedia(targetFile)
+                                val id = registerSandboxMedia(targetFile)
+                                val ext = targetFile.extension.lowercase()
+                                val mime = getMimeTypeFromExtension(ext)
+                                val uStr = when {
+                                    mime.startsWith("video/") -> "content://media/external/video/media/$id"
+                                    mime.startsWith("audio/") -> "content://media/external/audio/media/$id"
+                                    else -> "content://media/external/images/media/$id"
+                                }
+                                val uri = Uri.parse(uStr).also { virtualUriMap[uStr] = targetFile }
+                                out.putParcelable("value", uri)
                             }
-                        } finally {
-                            isHandlingHook.set(false)
                         }
                     }
+                    param.result = out
+                } finally {
+                    isHandlingHook.set(false)
                 }
-            )
+            }
+        }
+        try {
+            XposedBridge.hookAllMethods(ContentResolver::class.java, "call", mediaScanCallHook)
+            XposedBridge.hookAllMethods(ContentProviderClient::class.java, "call", mediaScanCallHook)
         } catch (_: Throwable) {}
     }
 

@@ -266,13 +266,11 @@ object IsolationRuleManager {
         try {
             val baseDir = File(CANONICAL_BASE_PATH)
             if (!baseDir.exists()) baseDir.mkdirs()
-            baseDir.setReadable(true, false)
-            baseDir.setWritable(true, false)
             baseDir.setExecutable(true, false)
             ensureNoMedia(baseDir)
 
             if (!driveRoot.exists()) driveRoot.mkdirs()
-            makeWorldAccessibleInVault(driveRoot, baseDir)
+            makeWorldAccessibleInVault(driveRoot, driveRoot)
             ensureNoMedia(driveRoot)
 
             if (driveRoot.exists()) {
