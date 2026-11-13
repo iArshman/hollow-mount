@@ -9,21 +9,22 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Root-assisted storage permission & migration manager for Android 10–16.
+ * Root-assisted storage permission manager for Android 10–16.
  *
- * Ensures `/data/media/0/<activeBaseFolderName>` (`/storage/emulated/0/<activeBaseFolderName>`)
- * has `0777` permissions, valid User-0 fscrypt encryption policy, and `media_rw` ownership so
- * both Hollow Mount's File Manager and all hooked target apps read and write from the exact
- * same physical directories without cross-fscrypt bind-mount errors or SELinux denials.
+ * Ensures `/data/local/<activeBaseFolderName>` is:
+ *  - Completely outside `/storage/emulated/0` (never displayed in User 0's shared storage).
+ *  - Completely outside `/data/user/0/com.hollow.mount` (never deleted if Hollow Mount is uninstalled).
+ *  - Configured with `0711` traversal on `/data/local`, `2777` mode, `media_rw` (`1023:1023`) ownership,
+ *    and `u:object_r:media_rw_data_file:s0` SELinux context so both Hollow Mount and all hooked isolated
+ *    apps read and write at native filesystem speed.
  */
 object RootStorageShield {
 
-    const val MASTER_VAULT_ROOT = "/data/media/0/.HollowMount"
+    const val MASTER_VAULT_ROOT = "/data/local/.HollowMount"
     const val MASTER_HOLLOW_DRIVE = "$MASTER_VAULT_ROOT/Hollow_Drive"
     const val MASTER_DRIVES_BASE = "$MASTER_VAULT_ROOT/Drives"
 
     private const val LOWER_DATA_MEDIA_0 = "/data/media/0"
-    private const val LEGACY_DATA_MEDIA_VAULT = "/data/media/.hollow_mount"
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mountedPackages = ConcurrentHashMap.newKeySet<String>()
@@ -84,22 +85,52 @@ object RootStorageShield {
     }
 
     /**
-     * Fast root permission & SELinux context repair on `/data/media/0/<activeBaseFolderName>`
-     * so Hollow Mount's File Manager and Gallery can read/write any subfolder or file immediately.
+     * Renames `/data/local/<oldName>` to `/data/local/<newName>` in-place when the user changes
+     * the Hollow Mount folder name in Settings, and sets `2777` + `media_rw_data_file:s0`.
+     */
+    fun renameVaultFolderBlocking(oldName: String, newName: String): Boolean {
+        val cleanOld = IsolationRuleManager.sanitizeFolderName(oldName)
+        val cleanNew = IsolationRuleManager.sanitizeFolderName(newName)
+        val oldPath = "/data/local/$cleanOld"
+        val newPath = "/data/local/$cleanNew"
+        val script = """
+            OLD_VAULT=${shellQuote(oldPath)}
+            NEW_VAULT=${shellQuote(newPath)}
+            chmod 0711 /data /data/local 2>/dev/null || true
+            if [ "${'$'}OLD_VAULT" != "${'$'}NEW_VAULT" ] && [ -d "${'$'}OLD_VAULT" ] && [ ! -e "${'$'}NEW_VAULT" ]; then
+                mv "${'$'}OLD_VAULT" "${'$'}NEW_VAULT" 2>/dev/null || true
+            fi
+            mkdir -p "${'$'}NEW_VAULT/Hollow_Drive" "${'$'}NEW_VAULT/Drives" 2>/dev/null || true
+            touch "${'$'}NEW_VAULT/.nomedia" "${'$'}NEW_VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
+            chown -R 1023:1023 "${'$'}NEW_VAULT" 2>/dev/null || true
+            chmod -R 2777 "${'$'}NEW_VAULT" 2>/dev/null || true
+            chcon -R u:object_r:media_rw_data_file:s0 "${'$'}NEW_VAULT" 2>/dev/null || true
+        """.trimIndent()
+        return try {
+            MountManager.runAsRoot(script, timeoutSeconds = 10L).exitCode == 0
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Fast root permission & SELinux context repair on `/data/local/<activeBaseFolderName>`
+     * so Hollow Mount's File Manager, Gallery, and isolated apps can read/write immediately.
      */
     fun repairVaultPermissionsBlocking(): Boolean {
         val folderName = IsolationRuleManager.getActiveBaseFolderName()
-        val activeVaultPath = "$LOWER_DATA_MEDIA_0/$folderName"
+        val activeVaultPath = "/data/local/$folderName"
         val script = """
             VAULT=${shellQuote(activeVaultPath)}
             MGR_PKG='${IsolationRuleManager.MODULE_PKG}'
             appops set "${'$'}MGR_PKG" MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
             appops set "${'$'}MGR_PKG" LEGACY_storage allow 2>/dev/null || true
+            chmod 0711 /data /data/local 2>/dev/null || true
             mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
             touch "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
             chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
             chmod -R 2777 "${'$'}VAULT" 2>/dev/null || true
-            restorecon -R "${'$'}VAULT" 2>/dev/null || true
+            chcon -R u:object_r:media_rw_data_file:s0 "${'$'}VAULT" 2>/dev/null || true
         """.trimIndent()
         return try {
             MountManager.runAsRoot(script, timeoutSeconds = 8L).exitCode == 0
@@ -116,7 +147,7 @@ object RootStorageShield {
         allPkgs.remove(IsolationRuleManager.MODULE_PKG)
 
         val folderName = IsolationRuleManager.getActiveBaseFolderName()
-        val activeVaultPath = "$LOWER_DATA_MEDIA_0/$folderName"
+        val activeVaultPath = "/data/local/$folderName"
 
         val pkgLoopBuilder = StringBuilder()
         for (pkg in allPkgs) {
@@ -128,7 +159,6 @@ object RootStorageShield {
         val innerScript = """
             VAULT=${shellQuote(activeVaultPath)}
             LOWER='$LOWER_DATA_MEDIA_0'
-            LEGACY_MASTER='$LEGACY_DATA_MEDIA_VAULT'
             MGR_PKG='${IsolationRuleManager.MODULE_PKG}'
 
             # 1. Grant Hollow Mount full storage access via appops so File Manager never fails
@@ -137,28 +167,10 @@ object RootStorageShield {
             pm grant "${'$'}MGR_PKG" android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
             pm grant "${'$'}MGR_PKG" android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null || true
 
-            # 2. Unmount any stale Android/data/.HollowMount bind mounts from previous versions and heal SELinux contexts
-            grep -F '.HollowMount' /proc/mounts 2>/dev/null | awk '{print ${'$'}2}' | sort -r | while read -r MNT_TARGET; do
-                if [ -n "${'$'}MNT_TARGET" ]; then
-                    umount -l "${'$'}MNT_TARGET" 2>/dev/null || true
-                fi
-            done
-            restorecon -R "${'$'}LOWER/Android/data/${'$'}MGR_PKG" 2>/dev/null || true
-
-            # 3. Ensure active vault directories exist inside User 0 media storage (/data/media/0/<folderName>)
+            # 2. Ensure /data and /data/local have traverse-only (0711) permissions and create active vault
+            chmod 0711 /data /data/local 2>/dev/null || true
             mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
             touch "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
-
-            # 4. Migrate any files from legacy /data/media/.hollow_mount or Android/data/.HollowMount if present
-            if [ -d "${'$'}LEGACY_MASTER/Hollow_Drive" ]; then
-                cp -rn "${'$'}LEGACY_MASTER/Hollow_Drive/." "${'$'}VAULT/Hollow_Drive/" 2>/dev/null || true
-            fi
-            if [ -d "${'$'}LEGACY_MASTER/Drives" ]; then
-                cp -rn "${'$'}LEGACY_MASTER/Drives/." "${'$'}VAULT/Drives/" 2>/dev/null || true
-            fi
-            if [ -d "${'$'}LOWER/Android/data/${'$'}MGR_PKG/files/.HollowMount/Hollow_Drive" ]; then
-                cp -rn "${'$'}LOWER/Android/data/${'$'}MGR_PKG/files/.HollowMount/Hollow_Drive/." "${'$'}VAULT/Hollow_Drive/" 2>/dev/null || true
-            fi
 
             prepare_app_sandbox() {
                 PKG="${'$'}1"
@@ -175,10 +187,10 @@ object RootStorageShield {
 
             $pkgLoopBuilder
 
-            # 5. Ensure world-accessible permissions inside the vault and proper Android media_rw ownership & SELinux context
+            # 3. Set media_rw ownership, 2777 mode, and u:object_r:media_rw_data_file:s0 SELinux label
             chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
             chmod -R 2777 "${'$'}VAULT" 2>/dev/null || true
-            restorecon -R "${'$'}VAULT" 2>/dev/null || true
+            chcon -R u:object_r:media_rw_data_file:s0 "${'$'}VAULT" 2>/dev/null || true
         """.trimIndent()
 
         val wrappedGlobalScript = """

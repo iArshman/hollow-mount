@@ -226,13 +226,13 @@ fun SettingsScreen(
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "Active path: /storage/emulated/0/${settings.customDriveName}",
+                                        text = "Active vault path: /data/local/${settings.customDriveName}",
                                         fontSize = 11.sp,
                                         color = scheme.primary,
                                         fontFamily = JakartaFontFamily
                                     )
                                     Text(
-                                        text = "Rename the root folder created on storage (start with '.' to keep it hidden).",
+                                        text = "Hidden from User 0 (/storage/emulated/0) and preserved across app uninstall.",
                                         fontSize = 11.sp,
                                         color = scheme.onSurfaceVariant,
                                         fontFamily = JakartaFontFamily

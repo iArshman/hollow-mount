@@ -146,8 +146,16 @@ class ExampleUnitTest {
     fun canonicalDriveRootsUnifySharedAndIsolateSeparateApps() {
         IsolationRuleManager.updateActiveBaseFolderNameInMemory(".HollowMount")
         assertEquals(
-            "/storage/emulated/0/.HollowMount",
+            "/data/local/.HollowMount",
             IsolationRuleManager.CANONICAL_BASE_PATH
+        )
+        assertFalse(
+            "Canonical vault must never be placed in User 0 shared /storage/emulated/0",
+            IsolationRuleManager.CANONICAL_BASE_PATH.startsWith("/storage/emulated/0")
+        )
+        assertFalse(
+            "Canonical vault must never be placed in /data/user/0/com.hollow.mount where uninstall deletes it",
+            IsolationRuleManager.CANONICAL_BASE_PATH.startsWith("/data/user/0/com.hollow.mount")
         )
 
         val whatsappShared = IsolationRuleManager.getCanonicalDriveRoot("com.whatsapp", IsolationMode.SHARED_WORKSPACE)
@@ -178,16 +186,16 @@ class ExampleUnitTest {
             waProcessSeparate.absolutePath
         )
 
-        // Verify custom folder name support
+        // Verify custom folder name support (always inside /data/local/<name>)
         IsolationRuleManager.updateActiveBaseFolderNameInMemory(".MyCustomVault")
-        assertEquals("/storage/emulated/0/.MyCustomVault", IsolationRuleManager.CANONICAL_BASE_PATH)
+        assertEquals("/data/local/.MyCustomVault", IsolationRuleManager.CANONICAL_BASE_PATH)
         assertEquals(
-            "/storage/emulated/0/.MyCustomVault/Hollow_Drive",
+            "/data/local/.MyCustomVault/Hollow_Drive",
             IsolationRuleManager.getCanonicalDriveRoot("com.whatsapp", IsolationMode.SHARED_WORKSPACE).absolutePath
         )
         assertEquals(
             "Pictures/custom.jpg",
-            IsolationRuleManager.extractRelative("/storage/emulated/0/.MyCustomVault/Hollow_Drive/Pictures/custom.jpg")
+            IsolationRuleManager.extractRelative("/data/local/.MyCustomVault/Hollow_Drive/Pictures/custom.jpg")
         )
         IsolationRuleManager.updateActiveBaseFolderNameInMemory(".HollowMount")
     }

@@ -261,6 +261,12 @@ class IsoVaultConfigProvider : ContentProvider() {
         }
 
         val rule = loadRule(pkg)
+        if (method != METHOD_CHECK_ISOLATED && !rule.isolated) {
+            result.putString("error", "not_isolated")
+            result.putBoolean("exists", false)
+            result.putBoolean("ok", false)
+            return result
+        }
         val driveRoot = resolveInitializedDriveRoot(pkg, rule)
 
         when (method) {

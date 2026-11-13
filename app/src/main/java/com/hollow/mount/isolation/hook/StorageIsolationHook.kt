@@ -643,45 +643,88 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                ext == "3gp" || ext == "avi" || ext == "flv" || ext == "ts"
     }
 
-    private fun decodeMediaThumbnail(file: File, requestedSize: android.util.Size? = null): android.graphics.Bitmap? {
-        if (!file.exists() || !file.canRead()) return null
-        if (isVideoFile(file)) {
-            try {
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    val size = requestedSize ?: android.util.Size(512, 512)
-                    android.media.ThumbnailUtils.createVideoThumbnail(file, size, null)?.let { return it }
+    private fun decodeMediaThumbnail(
+        file: File,
+        requestedSize: android.util.Size? = null,
+        pkg: String = ""
+    ): android.graphics.Bitmap? {
+        val isVideo = isVideoFile(file)
+        if (file.exists() && file.canRead()) {
+            if (isVideo) {
+                try {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        val size = requestedSize ?: android.util.Size(512, 512)
+                        android.media.ThumbnailUtils.createVideoThumbnail(file, size, null)?.let { return it }
+                    }
+                } catch (_: Throwable) {}
+                try {
+                    @Suppress("DEPRECATION")
+                    android.media.ThumbnailUtils.createVideoThumbnail(file.absolutePath, MediaStore.Images.Thumbnails.MINI_KIND)?.let { return it }
+                } catch (_: Throwable) {}
+                try {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(file.absolutePath)
+                        val bmp = retriever.getFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.getFrameAtTime()
+                        if (bmp != null) return bmp
+                    } finally {
+                        try { retriever.release() } catch (_: Throwable) {}
+                    }
+                } catch (_: Throwable) {}
+            } else {
+                try {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)
+                    val width = opts.outWidth
+                    val height = opts.outHeight
+                    val targetDim = requestedSize?.let { maxOf(it.width, it.height) } ?: 512
+                    var sample = 1
+                    while ((width / sample) > targetDim * 2 || (height / sample) > targetDim * 2) {
+                        sample *= 2
+                    }
+                    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    BitmapFactory.decodeFile(file.absolutePath, decodeOpts)?.let { return it }
+                } catch (_: Throwable) {
+                    BitmapFactory.decodeFile(file.absolutePath)?.let { return it }
                 }
-            } catch (_: Throwable) {}
-            try {
-                @Suppress("DEPRECATION")
-                android.media.ThumbnailUtils.createVideoThumbnail(file.absolutePath, MediaStore.Images.Thumbnails.MINI_KIND)?.let { return it }
-            } catch (_: Throwable) {}
-            try {
-                val retriever = MediaMetadataRetriever()
-                retriever.setDataSource(file.absolutePath)
-                val bmp = retriever.getFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: retriever.getFrameAtTime()
-                retriever.release()
-                if (bmp != null) return bmp
-            } catch (_: Throwable) {}
-            return null
-        } else {
-            return try {
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, opts)
-                val width = opts.outWidth
-                val height = opts.outHeight
-                val targetDim = requestedSize?.let { maxOf(it.width, it.height) } ?: 512
-                var sample = 1
-                while ((width / sample) > targetDim * 2 || (height / sample) > targetDim * 2) {
-                    sample *= 2
-                }
-                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-                BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
-            } catch (_: Throwable) {
-                BitmapFactory.decodeFile(file.absolutePath)
             }
         }
+
+        // Cross-UID fallback via IsoVaultConfigProvider ParcelFileDescriptor
+        if (pkg.isNotEmpty()) {
+            val rel = IsolationRuleManager.extractRelative(file.absolutePath)
+            if (rel.isNotEmpty()) {
+                try {
+                    openProviderPfd(pkg, rel, "r")?.use { pfd ->
+                        if (isVideo) {
+                            val retriever = MediaMetadataRetriever()
+                            try {
+                                retriever.setDataSource(pfd.fileDescriptor)
+                                val bmp = retriever.getFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                    ?: retriever.getFrameAtTime()
+                                if (bmp != null) return bmp
+                            } finally {
+                                try { retriever.release() } catch (_: Throwable) {}
+                            }
+                        } else {
+                            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, opts)
+                            val width = opts.outWidth
+                            val height = opts.outHeight
+                            val targetDim = requestedSize?.let { maxOf(it.width, it.height) } ?: 512
+                            var sample = 1
+                            while ((width / sample) > targetDim * 2 || (height / sample) > targetDim * 2) {
+                                sample *= 2
+                            }
+                            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                            return BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, decodeOpts)
+                        }
+                    }
+                } catch (_: Throwable) {}
+            }
+        }
+        return null
     }
 
     private fun guessExtension(uri: Uri): String {
@@ -1432,7 +1475,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                     "openInputStream" -> param.result = FileInputStream(targetFile)
                                     "loadThumbnail" -> {
                                         val sizeArg = param.args.firstOrNull { it is android.util.Size } as? android.util.Size
-                                        decodeMediaThumbnail(targetFile, sizeArg)?.let { bmp ->
+                                        decodeMediaThumbnail(targetFile, sizeArg, pkg)?.let { bmp ->
                                             param.result = bmp
                                         }
                                     }
@@ -1442,7 +1485,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                     "openTypedAssetFileDescriptor" -> {
                                         val mimeFilter = param.args.getOrNull(1) as? String
                                         if (mimeFilter != null && mimeFilter.startsWith("image/") && isVideoFile(targetFile)) {
-                                            val bmp = decodeMediaThumbnail(targetFile)
+                                            val bmp = decodeMediaThumbnail(targetFile, null, pkg)
                                             if (bmp != null) {
                                                 val pipe = ParcelFileDescriptor.createPipe()
                                                 copyExecutor.execute {
@@ -1475,11 +1518,36 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             when (methodName) {
                                 "openInputStream" -> param.result = ParcelFileDescriptor.AutoCloseInputStream(pfd)
                                 "loadThumbnail" -> {
+                                    try { pfd.close() } catch (_: Throwable) {}
                                     val sizeArg = param.args.firstOrNull { it is android.util.Size } as? android.util.Size
-                                    decodeMediaThumbnail(targetFile, sizeArg)?.let { bmp ->
+                                    decodeMediaThumbnail(targetFile, sizeArg, pkg)?.let { bmp ->
                                         param.result = bmp
-                                    } ?: pfd.use { BitmapFactory.decodeFileDescriptor(it.fileDescriptor) }?.let { bmp ->
-                                        param.result = bmp
+                                    }
+                                }
+                                "openTypedAssetFileDescriptor" -> {
+                                    val mimeFilter = param.args.getOrNull(1) as? String
+                                    if (mimeFilter != null && mimeFilter.startsWith("image/") && isVideoFile(targetFile)) {
+                                        try { pfd.close() } catch (_: Throwable) {}
+                                        val bmp = decodeMediaThumbnail(targetFile, null, pkg)
+                                        if (bmp != null) {
+                                            val pipe = ParcelFileDescriptor.createPipe()
+                                            copyExecutor.execute {
+                                                try {
+                                                    ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { out ->
+                                                        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+                                                    }
+                                                } catch (_: Throwable) {}
+                                            }
+                                            param.result = AssetFileDescriptor(pipe[0], 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+                                            return
+                                        }
+                                        val reopen = openProviderPfd(pkg, rel, "r")
+                                        if (reopen != null) {
+                                            param.result = AssetFileDescriptor(reopen, 0, statLen)
+                                            return
+                                        }
+                                    } else {
+                                        param.result = AssetFileDescriptor(pfd, 0, statLen)
                                     }
                                 }
                                 "openFileDescriptor", "openFile" -> param.result = pfd
@@ -1534,7 +1602,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         scanned.firstOrNull { registerSandboxMedia(it.file) == origId }?.file
                     }
                     if (targetFile != null) {
-                        decodeMediaThumbnail(targetFile)?.let { bmp ->
+                        decodeMediaThumbnail(targetFile, null, pkg)?.let { bmp ->
                             param.result = bmp
                         }
                     }
@@ -2192,21 +2260,36 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             isHandlingHook.set(false)
                         }
                     }
-                    // If moving from private /data/user or /data/data into the vault, copy + delete
-                    // so the destination file inherits media_rw_data_file SELinux label and 0666 mode.
+                    // If moving from the app's own private /data/user or /data/data into the vault, copy + delete
                     if ((path.startsWith("/data/user/") || path.startsWith("/data/data/")) &&
+                        !IsolationRuleManager.isVaultPath(path) &&
                         IsolationRuleManager.isVaultPath(destPath)
                     ) {
                         isHandlingHook.set(true)
                         try {
-                            dest.parentFile?.mkdirs()
-                            file.inputStream().use { inp ->
-                                dest.outputStream().use { out -> inp.copyTo(out) }
-                            }
-                            file.delete()
                             val sandboxRoot = getOrCreateSandboxRoot(pkg)
-                            IsolationRuleManager.makeWorldAccessibleInVault(dest, sandboxRoot)
-                            param.result = true
+                            val destTarget = resolveSandboxTargetForPath(sandboxRoot, destPath)
+                            var copied = false
+                            try {
+                                destTarget.parentFile?.mkdirs()
+                                file.inputStream().use { inp ->
+                                    destTarget.outputStream().use { out -> inp.copyTo(out) }
+                                }
+                                IsolationRuleManager.makeWorldAccessibleInVault(destTarget, sandboxRoot)
+                                copied = true
+                            } catch (_: Throwable) {
+                                val toRel = relativeToSandbox(sandboxRoot, destTarget)
+                                openProviderPfd(pkg, toRel, "rwt")?.use { pfd ->
+                                    file.inputStream().use { inp ->
+                                        ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out -> inp.copyTo(out) }
+                                    }
+                                    copied = true
+                                }
+                            }
+                            if (copied) {
+                                file.delete()
+                                param.result = true
+                            }
                         } catch (_: Throwable) {
                         } finally {
                             isHandlingHook.set(false)
@@ -2328,7 +2411,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             )
         } catch (_: Throwable) {}
 
-        // 6B. File status hooks (exists, isDirectory, isFile, canRead, length) fallback to IsoVaultConfigProvider
+        // 6B. File status hooks (exists, isDirectory, isFile, canRead, length, lastModified) fallback to IsoVaultConfigProvider
         val fileStatFallbackHook = object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (isHandlingHook.get() == true) return
@@ -2337,7 +2420,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 if (!isSandboxOrInterceptedPath(pkg, path)) return
                 val methodName = param.method.name
                 val needsFallback = when (methodName) {
-                    "length" -> (param.result as? Long ?: 0L) == 0L
+                    "length", "lastModified" -> (param.result as? Long ?: 0L) == 0L
                     else -> param.result == false
                 }
                 if (!needsFallback) return
@@ -2352,6 +2435,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     if (rel.isEmpty()) {
                         when (methodName) {
                             "exists", "isDirectory", "canRead" -> param.result = true
+                            "lastModified" -> param.result = System.currentTimeMillis()
                         }
                         return
                     }
@@ -2367,6 +2451,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             "isFile" -> param.result = stat.getBoolean("isFile", false)
                             "canRead" -> param.result = stat.getBoolean("canRead", true)
                             "length" -> param.result = stat.getLong("length", 0L)
+                            "lastModified" -> param.result = stat.getLong("lastModified", 0L)
                         }
                     }
                 } catch (_: Throwable) {
@@ -2376,7 +2461,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             }
         }
         try {
-            for (m in listOf("exists", "isDirectory", "isFile", "canRead", "length")) {
+            for (m in listOf("exists", "isDirectory", "isFile", "canRead", "length", "lastModified")) {
                 XposedHelpers.findAndHookMethod(File::class.java, m, fileStatFallbackHook)
             }
         } catch (_: Throwable) {}
@@ -2608,24 +2693,97 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             IsolationRuleManager.makeWorldAccessibleInVault(File(path), sandboxRoot)
                             return
                         }
-                        if (param.throwable != null && (methodName == "mkdir" || methodName == "remove" || methodName == "unlink")) {
+                        if (param.throwable == null && methodName == "access" && param.result == false) {
                             val rule = resolveRuleForPackage(pkg)
-                            if (!rule.isIsolated || rule.mode == IsolationMode.READ_ONLY) return
+                            if (!rule.isIsolated) return
                             val targetFile = resolveSandboxTargetForPath(sandboxRoot, path)
                             val rel = relativeToSandbox(sandboxRoot, targetFile)
-                            val providerMethod = if (methodName == "mkdir") {
-                                IsoVaultConfigProvider.METHOD_MKDIR_SANDBOX
-                            } else {
-                                IsoVaultConfigProvider.METHOD_DELETE_SANDBOX
+                            val mode = param.args.getOrNull(1) as? Int ?: 0
+                            if ((mode and android.system.OsConstants.W_OK) != 0 && rule.mode == IsolationMode.READ_ONLY) {
+                                return
                             }
-                            val ok = callProvider(
-                                providerMethod,
+                            if (rel.isEmpty()) {
+                                param.result = true
+                                return
+                            }
+                            val stat = callProvider(
+                                IsoVaultConfigProvider.METHOD_STAT_SANDBOX,
                                 pkg,
                                 Bundle().apply { putString("rel", rel) }
-                            )?.getBoolean("ok", false) == true
-                            if (ok) {
-                                param.throwable = null
-                                param.result = null
+                            )
+                            if (stat?.getBoolean("exists", false) == true) {
+                                param.result = true
+                            }
+                            return
+                        }
+                        if (param.throwable != null) {
+                            val rule = resolveRuleForPackage(pkg)
+                            if (!rule.isIsolated) return
+                            val targetFile = resolveSandboxTargetForPath(sandboxRoot, path)
+                            val rel = relativeToSandbox(sandboxRoot, targetFile)
+                            when (methodName) {
+                                "mkdir", "remove", "unlink" -> {
+                                    if (rule.mode == IsolationMode.READ_ONLY) return
+                                    val providerMethod = if (methodName == "mkdir") {
+                                        IsoVaultConfigProvider.METHOD_MKDIR_SANDBOX
+                                    } else {
+                                        IsoVaultConfigProvider.METHOD_DELETE_SANDBOX
+                                    }
+                                    val ok = callProvider(
+                                        providerMethod,
+                                        pkg,
+                                        Bundle().apply { putString("rel", rel) }
+                                    )?.getBoolean("ok", false) == true
+                                    if (ok) {
+                                        param.throwable = null
+                                        param.result = null
+                                    }
+                                }
+                                "access" -> {
+                                    val mode = param.args.getOrNull(1) as? Int ?: 0
+                                    if ((mode and android.system.OsConstants.W_OK) != 0 && rule.mode == IsolationMode.READ_ONLY) {
+                                        param.throwable = null
+                                        param.result = false
+                                        return
+                                    }
+                                    if (rel.isEmpty()) {
+                                        param.throwable = null
+                                        param.result = true
+                                        return
+                                    }
+                                    val stat = callProvider(
+                                        IsoVaultConfigProvider.METHOD_STAT_SANDBOX,
+                                        pkg,
+                                        Bundle().apply { putString("rel", rel) }
+                                    )
+                                    param.throwable = null
+                                    param.result = stat?.getBoolean("exists", false) == true
+                                }
+                                "stat", "lstat" -> {
+                                    if (rel.isEmpty()) {
+                                        param.throwable = null
+                                        param.result = android.system.Os.stat("/storage/emulated/0")
+                                        return
+                                    }
+                                    val stat = callProvider(
+                                        IsoVaultConfigProvider.METHOD_STAT_SANDBOX,
+                                        pkg,
+                                        Bundle().apply { putString("rel", rel) }
+                                    )
+                                    if (stat == null || !stat.getBoolean("exists", false)) {
+                                        param.throwable = android.system.ErrnoException(methodName, android.system.OsConstants.ENOENT)
+                                        return
+                                    }
+                                    if (stat.getBoolean("isDirectory", false)) {
+                                        param.throwable = null
+                                        param.result = android.system.Os.stat("/storage/emulated/0")
+                                        return
+                                    }
+                                    openProviderPfd(pkg, rel, "r")?.use { pfd ->
+                                        param.throwable = null
+                                        param.result = android.system.Os.fstat(pfd.fileDescriptor)
+                                    }
+                                }
                             }
                         }
                     } catch (_: Throwable) {
@@ -2672,21 +2830,35 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         param.args[0] = resolvedOld
                         param.args[1] = resolvedNew
 
-                        // If moving from private /data/user or /data/data into the vault, copy + delete
-                        // so the new file in the vault inherits media_rw_data_file SELinux label and 0666 mode.
+                        // If moving from the app's own private /data/user or /data/data into the vault, copy + delete
                         if ((resolvedOld.startsWith("/data/user/") || resolvedOld.startsWith("/data/data/")) &&
+                            !IsolationRuleManager.isVaultPath(resolvedOld) &&
                             IsolationRuleManager.isVaultPath(resolvedNew)
                         ) {
                             val srcFile = File(resolvedOld)
                             val dstFile = File(resolvedNew)
                             if (srcFile.exists() && srcFile.isFile) {
-                                dstFile.parentFile?.mkdirs()
-                                srcFile.inputStream().use { inp ->
-                                    dstFile.outputStream().use { out -> inp.copyTo(out) }
+                                var copied = false
+                                try {
+                                    dstFile.parentFile?.mkdirs()
+                                    srcFile.inputStream().use { inp ->
+                                        dstFile.outputStream().use { out -> inp.copyTo(out) }
+                                    }
+                                    IsolationRuleManager.makeWorldAccessibleInVault(dstFile, sandboxRoot)
+                                    copied = true
+                                } catch (_: Throwable) {
+                                    val toRel = relativeToSandbox(sandboxRoot, dstFile)
+                                    openProviderPfd(pkg, toRel, "rwt")?.use { pfd ->
+                                        srcFile.inputStream().use { inp ->
+                                            ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out -> inp.copyTo(out) }
+                                        }
+                                        copied = true
+                                    }
                                 }
-                                srcFile.delete()
-                                IsolationRuleManager.makeWorldAccessibleInVault(dstFile, sandboxRoot)
-                                param.result = null
+                                if (copied) {
+                                    srcFile.delete()
+                                    param.result = null
+                                }
                             }
                         }
                     } catch (_: SecurityException) {

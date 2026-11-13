@@ -27,11 +27,12 @@ object IsolationRuleManager {
     private var activeBaseFolderName: String = DEFAULT_BASE_FOLDER_NAME
 
     /**
-     * Unified canonical storage root (`/storage/emulated/0/<activeBaseFolderName>`).
-     * Defaults to `/storage/emulated/0/.HollowMount` and can be renamed by the user in Settings.
+     * Unified canonical storage root in `/data/local/<activeBaseFolderName>`.
+     * - Outside `/storage/emulated/0` so isolated files are never displayed in User 0's storage.
+     * - Outside `/data/user/0/com.hollow.mount` so uninstalling Hollow Mount never deletes user data.
      */
     val CANONICAL_BASE_PATH: String
-        get() = "/storage/emulated/0/$activeBaseFolderName"
+        get() = "/data/local/$activeBaseFolderName"
 
     val HOLLOW_DRIVE_PATH: String
         get() = "$CANONICAL_BASE_PATH/Hollow_Drive"
@@ -39,7 +40,7 @@ object IsolationRuleManager {
     val SEPARATE_DRIVES_BASE_PATH: String
         get() = "$CANONICAL_BASE_PATH/Drives"
 
-    // Legacy locations preserved for idempotent path extraction and migration
+    // Legacy locations preserved for idempotent path extraction
     const val LEGACY_ANDROID_DATA_BASE_PATH = "/storage/emulated/0/Android/data/com.hollow.mount/files/.HollowMount"
     const val LEGACY_DOWNLOAD_DOT_BASE_PATH = "/storage/emulated/0/Download/.HollowMount"
     const val LEGACY_DOWNLOAD_BASE_PATH = "/storage/emulated/0/Download/HollowMount"
@@ -127,29 +128,11 @@ object IsolationRuleManager {
     }
 
     /**
-     * Renames the Hollow Mount base folder on `/storage/emulated/0/<newFolderName>`,
-     * migrating existing files from the previous folder if present.
+     * Renames the Hollow Mount base folder in `/data/local/<newFolderName>`.
      */
     fun setCustomBaseFolderName(context: Context, newFolderName: String): String {
         val cleanNew = sanitizeFolderName(newFolderName)
         val oldName = getActiveBaseFolderName(context)
-        if (cleanNew != oldName) {
-            val oldDir = File("/storage/emulated/0/$oldName")
-            val newDir = File("/storage/emulated/0/$cleanNew")
-            try {
-                if (oldDir.exists() && oldDir.isDirectory && oldDir.absolutePath != newDir.absolutePath) {
-                    if (!newDir.exists()) {
-                        if (!oldDir.renameTo(newDir)) {
-                            oldDir.copyRecursively(newDir, overwrite = false)
-                            oldDir.deleteRecursively()
-                        }
-                    } else {
-                        oldDir.copyRecursively(newDir, overwrite = false)
-                        oldDir.deleteRecursively()
-                    }
-                }
-            } catch (_: Throwable) {}
-        }
         activeBaseFolderName = cleanNew
         initializedDriveKeys.clear()
         try {
@@ -158,6 +141,8 @@ object IsolationRuleManager {
                 .commit()
             ensureWorldReadable(context)
         } catch (_: Throwable) {}
+
+        com.hollow.mount.isolation.mount.RootStorageShield.renameVaultFolderBlocking(oldName, cleanNew)
 
         val newRoot = File(CANONICAL_BASE_PATH)
         val newHollowDrive = File(HOLLOW_DRIVE_PATH)
@@ -334,6 +319,10 @@ object IsolationRuleManager {
             val dataDir = context.dataDir ?: File(context.applicationInfo.dataDir)
             dataDir.setExecutable(true, false)
             dataDir.setReadable(true, false)
+            val filesDir = context.filesDir
+            if (filesDir != null && filesDir.exists()) {
+                filesDir.setExecutable(true, false)
+            }
             val prefsDir = File(dataDir, "shared_prefs")
             if (prefsDir.exists()) {
                 prefsDir.setExecutable(true, false)

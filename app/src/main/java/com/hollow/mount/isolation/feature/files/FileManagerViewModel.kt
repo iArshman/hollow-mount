@@ -168,7 +168,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 false
             }
 
-            if (!canUseCanonical && File("/storage/emulated/0").exists()) {
+            if (!canUseCanonical && File("/data/local").exists()) {
                 try {
                     com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(null)
                     if (!canonicalDrive.exists()) canonicalDrive.mkdirs()
@@ -177,13 +177,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 } catch (_: Throwable) {}
             }
 
-            val activeDir = if (canUseCanonical || File("/storage/emulated/0").exists()) {
+            return if (canUseCanonical || File("/data/local").exists()) {
                 IsolationRuleManager.initializeDriveStructure(canonicalDrive)
             } else {
-                // Only used in JVM/Robolectric test environments where /storage/emulated/0 does not exist
-                File(context.filesDir, "hollow_drive").apply { mkdirs() }
+                // Only used in JVM/Robolectric test environments where /data/local does not exist
+                val folderName = IsolationRuleManager.getActiveBaseFolderName(context)
+                File(context.filesDir, "$folderName/Hollow_Drive").apply { mkdirs() }
             }
-            return activeDir
         }
 
         fun resolveSeparateAppDriveRoot(
@@ -201,7 +201,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 false
             }
 
-            if (!canUseCanonical && File("/storage/emulated/0").exists()) {
+            if (!canUseCanonical && File("/data/local").exists()) {
                 try {
                     com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(packageName)
                     if (!canonicalAppDrive.exists()) canonicalAppDrive.mkdirs()
@@ -210,10 +210,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 } catch (_: Throwable) {}
             }
 
-            return if (canUseCanonical || File("/storage/emulated/0").exists()) {
+            return if (canUseCanonical || File("/data/local").exists()) {
                 IsolationRuleManager.initializeDriveStructure(canonicalAppDrive, packageName)
             } else {
-                File(context.filesDir, "hollow_drives/${IsolationRuleManager.sanitizePackageName(packageName)}").apply { mkdirs() }
+                val folderName = IsolationRuleManager.getActiveBaseFolderName(context)
+                File(context.filesDir, "$folderName/Drives/${IsolationRuleManager.sanitizePackageName(packageName)}").apply { mkdirs() }
             }
         }
     }

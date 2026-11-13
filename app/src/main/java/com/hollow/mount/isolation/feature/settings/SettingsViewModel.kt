@@ -62,7 +62,7 @@ class SettingsViewModel(
     fun renameHollowMountFolder(newName: String) {
         viewModelScope.launch {
             val applied = settingsRepository.renameHollowMountFolder(newName)
-            settingsRepository.postStatusMessage("Hollow Mount folder renamed to /storage/emulated/0/$applied")
+            settingsRepository.postStatusMessage("Hollow Mount folder renamed to /data/local/$applied")
         }
     }
 
