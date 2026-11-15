@@ -154,6 +154,9 @@ class IsoVaultConfigProvider : ContentProvider() {
     private fun resolveInitializedDriveRoot(pkg: String, rule: RuleSnapshot): File {
         IsolationRuleManager.getActiveBaseFolderName(context)
         val root = IsolationRuleManager.getCanonicalDriveRoot(pkg, rule.mode)
+        if (!root.exists() || !root.canWrite()) {
+            com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(pkg)
+        }
         return IsolationRuleManager.initializeDriveStructure(root, pkg)
     }
 

@@ -278,8 +278,21 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val ctx = param.args.firstOrNull() as? android.content.Context ?: return
-                        if (capturedContext == null) {
+                        val firstCapture = (capturedContext == null)
+                        if (firstCapture) {
                             capturedContext = ctx
+                        }
+                        if (!storageHooksAttachedInProcess.get()) {
+                            val ruleAfterContext = resolveRuleForPackage(pkg)
+                            if (ruleAfterContext.isIsolated) {
+                                attachAllIsolationHooksIfNeeded(lpparam, pkg, ruleAfterContext)
+                            }
+                        } else if (firstCapture) {
+                            copyExecutor.execute {
+                                try {
+                                    callProvider(IsoVaultConfigProvider.METHOD_CHECK_ISOLATED, pkg, null)
+                                } catch (_: Throwable) {}
+                            }
                         }
                     }
                 }
@@ -292,6 +305,14 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             return
         }
 
+        attachAllIsolationHooksIfNeeded(lpparam, pkg, rule)
+    }
+
+    private fun attachAllIsolationHooksIfNeeded(
+        lpparam: XC_LoadPackage.LoadPackageParam,
+        pkg: String,
+        rule: IsolationRuleManager.AppRule
+    ) {
         if (!storageHooksAttachedInProcess.compareAndSet(false, true)) {
             return
         }
@@ -307,12 +328,12 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             attachFileHooks(lpparam, pkg, rule)
             attachLowLevelOsHooks(lpparam, pkg, rule)
             attachEnvironmentHooks(lpparam, pkg, rule)
-            // Asynchronously notify Hollow Mount provider so RootStorageShield prepares
-            // this app's sandbox permissions and rules.
-            copyExecutor.execute {
-                try {
-                    callProvider(IsoVaultConfigProvider.METHOD_CHECK_ISOLATED, pkg, null)
-                } catch (_: Throwable) {}
+            if (resolveActiveContext() != null) {
+                copyExecutor.execute {
+                    try {
+                        callProvider(IsoVaultConfigProvider.METHOD_CHECK_ISOLATED, pkg, null)
+                    } catch (_: Throwable) {}
+                }
             }
         } catch (t: Throwable) {
             XposedBridge.log("[IsoVault] Error attaching hooks to $pkg: ${t.message}")
@@ -416,7 +437,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 val picker = if (allowPicker) PickerPolicy.ALLOW else PickerPolicy.BLOCK
                 cachedRuleAuthoritative = true
                 return IsolationRuleManager.AppRule(pkg, isolated, mode, pollution, whitelist, picker)
-            } else {
+            } else if (prefs.all.isNotEmpty()) {
                 // Shared preferences reloaded cleanly and app is not configured in Hollow Mount
                 cachedRuleAuthoritative = true
                 return IsolationRuleManager.AppRule(
@@ -2168,7 +2189,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             try {
                                 val redirected = redirectPathForApp(pkg, full, initialRule)
                                 if (redirected != full) {
-                                    param.args[0] = redirected.substringBeforeLast('/')
+                                    param.args[0] = redirected.substringBeforeLast('/').ifEmpty { "/" }
                                     param.args[1] = redirected.substringAfterLast('/')
                                 }
                             } finally {
@@ -2197,7 +2218,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             if (shouldInterceptPath(pkg, full)) {
                                 val redirected = redirectPathForApp(pkg, full, initialRule)
                                 if (redirected != full) {
-                                    param.args[0] = File(redirected.substringBeforeLast('/'))
+                                    param.args[0] = File(redirected.substringBeforeLast('/').ifEmpty { "/" })
                                     param.args[1] = redirected.substringAfterLast('/')
                                 }
                             }
@@ -2221,7 +2242,11 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         val rule = resolveRuleForPackage(pkg)
                         if (rule.isIsolated && !isWhitelisted(path, rule.whitelistedFolders)) {
                             val sandboxRoot = getOrCreateSandboxRoot(pkg)
-                            val sandboxDir = resolveSandboxTargetForPath(sandboxRoot, path)
+                            val sandboxDir = try {
+                                resolveSandboxTargetForPath(sandboxRoot, path)
+                            } catch (_: Throwable) {
+                                sandboxRoot
+                            }
                             val relative = relativeToSandbox(sandboxRoot, sandboxDir)
                             if (rule.mode == IsolationMode.FAKE_EMPTY && isMediaRelativeFolder(relative)) {
                                 param.result = emptyArray<String>()
@@ -2238,6 +2263,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 rawNames
                             }
                         }
+                    } catch (_: Throwable) {
                     } finally {
                         isHandlingHook.set(false)
                     }
@@ -2257,7 +2283,11 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         val rule = resolveRuleForPackage(pkg)
                         if (rule.isIsolated && !isWhitelisted(path, rule.whitelistedFolders)) {
                             val sandboxRoot = getOrCreateSandboxRoot(pkg)
-                            val sandboxDir = resolveSandboxTargetForPath(sandboxRoot, path)
+                            val sandboxDir = try {
+                                resolveSandboxTargetForPath(sandboxRoot, path)
+                            } catch (_: Throwable) {
+                                sandboxRoot
+                            }
                             val relative = relativeToSandbox(sandboxRoot, sandboxDir)
                             if (rule.mode == IsolationMode.FAKE_EMPTY && isMediaRelativeFolder(relative)) {
                                 param.result = emptyArray<File>()
@@ -2276,6 +2306,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 else -> files
                             }
                         }
+                    } catch (_: Throwable) {
                     } finally {
                         isHandlingHook.set(false)
                     }
@@ -2576,15 +2607,6 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val rule = resolveRuleForPackage(pkg)
                     if (!rule.isIsolated || isWhitelisted(path, rule.whitelistedFolders)) return
                     val isIoBridge = param.method.declaringClass.name.contains("IoBridge")
-                    if (rule.blockRootPollution && IsolationRuleManager.isRootPollution(path)) {
-                        param.throwable = if (isIoBridge) {
-                            FileNotFoundException("Blocked root pollution: $path")
-                        } else {
-                            android.system.ErrnoException("open", android.system.OsConstants.EACCES)
-                        }
-                        return
-                    }
-
                     val flags = param.args.getOrNull(1) as? Int ?: 0
                     val isWrite = (flags and (
                         android.system.OsConstants.O_WRONLY or
@@ -2604,7 +2626,12 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
                     val sandboxRoot = getOrCreateSandboxRoot(pkg)
                     val targetFile = try {
-                        resolveSandboxTargetForPath(sandboxRoot, path)
+                        if (rule.blockRootPollution && IsolationRuleManager.isRootPollution(path)) {
+                            val rel = IsolationRuleManager.extractRelative(path).ifEmpty { "quarantined" }
+                            IsolationRuleManager.resolveSafeChild(sandboxRoot, ".quarantine/$rel")
+                        } else {
+                            resolveSandboxTargetForPath(sandboxRoot, path)
+                        }
                     } catch (se: SecurityException) {
                         param.throwable = if (isIoBridge) {
                             FileNotFoundException(se.message)
@@ -2972,23 +2999,31 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             }
             XposedBridge.hookAllMethods(blockGuardOsClass, "readlink", readlinkHook)
             XposedBridge.hookAllMethods(android.system.Os::class.java, "readlink", readlinkHook)
-        } catch (_: Throwable) {}
 
-        // Ensure StatFs never fails on virtual sandbox paths (prevents WhatsApp "Free up space" / "Storage unavailable" errors)
-        try {
-            XposedHelpers.findAndHookConstructor(
-                StatFs::class.java,
-                String::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (isHandlingHook.get() == true) return
-                        val rawPath = param.args.firstOrNull() as? String ?: return
-                        if (isSandboxOrInterceptedPath(pkg, rawPath)) {
-                            param.args[0] = "/storage/emulated/0"
-                        }
+            // Virtualize statvfs so StatFs / File.getUsableSpace / File.getFreeSpace never fail with ENOENT on uncreated sandbox subdirectories
+            val statvfsHook = object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val rawPath = param.args.firstOrNull() as? String ?: return
+                    if (isSandboxOrInterceptedPath(pkg, rawPath)) {
+                        param.args[0] = "/storage/emulated/0"
                     }
                 }
-            )
+            }
+            XposedBridge.hookAllMethods(blockGuardOsClass, "statvfs", statvfsHook)
+        } catch (_: Throwable) {}
+
+        // Ensure StatFs and StatFs.restat never fail on virtual sandbox paths (prevents WhatsApp & NagramXF storage errors)
+        val statFsPathHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val rawPath = param.args.firstOrNull() as? String ?: return
+                if (isSandboxOrInterceptedPath(pkg, rawPath)) {
+                    param.args[0] = "/storage/emulated/0"
+                }
+            }
+        }
+        try {
+            XposedHelpers.findAndHookConstructor(StatFs::class.java, String::class.java, statFsPathHook)
+            XposedHelpers.findAndHookMethod(StatFs::class.java, "restat", String::class.java, statFsPathHook)
         } catch (_: Throwable) {}
     }
 
@@ -3039,9 +3074,22 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         try {
                             if (isWhitelisted(type, rule.whitelistedFolders)) return
                             val cleanType = IsolationRuleManager.sanitizeRelative(type).ifEmpty { "Files" }
-                            val subDir = IsolationRuleManager.resolveSafeChild(getOrCreateSandboxRoot(pkg), cleanType)
+                            val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                            val subDir = try {
+                                IsolationRuleManager.resolveSafeChild(sandboxRoot, cleanType)
+                            } catch (_: Throwable) {
+                                File(sandboxRoot, cleanType)
+                            }
                             if (rule.mode != IsolationMode.READ_ONLY && !subDir.exists()) {
-                                try { subDir.mkdirs() } catch (_: Throwable) {}
+                                try {
+                                    if (!subDir.mkdirs()) {
+                                        callProvider(
+                                            IsoVaultConfigProvider.METHOD_MKDIR_SANDBOX,
+                                            pkg,
+                                            Bundle().apply { putString("rel", cleanType) }
+                                        )
+                                    }
+                                } catch (_: Throwable) {}
                             }
                             param.result = subDir
                         } finally {
@@ -3052,7 +3100,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             )
         } catch (_: Throwable) {}
 
-        // Always report external storage as MEDIA_MOUNTED so WhatsApp & Snapchat never complain about unmounted SD card
+        // Always report external storage as MEDIA_MOUNTED so WhatsApp, NagramXF & Snapchat never complain about unmounted SD card
         val mountedStateHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val rule = resolveRuleForPackage(pkg)
@@ -3084,10 +3132,44 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             XposedBridge.hookAllMethods(Environment::class.java, "isExternalStorageRemovable", removableFalseHook)
         } catch (_: Throwable) {}
 
-        // Redirect Context.getExternalMediaDirs() -> sandboxRoot/Android/media/<pkg> so WhatsApp & Telegram
+        // Preserve app-private external dirs (/storage/emulated/0/Android/data/<pkg>/files & cache, /Android/obb/<pkg>)
+        // so ContextImpl.ensureExternalDirsExistOrFilter never passes /data/local/... to StorageManager.mkdirs()
+        // and NagramXF's EnvUtil.rootDirectories / availableDirectories[2] always receive valid non-null paths.
+        val passthroughAppDirsHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val prev = isHandlingHook.get() == true
+                param.setObjectExtra("prev_handling", prev)
+                isHandlingHook.set(true)
+            }
+
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val prev = param.getObjectExtra("prev_handling") as? Boolean ?: false
+                isHandlingHook.set(prev)
+            }
+        }
+        val appPrivateDirMethods = listOf(
+            "getExternalFilesDir",
+            "getExternalFilesDirs",
+            "getExternalCacheDir",
+            "getExternalCacheDirs",
+            "getObbDir",
+            "getObbDirs"
+        )
+        try {
+            val contextImplClass = XposedHelpers.findClass("android.app.ContextImpl", lpparam.classLoader)
+            for (m in appPrivateDirMethods) {
+                try { XposedBridge.hookAllMethods(contextImplClass, m, passthroughAppDirsHook) } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {}
+        for (m in appPrivateDirMethods) {
+            try { XposedBridge.hookAllMethods(android.content.ContextWrapper::class.java, m, passthroughAppDirsHook) } catch (_: Throwable) {}
+        }
+
+        // Redirect Context.getExternalMediaDirs() -> sandboxRoot/Android/media/<pkg> in beforeHookedMethod
+        // so ContextImpl never invokes StorageManager.mkdirs() on /data/local/... and WhatsApp & Telegram
         // always write their Android/media/<pkg> tree into the isolated vault drive.
         val externalMediaDirsHook = object : XC_MethodHook() {
-            override fun afterHookedMethod(param: MethodHookParam) {
+            override fun beforeHookedMethod(param: MethodHookParam) {
                 if (isHandlingHook.get() == true) return
                 if (isVolumeMounted()) return
                 isHandlingHook.set(true)
@@ -3095,11 +3177,23 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val rule = resolveRuleForPackage(pkg)
                     if (!rule.isIsolated) return
                     val sandboxRoot = getOrCreateSandboxRoot(pkg)
-                    val mediaDir = IsolationRuleManager.resolveSafeChild(sandboxRoot, "Android/media/$pkg")
+                    val relMedia = "Android/media/$pkg"
+                    val mediaDir = try {
+                        IsolationRuleManager.resolveSafeChild(sandboxRoot, relMedia)
+                    } catch (_: Throwable) {
+                        File(sandboxRoot, relMedia)
+                    }
                     if (rule.mode != IsolationMode.READ_ONLY && !mediaDir.exists()) {
                         try {
-                            mediaDir.mkdirs()
-                            IsolationRuleManager.makeWorldAccessibleInVault(mediaDir, sandboxRoot)
+                            if (mediaDir.mkdirs()) {
+                                IsolationRuleManager.makeWorldAccessibleInVault(mediaDir, sandboxRoot)
+                            } else {
+                                callProvider(
+                                    IsoVaultConfigProvider.METHOD_MKDIR_SANDBOX,
+                                    pkg,
+                                    Bundle().apply { putString("rel", relMedia) }
+                                )
+                            }
                         } catch (_: Throwable) {}
                     }
                     param.result = arrayOf(mediaDir)
@@ -3162,8 +3256,8 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     /**
-     * Resolves and initializes the app-private bind-mounted drive root
-     * (`/storage/emulated/0/Android/data/<pkg>/files/.HollowMount/...`) for [pkg]
+     * Resolves and initializes the canonical drive root
+     * (`/data/local/<folderName>/Hollow_Drive` or `/data/local/<folderName>/Drives/<pkg>`) for [pkg]
      * based on its active [IsolationMode].
      */
     private fun getOrCreateSandboxRoot(pkg: String): File {
@@ -3185,16 +3279,22 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             return originalPath
         }
 
-        if (rule.blockRootPollution && IsolationRuleManager.isRootPollution(norm)) {
-            return "/dev/null"
-        }
-
         val relative = IsolationRuleManager.extractRelative(norm)
         val sandboxRoot = getOrCreateSandboxRoot(pkg)
+
+        if (rule.blockRootPollution && IsolationRuleManager.isRootPollution(norm)) {
+            val cleanRel = relative.ifEmpty { "quarantined" }
+            return try {
+                IsolationRuleManager.resolveSafeChild(sandboxRoot, ".quarantine/$cleanRel").absolutePath
+            } catch (_: Throwable) {
+                File(sandboxRoot, ".quarantine/$cleanRel").absolutePath
+            }
+        }
+
         val targetFile = try {
             IsolationRuleManager.resolveSafeChild(sandboxRoot, relative)
         } catch (_: SecurityException) {
-            return "/dev/null"
+            return sandboxRoot.absolutePath
         }
 
         return targetFile.absolutePath

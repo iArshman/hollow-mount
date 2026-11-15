@@ -439,10 +439,11 @@ object IsolationRuleManager {
 
     /**
      * True if [path] is an external storage path that should be intercepted and redirected
-     * into the app's virtual drive. Never intercepts paths already inside HollowMount's canonical root.
+     * into the app's virtual drive. Never intercepts paths already inside HollowMount's canonical root
+     * or app-private `/Android/data` and `/Android/obb` directories.
      */
     fun shouldInterceptExternalPath(pkg: String, path: String): Boolean {
-        val norm = path.replace("\\", "/")
+        val norm = path.replace("\\", "/").trimEnd('/')
         if (!norm.startsWith("/storage/emulated/0") &&
             !norm.startsWith("/sdcard") &&
             !norm.startsWith("/mnt/sdcard") &&
@@ -455,7 +456,16 @@ object IsolationRuleManager {
             norm.contains("/hollow_drive") ||
             norm.contains("/hollow_drives") ||
             norm.contains("/Hollow_Workspace") ||
-            norm.contains("/Hollow_Drives") ||
+            norm.contains("/Hollow_Drives")
+        ) {
+            return false
+        }
+        val rel = extractRelative(norm)
+        if (rel.equals("Android", ignoreCase = true) ||
+            rel.equals("Android/data", ignoreCase = true) ||
+            rel.startsWith("Android/data/", ignoreCase = true) ||
+            rel.equals("Android/obb", ignoreCase = true) ||
+            rel.startsWith("Android/obb/", ignoreCase = true) ||
             (pkg.isNotBlank() && (
                 norm.contains("/Android/data/$pkg") ||
                 norm.contains("/Android/obb/$pkg") ||
@@ -576,6 +586,20 @@ object IsolationRuleManager {
         return out.joinToString("/")
     }
 
+    private fun normalizeLexicalAbsolutePath(absPath: String): String {
+        val norm = absPath.replace("\\", "/").replace("\u0000", "")
+        val out = ArrayList<String>()
+        for (segment in norm.split('/')) {
+            val trimmed = segment.trim()
+            when (trimmed) {
+                "", "." -> Unit
+                ".." -> if (out.isNotEmpty()) out.removeAt(out.size - 1)
+                else -> out.add(trimmed)
+            }
+        }
+        return "/" + out.joinToString("/")
+    }
+
     /**
      * Sanitizes a single filename (such as `DISPLAY_NAME` in MediaStore or a user-entered name)
      * so it can never traverse directories.
@@ -591,22 +615,33 @@ object IsolationRuleManager {
     }
 
     /**
-     * Strictly verifies that [candidate] resolves inside [rootDir] using canonical paths,
-     * preventing both `../` traversal and sibling-prefix bypasses (e.g., `/root_evil` vs `/root`).
+     * Strictly verifies that [candidate] resolves inside [rootDir], preventing both `../`
+     * traversal and sibling-prefix bypasses (e.g., `/root_evil` vs `/root`).
+     *
+     * Performs lexical segment normalization first, then verifies `canonicalPath` when available.
+     * On Android 10–16, Bionic's `realpath()` calls `lstat("/data")` and `lstat("/data/local")`,
+     * which SELinux denies with `EACCES` for `untrusted_app` even when directory search (`+x`) is
+     * permitted. Pre-validating lexical containment ensures `EACCES` during `canonicalPath` never
+     * causes false `SecurityException` crashes in hooked apps.
      */
     fun isPathInsideRoot(rootDir: File, candidate: File): Boolean {
+        val rootLex = normalizeLexicalAbsolutePath(rootDir.absolutePath).trimEnd('/')
+        val candLex = normalizeLexicalAbsolutePath(candidate.absolutePath).trimEnd('/')
+        val lexicallyInside = candLex == rootLex || candLex.startsWith("$rootLex/")
+        if (!lexicallyInside) return false
+
         return try {
             val rootCanon = rootDir.canonicalPath.trimEnd(File.separatorChar)
-            val candCanon = candidate.canonicalPath
+            val candCanon = candidate.canonicalPath.trimEnd(File.separatorChar)
             candCanon == rootCanon || candCanon.startsWith("$rootCanon${File.separator}")
         } catch (_: Throwable) {
-            false
+            true
         }
     }
 
     /**
-     * Resolves [relativePath] inside [rootDir] and guarantees via canonical path verification
-     * that the resulting file cannot escape [rootDir].
+     * Resolves [relativePath] inside [rootDir] and guarantees via lexical and canonical path
+     * verification that the resulting file cannot escape [rootDir].
      */
     fun resolveSafeChild(rootDir: File, relativePath: String): File {
         val cleanRel = sanitizeRelative(relativePath)

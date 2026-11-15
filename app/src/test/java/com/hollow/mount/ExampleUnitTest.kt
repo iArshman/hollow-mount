@@ -282,6 +282,10 @@ class ExampleUnitTest {
     fun shouldInterceptExternalPathIgnoresCanonicalHollowMountRoots() {
         assertTrue(IsolationRuleManager.shouldInterceptExternalPath("com.whatsapp", "/storage/emulated/0/DCIM/Camera/IMG_001.jpg"))
         assertTrue(IsolationRuleManager.shouldInterceptExternalPath("com.whatsapp", "/sdcard/Pictures/Screenshots/shot.png"))
+        assertTrue(
+            "NagramXF shared Telegram media folder must be intercepted into isolated vault",
+            IsolationRuleManager.shouldInterceptExternalPath("nu.gpu.nagram", "/storage/emulated/0/Telegram")
+        )
         assertFalse(
             "Canonical .HollowMount path must not be re-intercepted",
             IsolationRuleManager.shouldInterceptExternalPath(
@@ -302,6 +306,23 @@ class ExampleUnitTest {
                 "com.whatsapp",
                 "/storage/emulated/0/Android/data/com.whatsapp/files/log.txt"
             )
+        )
+        // Verify NagramXF / Environment.buildPath step-by-step intermediate segments are never intercepted
+        assertFalse(
+            "Intermediate /storage/emulated/0/Android segment must not be intercepted",
+            IsolationRuleManager.shouldInterceptExternalPath("nu.gpu.nagram", "/storage/emulated/0/Android")
+        )
+        assertFalse(
+            "Intermediate /storage/emulated/0/Android/data segment must not be intercepted",
+            IsolationRuleManager.shouldInterceptExternalPath("nu.gpu.nagram", "/storage/emulated/0/Android/data")
+        )
+        assertFalse(
+            "NagramXF external files dir must not be intercepted",
+            IsolationRuleManager.shouldInterceptExternalPath("nu.gpu.nagram", "/storage/emulated/0/Android/data/nu.gpu.nagram/files")
+        )
+        assertFalse(
+            "NagramXF external cache dir must not be intercepted",
+            IsolationRuleManager.shouldInterceptExternalPath("nu.gpu.nagram", "/storage/emulated/0/Android/data/nu.gpu.nagram/cache")
         )
     }
 
