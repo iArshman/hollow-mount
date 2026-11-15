@@ -217,7 +217,138 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 File(context.filesDir, "$folderName/Drives/${IsolationRuleManager.sanitizePackageName(packageName)}").apply { mkdirs() }
             }
         }
+
+        fun resolveImportedFileName(resolver: android.content.ContentResolver, uri: Uri): String {
+            val queriedName = try {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            val mime = try { resolver.getType(uri)?.lowercase() } catch (_: Throwable) { null }
+            val extFromMime = mapMimeToExtension(mime)
+
+            val rawSegment = queriedName
+                ?.substringAfterLast('/')
+                ?.substringAfterLast(':')
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: uri.lastPathSegment
+                    ?.substringAfterLast('/')
+                    ?.substringAfterLast(':')
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                ?: "imported_${System.currentTimeMillis()}"
+
+            val cleaned = IsolationRuleManager.sanitizeFileName(rawSegment, "imported_${System.currentTimeMillis()}")
+            val existingExt = if (cleaned.contains('.')) cleaned.substringAfterLast('.', "").lowercase() else ""
+            val hasValidExtension = existingExt.length in 2..5 && existingExt.any { it.isLetter() }
+
+            return if (hasValidExtension) {
+                cleaned
+            } else if (!extFromMime.isNullOrBlank()) {
+                "${cleaned.trimEnd('.')}.$extFromMime"
+            } else {
+                cleaned
+            }
+        }
+
+        fun mapMimeToExtension(mime: String?): String? {
+            if (mime.isNullOrBlank()) return null
+            return when (mime.lowercase()) {
+                "image/jpeg", "image/jpg" -> "jpg"
+                "image/png" -> "png"
+                "image/webp" -> "webp"
+                "image/gif" -> "gif"
+                "image/heic" -> "heic"
+                "image/heif" -> "heif"
+                "image/avif" -> "avif"
+                "image/bmp" -> "bmp"
+                "image/svg+xml" -> "svg"
+                "video/mp4" -> "mp4"
+                "video/x-matroska" -> "mkv"
+                "video/quicktime" -> "mov"
+                "video/webm" -> "webm"
+                "video/3gpp" -> "3gp"
+                "video/x-msvideo", "video/avi" -> "avi"
+                "audio/mpeg", "audio/mp3" -> "mp3"
+                "audio/mp4", "audio/x-m4a" -> "m4a"
+                "audio/ogg", "application/ogg" -> "ogg"
+                "audio/opus" -> "opus"
+                "audio/x-wav", "audio/wav" -> "wav"
+                "audio/flac" -> "flac"
+                "audio/aac" -> "aac"
+                "audio/amr" -> "amr"
+                "application/pdf" -> "pdf"
+                "application/zip", "application/x-zip-compressed" -> "zip"
+                "application/vnd.rar", "application/x-rar-compressed" -> "rar"
+                "application/x-7z-compressed" -> "7z"
+                "application/vnd.android.package-archive" -> "apk"
+                "text/plain" -> "txt"
+                "text/csv" -> "csv"
+                "application/json" -> "json"
+                "text/xml", "application/xml" -> "xml"
+                "application/msword" -> "doc"
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+                "application/vnd.ms-excel" -> "xls"
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+                "application/vnd.ms-powerpoint" -> "ppt"
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
+                "text/x-vcard", "text/vcard" -> "vcf"
+                else -> android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+            }
+        }
+
+        fun ensureExtensionMatchesHeaderIfNeeded(file: File, declaredMime: String? = null): File {
+            if (!file.exists() || !file.isFile) return file
+            val ext = file.extension.lowercase()
+            if (ext.length in 2..5 && ext.any { it.isLetter() } && ext != "bin" && ext != "dat") {
+                return file
+            }
+            val detectedExt = mapMimeToExtension(declaredMime) ?: sniffHeaderExtension(file) ?: return file
+            val baseName = file.nameWithoutExtension.ifBlank { "imported_${System.currentTimeMillis()}" }
+            val parent = file.parentFile ?: return file
+            var renamed = File(parent, "$baseName.$detectedExt")
+            var idx = 1
+            while (renamed.exists() && renamed.absolutePath != file.absolutePath) {
+                renamed = File(parent, "${baseName}_$idx.$detectedExt")
+                idx++
+            }
+            return if (file.renameTo(renamed)) renamed else file
+        }
+
+        private fun sniffHeaderExtension(file: File): String? {
+            return try {
+                val header = ByteArray(16)
+                val read = FileInputStream(file).use { it.read(header) }
+                if (read < 4) return null
+                val b0 = header[0].toInt() and 0xFF
+                val b1 = header[1].toInt() and 0xFF
+                val b2 = header[2].toInt() and 0xFF
+                val b3 = header[3].toInt() and 0xFF
+                when {
+                    b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF -> "jpg"
+                    b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47 -> "png"
+                    b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38 -> "gif"
+                    b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 && read >= 12 &&
+                        header[8] == 'W'.code.toByte() && header[9] == 'E'.code.toByte() -> "webp"
+                    read >= 8 && header[4] == 'f'.code.toByte() && header[5] == 't'.code.toByte() &&
+                        header[6] == 'y'.code.toByte() && header[7] == 'p'.code.toByte() -> "mp4"
+                    b0 == 0x1A && b1 == 0x45 && b2 == 0xDF && b3 == 0xA3 -> "mkv"
+                    (b0 == 0x49 && b1 == 0x44 && b2 == 0x33) || (b0 == 0xFF && (b1 and 0xE0) == 0xE0) -> "mp3"
+                    b0 == 0x4F && b1 == 0x67 && b2 == 0x67 && b3 == 0x53 -> "ogg"
+                    b0 == 0x25 && b1 == 0x50 && b2 == 0x44 && b3 == 0x46 -> "pdf"
+                    b0 == 0x50 && b1 == 0x4B && b2 == 0x03 && b3 == 0x04 -> "zip"
+                    else -> null
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
     }
+
+    private val thumbCache = object : android.util.LruCache<String, android.graphics.Bitmap>(96) {}
 
     private val _uiState = MutableStateFlow(
         FileManagerUiState(
@@ -567,7 +698,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun pasteClipboardHere() {
         val state = _uiState.value
-        val destDir = File(state.currentPath)
+        val destDir = File(state.currentPath).apply { mkdirs() }
         val sources = state.clipboardPaths.map { File(it) }.filter { it.exists() }
         if (sources.isEmpty()) return
 
@@ -576,7 +707,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             var processed = 0
             for (src in sources) {
                 try {
-                    if (src.isDirectory && destDir.canonicalPath.startsWith(src.canonicalPath)) {
+                    if (src.isDirectory && IsolationRuleManager.isPathInsideRoot(src, destDir)) {
                         _notice.value = "Cannot copy/move a folder into itself."
                         continue
                     }
@@ -586,12 +717,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     } else {
                         src.copyTo(target, overwrite = false)
                     }
+                    IsolationRuleManager.makeWorldAccessibleInVault(target)
                     if (state.clipboardMode == ClipboardMode.CUT) {
                         src.deleteRecursively()
                     }
                     processed++
                 } catch (_: Exception) {
                 }
+            }
+            if (processed > 0 && IsolationRuleManager.isVaultPath(destDir.absolutePath)) {
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
             }
             val verb = if (state.clipboardMode == ClipboardMode.CUT) "Moved" else "Pasted"
             _uiState.update {
@@ -604,6 +739,132 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             refreshDirectory()
             refreshStorageBreakdown()
         }
+    }
+
+    /**
+     * Directly copies or moves files/folders from Phone Storage (or any folder) into Hollow Drive's
+     * appropriate media/document subfolders and repairs SELinux/DAC permissions so WhatsApp and
+     * isolated apps can immediately access them.
+     */
+    fun copyEntriesToHollowDrive(paths: List<String>, move: Boolean = false) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isLoading = true) }
+            val hollowRoot = workspaceRoot.apply { mkdirs() }
+            var processed = 0
+            for (p in paths) {
+                try {
+                    val src = File(p)
+                    if (!src.exists()) continue
+                    val targetFolder = if (src.isDirectory) {
+                        hollowRoot
+                    } else {
+                        val sub = when (categorizeFile(src)) {
+                            FileCategory.IMAGE -> "Pictures"
+                            FileCategory.VIDEO -> "Movies"
+                            FileCategory.AUDIO -> "Music"
+                            else -> "Download"
+                        }
+                        File(hollowRoot, sub).apply { mkdirs() }
+                    }
+                    val dst = uniqueDestination(targetFolder, src.name)
+                    if (src.isDirectory) {
+                        src.copyRecursively(dst, overwrite = false)
+                    } else {
+                        src.copyTo(dst, overwrite = false)
+                    }
+                    IsolationRuleManager.makeWorldAccessibleInVault(dst, hollowRoot)
+                    if (move) {
+                        src.deleteRecursively()
+                    }
+                    processed++
+                } catch (_: Exception) {
+                }
+            }
+            if (processed > 0) {
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+            }
+            val verb = if (move) "Moved" else "Copied"
+            _uiState.update { it.copy(selectedPaths = emptySet(), isLoading = false) }
+            _notice.value = "$verb $processed item(s) to Hollow Drive."
+            refreshDirectory()
+            refreshStorageBreakdown()
+        }
+    }
+
+    suspend fun loadEntryThumbnail(entry: FileEntryItem, maxSidePx: Int = 192): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        if (entry.isDirectory) return@withContext null
+        val cacheKey = "${entry.path}|${entry.lastModified}|$maxSidePx"
+        thumbCache.get(cacheKey)?.let { return@withContext it }
+
+        val file = File(entry.path)
+        if (!file.exists() || !file.canRead()) return@withContext null
+
+        val bmp: android.graphics.Bitmap? = try {
+            when (entry.category) {
+                FileCategory.IMAGE -> {
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    var sample = 1
+                    while ((bounds.outWidth / sample) > maxSidePx * 2 || (bounds.outHeight / sample) > maxSidePx * 2) {
+                        sample *= 2
+                    }
+                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                    android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+                }
+                FileCategory.VIDEO -> {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        try {
+                            android.media.ThumbnailUtils.createVideoThumbnail(
+                                file,
+                                android.util.Size(maxSidePx, maxSidePx),
+                                null
+                            )
+                        } catch (_: Throwable) { null }
+                    } else {
+                        null
+                    } ?: run {
+                        val retriever = android.media.MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(file.absolutePath)
+                            retriever.getFrameAtTime(1000000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                ?: retriever.getFrameAtTime()
+                        } catch (_: Throwable) {
+                            null
+                        } finally {
+                            try { retriever.release() } catch (_: Throwable) {}
+                        }
+                    }
+                }
+                FileCategory.APK -> {
+                    val pm = ctx.packageManager
+                    val pkgInfo = pm.getPackageArchiveInfo(file.absolutePath, 0)
+                    val appInfo = pkgInfo?.applicationInfo
+                    if (appInfo != null) {
+                        appInfo.sourceDir = file.absolutePath
+                        appInfo.publicSourceDir = file.absolutePath
+                        val drawable = appInfo.loadIcon(pm)
+                        val out = android.graphics.Bitmap.createBitmap(
+                            maxSidePx.coerceAtMost(128),
+                            maxSidePx.coerceAtMost(128),
+                            android.graphics.Bitmap.Config.ARGB_8888
+                        )
+                        val canvas = android.graphics.Canvas(out)
+                        drawable.setBounds(0, 0, canvas.width, canvas.height)
+                        drawable.draw(canvas)
+                        out
+                    } else null
+                }
+                else -> null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+
+        if (bmp != null) {
+            thumbCache.put(cacheKey, bmp)
+        }
+        bmp
     }
 
     // ---- Directory Listing & Storage Analyzer ----------------------------------------------
@@ -842,6 +1103,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             }
             if (target.mkdirs()) {
                 IsolationRuleManager.makeWorldAccessibleInVault(target)
+                if (IsolationRuleManager.isVaultPath(target.absolutePath)) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                }
                 _notice.value = "Created folder '$clean'."
                 refreshDirectory()
             } else {
@@ -859,6 +1123,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 val target = uniqueDestination(parentDir, clean)
                 target.writeText(content, Charsets.UTF_8)
                 IsolationRuleManager.makeWorldAccessibleInVault(target)
+                if (IsolationRuleManager.isVaultPath(target.absolutePath)) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                }
                 _notice.value = "Saved ${target.name}."
                 refreshDirectory()
                 refreshStorageBreakdown()
@@ -873,6 +1140,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             try {
                 val file = File(path)
                 file.writeText(newContent, Charsets.UTF_8)
+                IsolationRuleManager.makeWorldAccessibleInVault(file)
+                if (IsolationRuleManager.isVaultPath(file.absolutePath)) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                }
                 _notice.value = "Saved changes to ${file.name}."
                 refreshDirectory()
                 refreshStorageBreakdown()
@@ -911,6 +1182,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 return@launch
             }
             if (src.renameTo(dst)) {
+                IsolationRuleManager.makeWorldAccessibleInVault(dst)
+                if (IsolationRuleManager.isVaultPath(dst.absolutePath)) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                }
                 _notice.value = "Renamed to '$clean'."
                 refreshDirectory()
             } else {
@@ -932,6 +1207,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     src.copyRecursively(dst, overwrite = false)
                 } else {
                     src.copyTo(dst, overwrite = false)
+                }
+                IsolationRuleManager.makeWorldAccessibleInVault(dst)
+                if (IsolationRuleManager.isVaultPath(dst.absolutePath)) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
                 }
                 _notice.value = "Duplicated as ${dst.name}."
                 refreshDirectory()
@@ -957,30 +1236,67 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun importExternalUrisHere(uris: List<Uri>) {
+    fun importExternalUrisHere(uris: List<Uri>, fromBrowseHome: Boolean = false) {
         if (uris.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val destDir = File(_uiState.value.currentPath).apply { mkdirs() }
-            IsolationRuleManager.makeWorldAccessibleInVault(destDir)
+            _uiState.update { it.copy(isLoading = true) }
+            val hollowRoot = workspaceRoot.apply { mkdirs() }
+            if (fromBrowseHome) {
+                val customTitle = isoApp?.settingsRepository?.settings?.value?.customDriveName
+                    ?.removePrefix(".")?.ifBlank { "Hollow Drive" } ?: "Hollow Drive"
+                _uiState.update {
+                    it.copy(
+                        activeRoot = StorageRootType.WORKSPACE,
+                        activeSeparateDrivePkg = null,
+                        activeDriveTitle = customTitle,
+                        activeCategoryFilter = null,
+                        rootPath = hollowRoot.absolutePath,
+                        currentPath = hollowRoot.absolutePath,
+                        selectedPaths = emptySet(),
+                        searchQuery = ""
+                    )
+                }
+            }
+            val baseDestDir = if (fromBrowseHome) hollowRoot else File(_uiState.value.currentPath).apply { mkdirs() }
+            IsolationRuleManager.makeWorldAccessibleInVault(baseDestDir)
             var count = 0
+            var lastFolderUsed: File = baseDestDir
+            val resolver = ctx.contentResolver
+
             for (uri in uris) {
                 try {
-                    val resolver = ctx.contentResolver
-                    val queriedName = resolver.query(
-                        uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
-                    )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-                    val name = (queriedName?.takeIf { it.isNotBlank() } ?: "imported_${System.currentTimeMillis()}")
-                        .substringAfterLast('/')
-                    val dst = uniqueDestination(destDir, name)
+                    val resolvedName = resolveImportedFileName(resolver, uri)
+                    val declaredMime = try { resolver.getType(uri) } catch (_: Throwable) { null }
+                    val targetFolder = if (fromBrowseHome || baseDestDir.absolutePath == hollowRoot.absolutePath) {
+                        val tempCategory = categorizeFile(File(resolvedName))
+                        val subName = when {
+                            tempCategory == FileCategory.IMAGE || declaredMime?.startsWith("image/") == true -> "Pictures"
+                            tempCategory == FileCategory.VIDEO || declaredMime?.startsWith("video/") == true -> "Movies"
+                            tempCategory == FileCategory.AUDIO || declaredMime?.startsWith("audio/") == true -> "Music"
+                            else -> "Download"
+                        }
+                        File(hollowRoot, subName).apply { mkdirs() }
+                    } else {
+                        baseDestDir
+                    }
+                    IsolationRuleManager.makeWorldAccessibleInVault(targetFolder)
+                    val initialDst = uniqueDestination(targetFolder, resolvedName)
                     resolver.openInputStream(uri)?.use { input ->
-                        FileOutputStream(dst).use { out -> input.copyTo(out) }
-                        IsolationRuleManager.makeWorldAccessibleInVault(dst)
+                        FileOutputStream(initialDst).use { out -> input.copyTo(out) }
+                        val finalDst = ensureExtensionMatchesHeaderIfNeeded(initialDst, declaredMime)
+                        IsolationRuleManager.makeWorldAccessibleInVault(finalDst)
+                        lastFolderUsed = finalDst.parentFile ?: targetFolder
                         count++
                     }
                 } catch (_: Exception) {
                 }
             }
-            _notice.value = "Imported $count file(s) into ${destDir.name}."
+
+            if (count > 0 && IsolationRuleManager.isVaultPath(baseDestDir.absolutePath)) {
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+            }
+            _uiState.update { it.copy(isLoading = false) }
+            _notice.value = "Imported $count file(s) into ${lastFolderUsed.name}."
             refreshDirectory()
             refreshStorageBreakdown()
         }
@@ -990,10 +1306,27 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
      * Recursively imports an external folder selected via ActivityResultContracts.OpenDocumentTree()
      * into the current Hollow workspace directory.
      */
-    fun importExternalFolderHere(treeUri: Uri) {
+    fun importExternalFolderHere(treeUri: Uri, fromBrowseHome: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isLoading = true) }
             try {
+                val hollowRoot = workspaceRoot.apply { mkdirs() }
+                if (fromBrowseHome) {
+                    val customTitle = isoApp?.settingsRepository?.settings?.value?.customDriveName
+                        ?.removePrefix(".")?.ifBlank { "Hollow Drive" } ?: "Hollow Drive"
+                    _uiState.update {
+                        it.copy(
+                            activeRoot = StorageRootType.WORKSPACE,
+                            activeSeparateDrivePkg = null,
+                            activeDriveTitle = customTitle,
+                            activeCategoryFilter = null,
+                            rootPath = hollowRoot.absolutePath,
+                            currentPath = hollowRoot.absolutePath,
+                            selectedPaths = emptySet(),
+                            searchQuery = ""
+                        )
+                    }
+                }
                 val resolver = ctx.contentResolver
                 val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
                 val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
@@ -1011,8 +1344,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 } ?: treeDocId.substringAfterLast(':').substringAfterLast('/').ifBlank { "Imported_Folder" }
 
                 val cleanFolderName = rawFolderName.replace("/", "_").ifBlank { "Imported_Folder" }
-                val currentDir = File(_uiState.value.currentPath).apply { mkdirs() }
+                val currentDir = if (fromBrowseHome) hollowRoot else File(_uiState.value.currentPath).apply { mkdirs() }
                 val targetRootDir = uniqueDestination(currentDir, cleanFolderName).apply { mkdirs() }
+                IsolationRuleManager.makeWorldAccessibleInVault(targetRootDir)
 
                 var copiedFiles = 0
                 var createdDirs = 1
@@ -1032,22 +1366,31 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
                         while (cursor.moveToNext()) {
                             val childDocId = if (idIdx >= 0) cursor.getString(idIdx) else continue
-                            val childName = (if (nameIdx >= 0) cursor.getString(nameIdx) else null)
+                            val rawChildName = (if (nameIdx >= 0) cursor.getString(nameIdx) else null)
                                 ?.replace("/", "_")
                                 ?.takeIf { it.isNotBlank() }
                                 ?: "item_${System.currentTimeMillis()}"
                             val mimeType = if (mimeIdx >= 0) cursor.getString(mimeIdx) else ""
 
                             if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
-                                val subDir = File(destFolder, childName).apply { mkdirs() }
+                                val subDir = File(destFolder, rawChildName).apply { mkdirs() }
+                                IsolationRuleManager.makeWorldAccessibleInVault(subDir)
                                 createdDirs++
                                 copyTreeRecursive(childDocId, subDir, depth + 1)
                             } else {
+                                val extFromMime = mapMimeToExtension(mimeType)
+                                val childName = if (!rawChildName.contains('.') && !extFromMime.isNullOrBlank()) {
+                                    "$rawChildName.$extFromMime"
+                                } else {
+                                    rawChildName
+                                }
                                 val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId)
                                 val dstFile = uniqueDestination(destFolder, childName)
                                 try {
                                     resolver.openInputStream(childUri)?.use { input ->
                                         FileOutputStream(dstFile).use { out -> input.copyTo(out) }
+                                        val finalFile = ensureExtensionMatchesHeaderIfNeeded(dstFile, mimeType)
+                                        IsolationRuleManager.makeWorldAccessibleInVault(finalFile)
                                         copiedFiles++
                                     }
                                 } catch (_: Exception) {
@@ -1058,6 +1401,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
 
                 copyTreeRecursive(treeDocId, targetRootDir, 0)
+                if (IsolationRuleManager.isVaultPath(targetRootDir.absolutePath)) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                }
                 _uiState.update { it.copy(isLoading = false) }
                 _notice.value = "Imported folder '${targetRootDir.name}' ($copiedFiles file(s), $createdDirs folder(s))."
                 refreshDirectory()
@@ -1105,6 +1451,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         }
                     }
                 }
+                IsolationRuleManager.makeWorldAccessibleInVault(zipFile)
+                if (IsolationRuleManager.isVaultPath(zipFile.absolutePath)) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                }
                 _uiState.update { it.copy(selectedPaths = emptySet(), isLoading = false) }
                 _notice.value = "Created archive ${zipFile.name} (${zipFile.length()} bytes)."
                 refreshDirectory()
@@ -1145,6 +1495,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 val parent = zipFile.parentFile ?: File(_uiState.value.currentPath)
                 val outFolder = uniqueDestination(parent, zipFile.nameWithoutExtension.ifBlank { "Extracted" })
                 outFolder.mkdirs()
+                IsolationRuleManager.makeWorldAccessibleInVault(outFolder)
                 var extractedCount = 0
                 ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
                     var entry: ZipEntry? = zis.nextEntry
@@ -1156,16 +1507,21 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         }
                         if (entry.isDirectory) {
                             outFile.mkdirs()
+                            IsolationRuleManager.makeWorldAccessibleInVault(outFile)
                         } else {
                             outFile.parentFile?.mkdirs()
                             BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
                                 zis.copyTo(bos)
                             }
+                            IsolationRuleManager.makeWorldAccessibleInVault(outFile)
                             extractedCount++
                         }
                         zis.closeEntry()
                         entry = zis.nextEntry
                     }
+                }
+                if (IsolationRuleManager.isVaultPath(outFolder.absolutePath)) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
                 }
                 _uiState.update { it.copy(isLoading = false) }
                 _notice.value = "Extracted $extractedCount file(s) into ${outFolder.name}/."

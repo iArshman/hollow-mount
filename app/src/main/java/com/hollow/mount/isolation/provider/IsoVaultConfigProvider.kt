@@ -51,9 +51,11 @@ class IsoVaultConfigProvider : ContentProvider() {
         const val METHOD_LIST_MEDIA_SANDBOX = "list_media_sandbox"
 
         private val MEDIA_EXTENSIONS = setOf(
-            "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic",
-            "mp4", "mkv", "3gp", "webm", "avi", "mov",
-            "mp3", "m4a", "wav", "ogg", "aac", "flac"
+            "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif",
+            "mp4", "mkv", "3gp", "webm", "avi", "mov", "m4v",
+            "mp3", "m4a", "wav", "ogg", "oga", "opus", "aac", "flac", "amr",
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+            "txt", "csv", "rtf", "json", "xml", "zip", "rar", "7z", "apk", "vcf"
         )
 
         fun buildSandboxFileUri(pkg: String, relativePath: String): Uri {
@@ -466,13 +468,13 @@ class IsoVaultConfigProvider : ContentProvider() {
                             .filter { f ->
                                 val ext = f.extension.lowercase()
                                 when (filterType) {
-                                    "image" -> ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic")
-                                    "video" -> ext in setOf("mp4", "mkv", "3gp", "webm", "avi", "mov")
-                                    "audio" -> ext in setOf("mp3", "m4a", "wav", "ogg", "aac", "flac")
+                                    "image" -> ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif")
+                                    "video" -> ext in setOf("mp4", "mkv", "3gp", "webm", "avi", "mov", "m4v")
+                                    "audio" -> ext in setOf("mp3", "m4a", "wav", "ogg", "oga", "opus", "aac", "flac", "amr")
                                     else -> true
                                 }
                             }
-                            .take(200)
+                            .take(250)
                             .forEach { found.add(it) }
                     }
                 }

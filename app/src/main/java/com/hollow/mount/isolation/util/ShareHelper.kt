@@ -164,22 +164,30 @@ object ShareHelper {
         Toast.makeText(context, "Unable to access file stream for sharing", Toast.LENGTH_SHORT).show()
     }
 
-    fun playVideo(context: Context, file: File) {
-        if (!file.exists()) {
+    fun openFileWithSystem(context: Context, file: File) {
+        if (!file.exists() || file.isDirectory) {
             Toast.makeText(context, "File does not exist", Toast.LENGTH_SHORT).show()
             return
         }
         try {
             val uri = getShareableUri(context, file)
+            val mime = guessMimeType(file.name)
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, guessMimeType(file.name))
+                setDataAndType(uri, mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            val chooser = Intent.createChooser(intent, "Open ${file.name}").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
         } catch (e: Exception) {
-            Toast.makeText(context, "No video player found", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "No compatible app found to open ${file.name}", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    fun playVideo(context: Context, file: File) {
+        openFileWithSystem(context, file)
     }
 
     fun playMediaItem(context: Context, item: GalleryMediaItem) {

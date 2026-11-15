@@ -445,6 +445,42 @@ class ExampleUnitTest {
         assertEquals(FileKind.OTHER, kindOf("noextension"))
     }
 
+    @Test
+    fun importedFilesPreserveOrSniffValidExtensionsForWhatsAppCompatibility() {
+        val fmCompanion = com.hollow.mount.isolation.feature.files.FileManagerViewModel
+        assertEquals("jpg", fmCompanion.mapMimeToExtension("image/jpeg"))
+        assertEquals("mp4", fmCompanion.mapMimeToExtension("video/mp4"))
+        assertEquals("pdf", fmCompanion.mapMimeToExtension("application/pdf"))
+        assertEquals("opus", fmCompanion.mapMimeToExtension("audio/opus"))
+        assertEquals("apk", fmCompanion.mapMimeToExtension("application/vnd.android.package-archive"))
+
+        val tempDir = Files.createTempDirectory("hollow_import_ext_test").toFile()
+        try {
+            // 1. Extensionless JPEG imported from MediaStore (e.g., "image_1000012345")
+            val rawJpeg = File(tempDir, "image_1000012345")
+            rawJpeg.writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0, 16, 'J'.code.toByte(), 'F'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 0, 1))
+            val fixedJpeg = fmCompanion.ensureExtensionMatchesHeaderIfNeeded(rawJpeg)
+            assertEquals("jpg", fixedJpeg.extension.lowercase())
+            assertTrue(fixedJpeg.exists())
+
+            // 2. Extensionless MP4 video imported from picker
+            val rawMp4 = File(tempDir, "video_987654")
+            rawMp4.writeBytes(byteArrayOf(0, 0, 0, 24, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 'i'.code.toByte(), 's'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte()))
+            val fixedMp4 = fmCompanion.ensureExtensionMatchesHeaderIfNeeded(rawMp4)
+            assertEquals("mp4", fixedMp4.extension.lowercase())
+            assertTrue(fixedMp4.exists())
+
+            // 3. Extensionless PDF document
+            val rawPdf = File(tempDir, "doc_5521")
+            rawPdf.writeBytes("%PDF-1.7\n1 0 obj\n".toByteArray(Charsets.US_ASCII))
+            val fixedPdf = fmCompanion.ensureExtensionMatchesHeaderIfNeeded(rawPdf)
+            assertEquals("pdf", fixedPdf.extension.lowercase())
+            assertTrue(fixedPdf.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     private fun assertDecryptFails(data: ByteArray) {
         try {
             AesVaultCipher.decrypt(data)
@@ -454,3 +490,4 @@ class ExampleUnitTest {
         }
     }
 }
+

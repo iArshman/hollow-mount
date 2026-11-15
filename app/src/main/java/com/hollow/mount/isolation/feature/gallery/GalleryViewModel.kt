@@ -341,6 +341,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val dir = File(albumsRootDir, clean)
             if (!dir.exists()) dir.mkdirs()
             com.hollow.mount.isolation.model.IsolationRuleManager.makeWorldAccessibleInVault(dir)
+            com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
             _notice.value = "Created album '$clean'."
             reloadProGallery()
         }
@@ -355,19 +356,19 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             for (uri in uris) {
                 try {
                     val resolver = ctx.contentResolver
-                    val queriedName = resolver.query(
-                        uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
-                    )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-                    val name = (queriedName?.takeIf { it.isNotBlank() } ?: "media_${System.currentTimeMillis()}.jpg")
-                        .substringAfterLast('/')
+                    val name = FileManagerViewModel.resolveImportedFileName(resolver, uri)
                     val outFile = uniqueFile(destAlbum, name)
                     resolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                        FileManagerViewModel.ensureExtensionMatchesHeaderIfNeeded(outFile, resolver.getType(uri))
                         com.hollow.mount.isolation.model.IsolationRuleManager.makeWorldAccessibleInVault(outFile)
                         importedCount++
                     }
                 } catch (_: Exception) {
                 }
+            }
+            if (importedCount > 0) {
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
             }
             _notice.value = "Imported $importedCount item(s) into '$targetAlbum'."
             reloadProGallery()
@@ -831,6 +832,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 FileOutputStream(targetFile).use { out ->
                     transformed.compress(Bitmap.CompressFormat.PNG, 95, out)
                 }
+                com.hollow.mount.isolation.model.IsolationRuleManager.makeWorldAccessibleInVault(targetFile)
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
                 thumbs.evictAll()
                 _notice.value = "Saved edited photo: ${targetFile.name}"
                 reloadProGallery()
@@ -929,8 +932,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 val src = item.localFile ?: continue
                 if (src.exists()) {
                     val dst = uniqueFile(destDir, src.name)
-                    if (src.renameTo(dst)) moved++
+                    if (src.renameTo(dst)) {
+                        com.hollow.mount.isolation.model.IsolationRuleManager.makeWorldAccessibleInVault(dst)
+                        moved++
+                    }
                 }
+            }
+            if (moved > 0) {
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
             }
             _proState.update { it.copy(selectedIds = emptySet()) }
             _notice.value = "Moved $moved item(s) to '$cleanAlbum'."

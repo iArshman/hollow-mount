@@ -548,9 +548,11 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
     private fun isMediaFile(file: File): Boolean {
         val ext = file.extension.lowercase()
         return ext in setOf(
-            "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic",
-            "mp4", "mkv", "3gp", "webm", "avi", "mov",
-            "mp3", "m4a", "wav", "ogg", "aac", "flac"
+            "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif",
+            "mp4", "mkv", "3gp", "webm", "avi", "mov", "m4v",
+            "mp3", "m4a", "wav", "ogg", "oga", "opus", "aac", "flac", "amr",
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+            "txt", "csv", "rtf", "json", "xml", "zip", "rar", "7z", "apk", "vcf"
         )
     }
 
@@ -633,15 +635,19 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         return probe
     }
 
-    private fun getMimeTypeFromExtension(ext: String): String {
-        return when (ext) {
+    private fun getMimeTypeFromExtension(ext: String, file: File? = null): String {
+        val clean = ext.lowercase().trimStart('.')
+        val mapped = when (clean) {
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"
             "gif" -> "image/gif"
             "webp" -> "image/webp"
             "bmp" -> "image/bmp"
             "heic" -> "image/heic"
-            "mp4" -> "video/mp4"
+            "heif" -> "image/heif"
+            "avif" -> "image/avif"
+            "svg" -> "image/svg+xml"
+            "mp4", "m4v" -> "video/mp4"
             "mkv" -> "video/x-matroska"
             "3gp" -> "video/3gpp"
             "webm" -> "video/webm"
@@ -650,18 +656,72 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             "mp3" -> "audio/mpeg"
             "m4a" -> "audio/mp4"
             "wav" -> "audio/x-wav"
-            "ogg" -> "audio/ogg"
+            "ogg", "oga" -> "audio/ogg"
+            "opus" -> "audio/opus"
             "aac" -> "audio/aac"
             "flac" -> "audio/flac"
+            "amr" -> "audio/amr"
             "pdf" -> "application/pdf"
-            else -> "application/octet-stream"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "xls" -> "application/vnd.ms-excel"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "txt", "log", "md" -> "text/plain"
+            "csv" -> "text/csv"
+            "json" -> "application/json"
+            "xml" -> "text/xml"
+            "html", "htm" -> "text/html"
+            "zip" -> "application/zip"
+            "rar" -> "application/vnd.rar"
+            "7z" -> "application/x-7z-compressed"
+            "apk" -> "application/vnd.android.package-archive"
+            "vcf" -> "text/x-vcard"
+            else -> {
+                android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(clean)
+            }
+        }
+        if (!mapped.isNullOrBlank()) return mapped
+        if (file != null && file.exists() && file.canRead()) {
+            sniffMimeTypeFromFileHeader(file)?.let { return it }
+        }
+        return "application/octet-stream"
+    }
+
+    private fun sniffMimeTypeFromFileHeader(file: File): String? {
+        return try {
+            val header = ByteArray(16)
+            val read = FileInputStream(file).use { it.read(header) }
+            if (read < 4) return null
+            val b0 = header[0].toInt() and 0xFF
+            val b1 = header[1].toInt() and 0xFF
+            val b2 = header[2].toInt() and 0xFF
+            val b3 = header[3].toInt() and 0xFF
+            when {
+                b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF -> "image/jpeg"
+                b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47 -> "image/png"
+                b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38 -> "image/gif"
+                b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 && read >= 12 &&
+                    header[8] == 'W'.code.toByte() && header[9] == 'E'.code.toByte() -> "image/webp"
+                read >= 8 && header[4] == 'f'.code.toByte() && header[5] == 't'.code.toByte() &&
+                    header[6] == 'y'.code.toByte() && header[7] == 'p'.code.toByte() -> "video/mp4"
+                b0 == 0x1A && b1 == 0x45 && b2 == 0xDF && b3 == 0xA3 -> "video/x-matroska"
+                (b0 == 0x49 && b1 == 0x44 && b2 == 0x33) || (b0 == 0xFF && (b1 and 0xE0) == 0xE0) -> "audio/mpeg"
+                b0 == 0x4F && b1 == 0x67 && b2 == 0x67 && b3 == 0x53 -> "audio/ogg"
+                b0 == 0x25 && b1 == 0x50 && b2 == 0x44 && b3 == 0x46 -> "application/pdf"
+                b0 == 0x50 && b1 == 0x4B && b2 == 0x03 && b3 == 0x04 -> "application/zip"
+                else -> null
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 
     private fun isVideoFile(file: File): Boolean {
         val ext = file.extension.lowercase()
         return ext == "mp4" || ext == "mkv" || ext == "webm" || ext == "mov" ||
-               ext == "3gp" || ext == "avi" || ext == "flv" || ext == "ts"
+               ext == "3gp" || ext == "avi" || ext == "flv" || ext == "ts" || ext == "m4v"
     }
 
     private fun decodeMediaThumbnail(
@@ -801,13 +861,13 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         .filter { f ->
                             val ext = f.extension.lowercase()
                             when (filterType) {
-                                "image" -> ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic")
-                                "video" -> ext in setOf("mp4", "mkv", "3gp", "webm", "avi", "mov")
-                                "audio" -> ext in setOf("mp3", "m4a", "wav", "ogg", "aac", "flac")
+                                "image" -> ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif")
+                                "video" -> ext in setOf("mp4", "mkv", "3gp", "webm", "avi", "mov", "m4v")
+                                "audio" -> ext in setOf("mp3", "m4a", "wav", "ogg", "oga", "opus", "aac", "flac", "amr")
                                 else -> true
                             }
                         }
-                        .take(150)
+                        .take(250)
                         .forEach { f ->
                             val sz = f.length()
                             val dedupKey = "${f.name.lowercase()}|$sz"
@@ -931,13 +991,17 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 try {
                     val rule = resolveRuleForPackage(pkg)
                     if (!rule.isIsolated) return
+                    val uriStr = uri.toString()
+                    if (userAllowedUris.containsKey(uriStr) || userAllowedUris.containsKey(uriStr.substringBefore('?'))) {
+                        return
+                    }
                     val sandboxRoot = getOrCreateSandboxRoot(pkg)
                     val targetFile = resolveSandboxFileForUri(uri, sandboxRoot, pkg)
                     if (targetFile != null) {
-                        param.result = getMimeTypeFromExtension(targetFile.extension.lowercase())
+                        param.result = getMimeTypeFromExtension(targetFile.extension.lowercase(), targetFile)
                         return
                     }
-                    val uriLower = uri.toString().lowercase()
+                    val uriLower = uriStr.lowercase()
                     if (uriLower.contains("/images/")) {
                         param.result = "image/jpeg"
                     } else if (uriLower.contains("/video/")) {
@@ -970,6 +1034,10 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val rule = resolveRuleForPackage(pkg)
                     if (!rule.isIsolated) return
                     if (isGalleryWhitelisted(rule)) return
+                    val rawUriStr = uri.toString()
+                    if (userAllowedUris.containsKey(rawUriStr) || userAllowedUris.containsKey(rawUriStr.substringBefore('?'))) {
+                        return
+                    }
 
                     val requestedProjection = param.args.getOrNull(uriIndex + 1) as? Array<*>
                     val mergedColumns = LinkedHashSet<String>()
@@ -1052,7 +1120,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val mediaEntries = mutableListOf<SandboxMediaEntry>()
                     val directTarget = resolveSandboxFileForUri(uri, sandboxRoot, pkg)
 
-                    if (directTarget != null && (singleId != null || uri.scheme == "file")) {
+                    if (directTarget != null) {
                         if (directTarget.exists() && directTarget.length() > 0L) {
                             mediaEntries.add(
                                 SandboxMediaEntry(
@@ -1115,14 +1183,27 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 val file = entry.file
                                 val virtualId = registerSandboxMedia(file)
                                 val ext = file.extension.lowercase()
-                                val mime = getMimeTypeFromExtension(ext)
+                                val mime = getMimeTypeFromExtension(ext, file)
                                 val isVideo = mime.startsWith("video/")
                                 val isAudio = mime.startsWith("audio/")
+                                val isImage = mime.startsWith("image/")
+                                val defaultBucket = when {
+                                    isImage -> "Pictures"
+                                    isVideo -> "Movies"
+                                    isAudio -> "Music"
+                                    else -> "Download"
+                                }
                                 val probe = probeMedia(pkg, file, entry.sizeBytes, entry.lastModifiedMs, mime)
-                                val relDir = try {
-                                    file.parentFile?.relativeToOrSelf(sandboxRoot)?.path?.replace("\\", "/") ?: "Pictures"
-                                } catch (_: Throwable) { "Pictures" }
-                                val bucketName = file.parentFile?.name ?: "Pictures"
+                                val rawRelDir = try {
+                                    file.parentFile?.relativeToOrSelf(sandboxRoot)?.path?.replace("\\", "/")?.trim('/') ?: ""
+                                } catch (_: Throwable) { "" }
+                                val relDir = if (rawRelDir.isEmpty() || rawRelDir == ".") defaultBucket else rawRelDir
+                                val rawBucketName = file.parentFile?.name ?: defaultBucket
+                                val bucketName = if (file.parentFile?.absolutePath == sandboxRoot.absolutePath || rawBucketName.isBlank()) {
+                                    defaultBucket
+                                } else {
+                                    rawBucketName
+                                }
                                 val dateSec = entry.lastModifiedMs / 1000L
 
                                 val row = arrayOfNulls<Any>(columnsList.size)
@@ -1145,7 +1226,12 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                         "bucket_display_name" -> bucketName
                                         "relative_path" -> if (relDir.endsWith("/")) relDir else "$relDir/"
                                         "duration" -> probe.durationMs ?: 0L
-                                        "media_type" -> if (isVideo) 3 else if (isAudio) 2 else 1
+                                        "media_type" -> when {
+                                            isVideo -> 3
+                                            isAudio -> 2
+                                            isImage -> 1
+                                            else -> 6
+                                        }
                                         "is_pending" -> 0
                                         "is_trashed" -> 0
                                         "is_favorite" -> 0
@@ -1427,9 +1513,8 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         return
                     }
 
-                    // Blank Gallery (FAKE_EMPTY): block media reads unless user explicitly picked the URI
-                    if (!isWrite && rule.mode == IsolationMode.FAKE_EMPTY && !userAllowedUris.containsKey(uriStr)) {
-                        param.throwable = FileNotFoundException("Protected by IsoVault Blank Gallery (FAKE_EMPTY) mode")
+                    // User explicitly picked this URI via a system picker: let real ContentResolver serve it directly
+                    if (!isWrite && (userAllowedUris.containsKey(uriStr) || userAllowedUris.containsKey(uriStr.substringBefore('?')))) {
                         return
                     }
 
@@ -1639,17 +1724,48 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
         val rewriteToSandboxFile = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
+                if (isHandlingHook.get() == true) return
                 val i = param.args.indexOfFirst { it is Uri }
-                if (i < 0) return
-                val uri = param.args[i] as Uri
-                val sandboxRoot = getOrCreateSandboxRoot(pkg)
-                val file = resolveSandboxFileForUri(uri, sandboxRoot, pkg)
-                if (file != null) {
-                    param.args[i] = if (file.exists() && file.canRead()) {
-                        Uri.fromFile(file)
-                    } else {
-                        val rel = relativeToSandbox(sandboxRoot, file)
-                        IsoVaultConfigProvider.buildSandboxFileUri(pkg, rel)
+                if (i >= 0) {
+                    val uri = param.args[i] as Uri
+                    val uriStr = uri.toString()
+                    if (userAllowedUris.containsKey(uriStr) || userAllowedUris.containsKey(uriStr.substringBefore('?'))) return
+                    isHandlingHook.set(true)
+                    try {
+                        val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                        val file = resolveSandboxFileForUri(uri, sandboxRoot, pkg)
+                        if (file != null) {
+                            param.args[i] = if (file.exists() && file.canRead()) {
+                                Uri.fromFile(file)
+                            } else {
+                                val rel = relativeToSandbox(sandboxRoot, file)
+                                IsoVaultConfigProvider.buildSandboxFileUri(pkg, rel)
+                            }
+                        }
+                    } finally {
+                        isHandlingHook.set(false)
+                    }
+                    return
+                }
+                val pathArg = param.args.firstOrNull() as? String
+                if (pathArg != null && param.thisObject is MediaMetadataRetriever && isSandboxOrInterceptedPath(pkg, pathArg)) {
+                    isHandlingHook.set(true)
+                    try {
+                        val rule = resolveRuleForPackage(pkg)
+                        if (!rule.isIsolated || isWhitelisted(pathArg, rule.whitelistedFolders)) return
+                        val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                        val targetFile = resolveSandboxTargetForPath(sandboxRoot, pathArg)
+                        param.args[0] = targetFile.absolutePath
+                        if (!targetFile.exists() || !targetFile.canRead()) {
+                            val rel = relativeToSandbox(sandboxRoot, targetFile)
+                            openProviderPfd(pkg, rel, "r")?.use { pfd ->
+                                (param.thisObject as MediaMetadataRetriever).setDataSource(pfd.fileDescriptor)
+                                param.result = null
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        isHandlingHook.set(false)
                     }
                 }
             }
@@ -2021,34 +2137,62 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         }
         for (u in picked) {
             val key = u.toString()
-            userAllowedUris[key] = true            // allow immediately, before any copy
+            userAllowedUris[key] = true
+            userAllowedUris[key.substringBefore('?')] = true
             if (activity == null) continue
             copyExecutor.execute {
                 try {
                     val rule = resolveRuleForPackage(pkg)
                     if (rule.mode == IsolationMode.READ_ONLY) return@execute
                     val sandboxRoot = getOrCreateSandboxRoot(pkg)
-                    val name = "picked_${System.nanoTime()}.${guessExtension(u)}"
-                    val relDst = "Pictures/$name"
+                    val resolver = activity.contentResolver
+                    val mime = try { resolver.getType(u) } catch (_: Throwable) { null }
+                    val queriedName = try {
+                        resolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) c.getString(0) else null
+                        }
+                    } catch (_: Throwable) { null }
+                    val extFromMime = mime?.let {
+                        android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it)
+                    }
+                    val fallbackExt = extFromMime ?: guessExtension(u)
+                    val rawBase = queriedName?.substringAfterLast('/')?.substringAfterLast(':')?.trim()
+                    val safeFileName = if (!rawBase.isNullOrBlank()) {
+                        val cleaned = IsolationRuleManager.sanitizeFileName(rawBase, "picked_${System.nanoTime()}.$fallbackExt")
+                        if (cleaned.contains('.')) cleaned else "$cleaned.$fallbackExt"
+                    } else {
+                        "picked_${System.nanoTime()}.$fallbackExt"
+                    }
+                    val folder = when {
+                        mime?.startsWith("video/") == true || fallbackExt in setOf("mp4", "mkv", "mov", "3gp", "webm") -> "Movies"
+                        mime?.startsWith("audio/") == true || fallbackExt in setOf("mp3", "m4a", "wav", "ogg", "opus", "aac", "flac") -> "Music"
+                        mime?.startsWith("image/") == true || fallbackExt in setOf("jpg", "jpeg", "png", "webp", "gif", "heic") -> "Pictures"
+                        else -> "Download"
+                    }
+                    val relDst = "$folder/$safeFileName"
                     val dst = File(sandboxRoot, relDst)
                     var copiedDirect = false
                     try {
                         dst.parentFile?.mkdirs()
-                        activity.contentResolver.openInputStream(u)?.use { i ->
+                        resolver.openInputStream(u)?.use { i ->
                             FileOutputStream(dst).use { o -> i.copyTo(o) }
                         }
                         copiedDirect = dst.exists() && dst.length() > 0L
+                        if (copiedDirect) {
+                            IsolationRuleManager.makeWorldAccessibleInVault(dst, sandboxRoot)
+                        }
                     } catch (_: Throwable) {}
                     if (!copiedDirect) {
                         val pfd = openProviderPfd(pkg, relDst, "rwt") ?: openProviderPfd(pkg, relDst, "w")
                         if (pfd != null) {
-                            activity.contentResolver.openInputStream(u)?.use { i ->
+                            resolver.openInputStream(u)?.use { i ->
                                 ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { o -> i.copyTo(o) }
                             }
                         }
                     }
-                    registerSandboxMedia(dst)
-                    virtualUriMap[key] = dst
+                    if (dst.exists() && dst.length() > 0L) {
+                        registerSandboxMedia(dst)
+                    }
                 } catch (_: Throwable) {}
             }
         }
@@ -2552,6 +2696,41 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             }
         } catch (_: Throwable) {}
 
+        // 6C. Hook File.getCanonicalPath() and File.getCanonicalFile() for vault paths.
+        // On Android 10–16, Bionic's realpath() calls lstat("/data") and lstat("/data/local"),
+        // which SELinux blocks with EACCES for untrusted_app. When WhatsApp's MediaFileUtils or
+        // ExifInterface calls file.getCanonicalPath() on an imported file inside /data/local/<vault>,
+        // unhooked getCanonicalPath() throws IOException("Permission denied"), causing WhatsApp to
+        // reject the file with "The file format is not supported".
+        val canonicalPathHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (isHandlingHook.get() == true) return
+                val file = param.thisObject as? File ?: return
+                val rawPath = file.path
+                if (!IsolationRuleManager.isVaultPath(rawPath) && !isSandboxOrInterceptedPath(pkg, rawPath)) return
+                isHandlingHook.set(true)
+                try {
+                    val rule = resolveRuleForPackage(pkg)
+                    if (!rule.isIsolated || isWhitelisted(rawPath, rule.whitelistedFolders)) return
+                    val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                    val target = resolveSandboxTargetForPath(sandboxRoot, rawPath)
+                    val cleanAbs = target.absolutePath
+                    param.result = if (param.method.name == "getCanonicalFile") {
+                        File(cleanAbs)
+                    } else {
+                        cleanAbs
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    isHandlingHook.set(false)
+                }
+            }
+        }
+        try {
+            XposedHelpers.findAndHookMethod(File::class.java, "getCanonicalPath", canonicalPathHook)
+            XposedHelpers.findAndHookMethod(File::class.java, "getCanonicalFile", canonicalPathHook)
+        } catch (_: Throwable) {}
+
         // 7. BitmapFactory.decodeFile -> redirect to sandbox file, falling back to Provider PFD only if needed
         try {
             XposedBridge.hookAllMethods(
@@ -2985,14 +3164,17 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             }
             XposedBridge.hookAllMethods(blockGuardOsClass, "rename", osRenameHook)
 
-            // Virtualize /proc/self/fd/<fd> readlink so WhatsApp sees clean /storage/emulated/0/<rel> paths
+            // Virtualize /proc/self/fd/<fd> readlink so it matches File.getCanonicalPath(), _data, and getExternalStorageDirectory()
             val readlinkHook = object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val res = param.result as? String ?: return
                     if (IsolationRuleManager.isVaultPath(res)) {
                         val rel = IsolationRuleManager.extractRelative(res)
-                        if (rel.isNotEmpty()) {
-                            param.result = "/storage/emulated/0/$rel"
+                        val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                        param.result = if (rel.isNotEmpty()) {
+                            File(sandboxRoot, rel).absolutePath
+                        } else {
+                            sandboxRoot.absolutePath
                         }
                     }
                 }

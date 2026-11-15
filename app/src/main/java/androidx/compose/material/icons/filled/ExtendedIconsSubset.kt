@@ -1384,3 +1384,108 @@ val Icons.Filled.Visibility: ImageVector
         }
         return _visibility!!
     }
+
+private var _driveFileMove: ImageVector? = null
+val Icons.Filled.DriveFileMove: ImageVector
+    get() {
+        if (_driveFileMove != null) return _driveFileMove!!
+        _driveFileMove = materialIcon(name = "Filled.DriveFileMove") {
+            materialPath {
+                moveTo(20.0f, 6.0f)
+                horizontalLineToRelative(-8.0f)
+                lineToRelative(-2.0f, -2.0f)
+                horizontalLineTo(4.0f)
+                curveTo(2.9f, 4.0f, 2.0f, 4.9f, 2.0f, 6.0f)
+                verticalLineToRelative(12.0f)
+                curveToRelative(0.0f, 1.1f, 0.9f, 2.0f, 2.0f, 2.0f)
+                horizontalLineToRelative(16.0f)
+                curveToRelative(1.1f, 0.0f, 2.0f, -0.9f, 2.0f, -2.0f)
+                verticalLineTo(8.0f)
+                curveTo(22.0f, 6.9f, 21.1f, 6.0f, 20.0f, 6.0f)
+                close()
+                moveTo(12.0f, 17.0f)
+                verticalLineToRelative(-3.0f)
+                horizontalLineTo(8.0f)
+                verticalLineToRelative(-2.0f)
+                horizontalLineToRelative(4.0f)
+                verticalLineTo(9.0f)
+                lineToRelative(4.0f, 4.0f)
+                lineTo(12.0f, 17.0f)
+                close()
+            }
+        }
+        return _driveFileMove!!
+    }
+
+private var _openInNew: ImageVector? = null
+val Icons.Filled.OpenInNew: ImageVector
+    get() {
+        if (_openInNew != null) return _openInNew!!
+        _openInNew = materialIcon(name = "Filled.OpenInNew") {
+            materialPath {
+                moveTo(19.0f, 19.0f)
+                horizontalLineTo(5.0f)
+                verticalLineTo(5.0f)
+                horizontalLineToRelative(7.0f)
+                verticalLineTo(3.0f)
+                horizontalLineTo(5.0f)
+                curveTo(3.89f, 3.0f, 3.0f, 3.9f, 3.0f, 5.0f)
+                verticalLineToRelative(14.0f)
+                curveToRelative(0.0f, 1.1f, 0.89f, 2.0f, 2.0f, 2.0f)
+                horizontalLineToRelative(14.0f)
+                curveToRelative(1.1f, 0.0f, 2.0f, -0.9f, 2.0f, -2.0f)
+                verticalLineToRelative(-7.0f)
+                horizontalLineToRelative(-2.0f)
+                verticalLineTo(19.0f)
+                close()
+                moveTo(14.0f, 3.0f)
+                verticalLineToRelative(2.0f)
+                horizontalLineToRelative(3.59f)
+                lineToRelative(-9.83f, 9.83f)
+                lineToRelative(1.41f, 1.41f)
+                lineTo(19.0f, 6.41f)
+                verticalLineTo(10.0f)
+                horizontalLineToRelative(2.0f)
+                verticalLineTo(3.0f)
+                horizontalLineTo(14.0f)
+                close()
+            }
+        }
+        return _openInNew!!
+    }
+
+private var _fileCopy: ImageVector? = null
+val Icons.Filled.FileCopy: ImageVector
+    get() {
+        if (_fileCopy != null) return _fileCopy!!
+        _fileCopy = materialIcon(name = "Filled.FileCopy") {
+            materialPath {
+                moveTo(16.0f, 1.0f)
+                horizontalLineTo(4.0f)
+                curveTo(2.9f, 1.0f, 2.0f, 1.9f, 2.0f, 3.0f)
+                verticalLineToRelative(14.0f)
+                horizontalLineToRelative(2.0f)
+                verticalLineTo(3.0f)
+                horizontalLineToRelative(12.0f)
+                verticalLineTo(1.0f)
+                close()
+                moveTo(15.0f, 5.0f)
+                lineToRelative(6.0f, 6.0f)
+                verticalLineToRelative(10.0f)
+                curveToRelative(0.0f, 1.1f, -0.9f, 2.0f, -2.0f, 2.0f)
+                horizontalLineTo(7.99f)
+                curveTo(6.89f, 23.0f, 6.0f, 22.1f, 6.0f, 21.0f)
+                lineToRelative(0.01f, -14.0f)
+                curveToRelative(0.0f, -1.1f, 0.89f, -2.0f, 1.99f, -2.0f)
+                horizontalLineTo(15.0f)
+                close()
+                moveTo(14.0f, 12.0f)
+                horizontalLineToRelative(5.5f)
+                lineTo(14.0f, 6.5f)
+                verticalLineTo(12.0f)
+                close()
+            }
+        }
+        return _fileCopy!!
+    }
+
