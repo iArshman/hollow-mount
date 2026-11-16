@@ -2,12 +2,6 @@ package com.hollow.mount.isolation.ui.components
 
 import android.graphics.drawable.Drawable
 import android.util.LruCache
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -19,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,20 +20,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -204,71 +190,6 @@ fun HollowDynamicEmblem(
     }
 }
 
-enum class ConnectionDotStatus {
-    CONNECTED, WORKING, OFFLINE
-}
-
-/**
- * Material 3 Expressive Pulse Connection Dot:
- * 8dp dot in 18dp area, pulse ring scale 1 -> 2.6, alpha 0.5 -> 0, 1400ms restart.
- */
-@Composable
-fun PulseConnectionDot(
-    status: ConnectionDotStatus = ConnectionDotStatus.CONNECTED,
-    customColor: Color? = null,
-    modifier: Modifier = Modifier
-) {
-    val scheme = MaterialTheme.colorScheme
-    val color = customColor ?: when (status) {
-        ConnectionDotStatus.CONNECTED -> com.hollow.mount.ui.theme.StatusConnected
-        ConnectionDotStatus.WORKING -> com.hollow.mount.ui.theme.StatusWorking
-        ConnectionDotStatus.OFFLINE -> scheme.error
-    }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse_ring_anim")
-    val scale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 2.6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "scale"
-    )
-    val alpha by infiniteTransition.animateFloat(
-        initialValue = 0.5f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "alpha"
-    )
-
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier.size(18.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    this.alpha = alpha
-                }
-                .clip(CircleShape)
-                .background(color)
-        )
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(color)
-        )
-    }
-}
-
 @Composable
 fun StatusBadge(
     text: String,
@@ -314,161 +235,6 @@ fun ModeBadge(mode: IsolationMode) {
         IsolationMode.READ_ONLY -> Pair(LavenderAccent, "Read-Only")
     }
     StatusBadge(text = label, color = color)
-}
-
-@Composable
-fun CyberStatCard(
-    title: String,
-    value: String,
-    subtitle: String,
-    icon: ImageVector,
-    accentColor: Color,
-    modifier: Modifier = Modifier,
-    testTag: String = ""
-) {
-    val scheme = MaterialTheme.colorScheme
-    Card(
-        colors = CardDefaults.cardColors(containerColor = scheme.surface),
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, scheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = modifier.testTag(testTag)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(accentColor.copy(alpha = 0.14f))
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = scheme.onSurface,
-                    fontFamily = JakartaFontFamily,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = if (subtitle.isNotBlank()) "$value • $subtitle" else value,
-                    fontSize = 11.sp,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontFamily = JakartaFontFamily
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun LsposedStatusBanner(
-    isActive: Boolean,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val scheme = MaterialTheme.colorScheme
-    val gradientColors = if (isActive) {
-        listOf(
-            scheme.primary.copy(alpha = 0.20f),
-            scheme.surface
-        )
-    } else {
-        listOf(
-            scheme.secondary.copy(alpha = 0.16f),
-            scheme.surface
-        )
-    }
-
-    Card(
-        colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainer),
-        shape = RoundedCornerShape(28.dp),
-        border = BorderStroke(
-            1.dp,
-            if (isActive) scheme.outlineVariant.copy(alpha = 0.7f) else scheme.outlineVariant.copy(alpha = 0.4f)
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(28.dp))
-            .clickable { onToggle() }
-            .testTag("lsposed_status_banner")
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(scheme.primary.copy(alpha = 0.12f))
-            ) {
-                Icon(
-                    imageVector = if (isActive) Icons.Default.CheckCircle else Icons.Default.Shield,
-                    contentDescription = null,
-                    tint = scheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PulseConnectionDot(
-                        status = if (isActive) ConnectionDotStatus.CONNECTED else ConnectionDotStatus.WORKING,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isActive) "LSPosed & Root Active" else "Hollow Sandbox Standby",
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = JakartaFontFamily,
-                        color = scheme.onSurface
-                    )
-                }
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = if (isActive) {
-                        "Kernel mounts, runtime hooks & identity shields are enforcing rules."
-                    } else {
-                        "Standalone mode active • Enable module in LSPosed for system-wide hooks."
-                    },
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = scheme.onSurfaceVariant,
-                    fontFamily = JakartaFontFamily
-                )
-            }
-            IconButton(
-                onClick = onToggle,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "Refresh status",
-                    tint = scheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-    }
 }
 
 @Composable

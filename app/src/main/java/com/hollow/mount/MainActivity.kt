@@ -14,11 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,9 +45,7 @@ import com.hollow.mount.isolation.feature.files.FilesScreen
 import com.hollow.mount.isolation.feature.settings.SettingsScreen
 import com.hollow.mount.isolation.feature.settings.SettingsViewModel
 import com.hollow.mount.isolation.feature.terminal.MountTerminalScreen
-import com.hollow.mount.isolation.ui.components.FloatingNavigationBar
 import com.hollow.mount.isolation.ui.components.HollowDynamicEmblem
-import com.hollow.mount.isolation.ui.components.NavItem
 import com.hollow.mount.isolation.ui.navigation.Motion
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
 import com.hollow.mount.ui.theme.IsoVaultTheme
@@ -103,7 +97,6 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
     var unlockError by remember { mutableStateOf<String?>(null) }
 
     var currentScreen by remember { mutableStateOf(NavDestination.APPS) }
-    var filesInitialTab by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
     val statusMessage by viewModel.statusMessage.collectAsState()
 
@@ -282,7 +275,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         onNavigateToFiles = { currentScreen = NavDestination.FILES }
                     )
                     NavDestination.FILES -> FilesScreen(
-                        initialTab = filesInitialTab,
+                        initialTab = 0,
                         onNavigateToApps = { currentScreen = NavDestination.APPS }
                     )
                     NavDestination.MOUNTS -> MountTerminalScreen(viewModel = viewModel)

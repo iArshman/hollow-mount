@@ -1,78 +1,160 @@
+<div align="center">
+
 # Hollow Mount
 
-**Hollow Mount** is a privacy and storage isolation suite for Android designed to give you total control over what files, photos, and folders your installed apps can see, create, or modify.
+**Per-app storage isolation, virtual drives, and an encrypted file vault for Android 10–16.**
 
-Instead of giving apps unrestricted access to your entire personal gallery and internal storage, Hollow Mount places each chosen app inside a controlled virtual storage environment—keeping your real photos, documents, and folders completely private and clutter-free.
+*Keep personal photos, downloads, and documents completely invisible to social and messaging apps—while giving isolated apps a clean, native-speed workspace of their own.*
+
+![Android](https://img.shields.io/badge/Android-10%20--%2016%20(API%2029--36)-111111?style=flat-square&logo=android&logoColor=white)
+![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-111111?style=flat-square&logo=kotlin&logoColor=white)
+![Material 3](https://img.shields.io/badge/UI-Material%203%20OLED-111111?style=flat-square)
+![Encryption](https://img.shields.io/badge/Crypto-AES--256--GCM-111111?style=flat-square)
+![Framework](https://img.shields.io/badge/Engine-LSPosed%20%2B%20Root%20Mount-111111?style=flat-square)
+
+</div>
 
 ---
 
 ## Why Hollow Mount?
 
-Many apps demand broad storage or media permissions just to function, exposing thousands of personal photos, downloads, and private documents—while also cluttering your phone with stray folders and hidden tracking files.
+Modern Android apps routinely demand broad media and storage access just to send a photo or save a file—exposing your personal camera roll, downloads, and private documents while cluttering `/storage/emulated/0` with unwanted folders.
 
-**Hollow Mount** solves this by letting you decide **per app** how storage works:
-- Keep personal photos and documents invisible to social, messaging, or utility apps.
-- Share a clean, dedicated workspace across isolated apps when you want them to exchange files safely.
-- Give sensitive apps their own private or encrypted virtual drive.
-- Stop apps from littering your main storage with unwanted folders and cached junk.
+**Hollow Mount** intercepts storage and gallery access per app and redirects it into an off-grid vault inside `/data/local/.HollowMount`:
+
+- **Invisible to User 0 & System Gallery:** Vault files live outside `/storage/emulated/0`, preventing Google Photos, stock galleries, and unisolated apps from indexing or browsing them.
+- **Survives App Uninstall:** Stored outside `/data/user/0/com.hollow.mount`, so reinstalling or updating Hollow Mount never wipes your vault data.
+- **Zero-Duplicate Media Handling:** Native thumbnail decoding for images & videos, real file-header MIME sniffing on import, and automatic exclusion of `Sent/`, `Private/`, and `.Shared/` clutter from in-app gallery pickers.
+
+---
+
+## UI / UX Showcase
+
+Crafted in **Jetpack Compose + Material 3** with an OLED monochrome palette, dynamic Material You support, and crisp **Plus Jakarta Sans** & **JetBrains Mono** typography.
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/ui_storage_isolate.jpg" alt="Storage Isolate Dashboard" width="220"/><br/>
+      <sub><b>Storage Isolate</b><br/>1-tap per-app toggles, isolation mode badges & whitelist rules</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/ui_files_hub.jpg" alt="Hollow Files Browse Hub" width="220"/><br/>
+      <sub><b>Hollow Files Hub</b><br/>Google Files-style category tiles, Safe Folder & drive switcher</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/ui_gallery_vault.jpg" alt="Isolated Gallery and Safe Folder" width="220"/><br/>
+      <sub><b>Gallery & Safe Folder</b><br/>AES-256-GCM encrypted media grid & PIN-derived key unlock</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/ui_mount_terminal.jpg" alt="System and Mount Terminal" width="220"/><br/>
+      <sub><b>Mount Terminal</b><br/>Live LSPosed/root health telemetry, mounts & boot script tools</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## Core Features
 
-### 1. Per-App Storage Isolation Modes
-Choose the exact storage behavior for every isolated app:
+### 1. Granular Per-App Isolation Modes
+Configure exact storage behavior independently for every installed app:
 
-- **Hollow Drive (Default Shared Workspace)**  
-  Connects the app to **Hollow Drive**—a clean, shared virtual storage and gallery used across your isolated apps. Apps in this mode can only see files placed inside Hollow Drive, never your personal phone storage.
-- **Separate App Drive**  
-  Assigns the app its own dedicated virtual drive (similar to a private SD card). Files created or saved by the app stay strictly inside its own drive and cannot be seen by any other app.
-- **Encrypted Separate Drive**  
-  Protects the app's dedicated drive with **AES-256 encryption**, ensuring sensitive media and documents remain locked and protected at rest.
-- **Blank Gallery**  
-  Presents an empty photo gallery and folder list to the app so your personal media stays completely unseen while the app continues to work normally.
-- **View Only**  
-  Allows viewing while preventing the app from writing new files, hidden trackers, or extra folder clutter onto your storage.
+| Mode | Behavior | Best For |
+| :--- | :--- | :--- |
+| **Hollow Workspace** (`SHARED_WORKSPACE`) | Connects the app to shared `Hollow_Drive` storage and gallery—only files inside Hollow Drive are visible. | Messaging & social apps sharing media safely (WhatsApp, AyuGram, Snapchat) |
+| **Per-App Sandbox** (`SANDBOX_REDIRECT`) | Gives the app its own isolated virtual drive under `Drives/<package>` with zero cross-app visibility. | Sensitive apps needing strict per-app storage separation |
+| **Blank Gallery** (`FAKE_EMPTY`) | Returns empty `MediaStore` cursors and empty media folders while allowing normal app operation. | Apps that demand photo permissions but shouldn't see any media |
+| **Read-Only** (`READ_ONLY`) | Allows reads inside the sandbox while blocking writes, `mkdir`, `rename`, and root folder pollution. | Preventing stray cache/tracker folders on storage |
 
----
+### 2. Built-in Hollow Files & Media Gallery
+- **Unified Storage Hub:** Browse **Hollow Drive**, per-app **Separate Drives**, and **Phone Storage (`/storage/emulated/0`)** in one place with instant copy/move into isolated drives.
+- **Smart Media Categories:** Instant breakdowns for **Images, Videos, Audio, Documents, Archives (ZIP), and Apps (APKs)**.
+- **Optimized Video & Image Previews:** Fast video frame thumbnails (`MediaMetadataRetriever`), zoomable lightbox, favorites, and album view.
+- **Import Integrity:** Preserves and sniffs magic-byte file headers during import so WhatsApp, Telegram forks, and Snapchat never reject imported media as unsupported.
+- **Full Archive & Sharing Tools:** Multi-select bulk operations, ZIP compress/extract with Zip-Slip traversal protection, rename, checksum inspection, and `FileProvider` sharing.
 
-### 2. Built-in Isolated File & Media Manager
-Manage all of your isolated storage spaces directly from one unified **Files** hub:
+### 3. AES-256-GCM Safe Folder & Dual PIN Security
+- **Separate Keys & PINs:** Dedicated **App Lock PIN** protects opening Hollow Mount itself, while an independent **Safe Folder PIN** derives a PBKDF2 + AES-256-GCM key to encrypt confidential notes, photos, and documents (`.isov`).
+- **Cryptographic Persistence:** Because the encryption key is derived cleanly from your Safe Folder PIN + salt, your encrypted files remain recoverable across reinstalls.
+- **Secure Shredder:** Overwrites and unlinks deleted sensitive files safely (with symlink-escape guards).
 
-- **Hollow Drive & Separate App Drives:** Browse your shared Hollow Drive alongside individual app drives as distinct storage volumes.
-- **Smart Media Categories:** Quickly filter and preview **Images, Videos, Audio, Documents, Downloads, and Archives** inside your isolated drives.
-- **Isolated Gallery Viewer:** Inspect photos and media stored across your virtual drives without mixing them into your personal system gallery.
-- **Encrypted Vault & Secure Shredding:** Lock confidential files with AES-256 protection or permanently shred sensitive data so it cannot be recovered.
-- **Full File Operations:** Create folders, import files from your phone into an isolated drive, copy, move, rename, compress/extract archives, and share safely.
-
----
-
-### 3. System Photo & File Picker Control
-Control what happens when an isolated app tries to open the Android system file or photo picker:
-
-- **Allow System Picker:** Let the system picker open normally so you can cherry-pick a single photo or file from your phone to share with the app on demand.
-- **Block System Picker:** Prevent isolated apps from opening the system-wide picker altogether, forcing them to rely strictly on their isolated gallery and drive.
+### 4. Privacy & Stealth Controls
+- **System Picker Policy (`ALLOW` / `BLOCK`):** Either allow on-demand Android Photo Picker selections (atomically copied into the app's sandbox) or block system pickers altogether per app.
+- **Anti-Leak Shielding:** Automatically swaps `MediaScannerConnection.scanFile`, `ACTION_MEDIA_SCANNER_SCAN_FILE`, and `ContentResolver.call("scan_file")` so system `MediaProvider` never indexes vault files.
+- **Adaptive Launcher Icons & Stealth Name:** Switch home screen icons between **Dynamic Material You**, **Cyber Eclipse**, **Crimson Void**, and **Obsidian Minimal**, and customize the underlying `/data/local/<folderName>` vault name.
+- **Root Mount Namespace Manager (Optional):** Bind-mounts per-app volumes (`nsenter`) and generates Magisk / KernelSU / APatch boot scripts directly from the built-in terminal.
 
 ---
 
-### 4. Private Root Volume Management (Optional)
-For advanced users with root access, Hollow Mount can attach and detach dedicated virtual storage volumes on demand:
-- **On-Demand Attach & Detach:** Mount private storage volumes only when needed and detach them when done.
-- **Automatic Rest Sealing:** Automatically seal and encrypt detached volumes at rest for maximum physical and digital security.
-- **Live Mount Diagnostics:** View active volume status, storage telemetry, and isolation health in real time.
+## Architecture Overview
+
+Hollow Mount pairs an **authenticated ContentProvider IPC bridge** with a **5-layer LSPosed/Vector hook engine** and an **optional Root Storage Shield**:
+
+```text
+Target App Process (LSPosed / Vector)               Hollow Mount Manager (com.hollow.mount)
+├── Layer 1: MediaStore & ContentResolver           ├── Jetpack Compose Material 3 UI
+│   └── query / insert / openFile / scan_file       │   ├── AppsScreen & Mode Rules
+├── Layer 2: SQLiteSession Cursor Guard             │   ├── FilesScreen + GalleryScreen
+├── Layer 3: System Photo & File Picker Hook        │   ├── VaultScreen (AES-256-GCM Locker)
+├── Layer 4: java.io.File & BitmapFactory           │   └── SettingsScreen & MountTerminal
+│   └── lexical canonicalPath + top-down mkdirs     ├── IsoVaultConfigProvider (UID-Verified IPC)
+└── Layer 5: libcore.io (IoBridge / BlockGuardOs)   └── RootStorageShield (su / nsenter)
+    └── StorageManager + Environment getters            └── /data/local/.HollowMount (1023:1023, 2777, :s0)
+```
+
+### Multi-App Vault Safety
+- **No `realpath("/data")` EACCES crashes:** Lexical path normalization and top-down single-level `mkdir()` (`mkdirsInVault`) bypass Bionic `lstat("/data")` denials on Android 10–16.
+- **MCS Category Normalization:** `RootStorageShield` enforces shared `media_rw` (`1023:1023`), `2777` mode, and category-free `u:object_r:media_rw_data_file:s0` labels so multiple isolated apps (e.g. WhatsApp + Telegram forks) can share `Hollow_Drive/Android/media` without SELinux MCS category lockouts.
 
 ---
 
-### 5. Personalization & Stealth Themes
-Tailor Hollow Mount's look and home screen presence to match your device:
-- **Material 3 Pro Dark & Light Themes** with optional **Material You Dynamic Wallpaper Colors**.
-- **Selectable Launcher Icons:** Switch seamlessly between **Dynamic Material You**, **Cyber Cyan**, **Crimson**, and **Minimal Stealth** home screen icons.
+## Project Structure
+
+```text
+app/src/main/java/com/hollow/mount/
+├── MainActivity.kt                         # Single-activity Compose host & App Lock gate
+├── IsoVaultApp.kt                          # Room DB, repository graph & root vault sync
+├── ui/theme/                               # OLED Material 3 schemes, Jakarta & JetBrains Mono fonts
+└── isolation/
+    ├── crypto/                             # AES-256-GCM cipher, PBKDF2 key provider, SecureShredder
+    ├── data/                               # Room DAO/Entities + Settings/Config/Vault repositories
+    ├── feature/                            # Compose screens & ViewModels (Apps, Files, Gallery, Vault, Terminal, Settings)
+    ├── hook/                               # StorageIsolationHook (5-layer LSPosed engine) & bridge
+    ├── model/                              # IsolationMode, PickerPolicy, IsolationRuleManager
+    ├── mount/                              # RootStorageShield, MountManager (nsenter), RootFileBrowser
+    ├── pkg/                                # Installed app scanner
+    ├── provider/                           # IsoVaultConfigProvider (UID-checked FD & stat bridge)
+    └── ui/                                 # Reusable Compose UI components & ViewModel factory
+```
 
 ---
 
-## Key Benefits at a Glance
+## Requirements & Setup
 
-- **Zero Gallery Snooping:** Apps only see the photos and files you explicitly place in their virtual drive.
-- **Clean Phone Storage:** Eliminate random app folders and leftover junk from your main storage.
-- **Granular Per-App Control:** Mix and match shared drives, private drives, encrypted drives, or blank galleries for each app.
-- **Effortless File Transfer:** Move files between your real storage, Hollow Drive, and individual app drives anytime using the built-in File Manager.
+- **Android Version:** Android 10 – 16 (API 29 – 36)
+- **Root Environment:** Magisk, KernelSU, or APatch (for vault permission initialization and optional namespace bind mounts)
+- **Xposed Framework:** Actively maintained LSPosed / Vector fork (e.g., JingMatrix LSPosed or Vector) with Zygisk enabled
+
+### Installation
+1. Install the Hollow Mount APK and grant **All Files Access** + **Root (`su`)** permission when prompted.
+2. Enable **Hollow Mount** inside **LSPosed / Vector Manager** and check the target apps you want to isolate in the module's scope.
+3. Open **Hollow Mount → Storage Isolate**, enable an app, choose its isolation mode, and force-stop/relaunch the target app.
+
+---
+
+## Building from Source
+
+```bash
+# Compile Debug APK
+./gradlew assembleDebug
+
+# Run JVM & Robolectric unit tests
+./gradlew :app:testDebugUnitTest
+```
+
+---
+
+## License
+
+This project is intended for personal privacy, storage sandboxing, and security research on rooted Android devices.

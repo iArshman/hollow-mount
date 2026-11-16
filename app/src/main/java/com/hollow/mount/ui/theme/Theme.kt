@@ -113,22 +113,6 @@ val IsoVaultProShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp)
 )
 
-val ShapeCardExtraLarge = RoundedCornerShape(28.dp)
-val ShapeTileLarge = RoundedCornerShape(16.dp)
-val ShapeThumbnailMedium = RoundedCornerShape(12.dp)
-val ShapeFloatingBar = RoundedCornerShape(32.dp)
-val ShapeBulkActionBar = RoundedCornerShape(28.dp)
-
-/**
- * Grouped list row corner helper:
- * Outer corner 24dp, inner corner 6dp, gap 2dp.
- */
-fun groupedRowShape(isTop: Boolean, isBottom: Boolean): RoundedCornerShape {
-    val topRadius = if (isTop) 24.dp else 6.dp
-    val bottomRadius = if (isBottom) 24.dp else 6.dp
-    return RoundedCornerShape(topRadius, topRadius, bottomRadius, bottomRadius)
-}
-
 @Composable
 fun IsoVaultTheme(
     darkTheme: Boolean = true,
@@ -165,21 +149,3 @@ fun IsoVaultTheme(
         content = content
     )
 }
-
-val AppLightColorScheme = IsoVaultLightScheme
-val AppDarkColorScheme = IsoVaultDarkScheme
-val AppShapes = IsoVaultProShapes
-
-@Composable
-fun AppTheme(
-    darkTheme: Boolean = true,
-    dynamicColor: Boolean = false,
-    content: @Composable () -> Unit
-) = IsoVaultTheme(darkTheme = darkTheme, dynamicColor = dynamicColor, content = content)
-
-@Composable
-fun MyApplicationTheme(
-    darkTheme: Boolean = true,
-    dynamicColor: Boolean = false,
-    content: @Composable () -> Unit
-) = IsoVaultTheme(darkTheme = darkTheme, dynamicColor = dynamicColor, content = content)
