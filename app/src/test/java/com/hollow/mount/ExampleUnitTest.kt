@@ -324,6 +324,26 @@ class ExampleUnitTest {
             "NagramXF external cache dir must not be intercepted",
             IsolationRuleManager.shouldInterceptExternalPath("nu.gpu.nagram", "/storage/emulated/0/Android/data/nu.gpu.nagram/cache")
         )
+        assertTrue(
+            "NagramXF Android/media/<pkg> must be intercepted to match Context.getExternalMediaDirs()",
+            IsolationRuleManager.shouldInterceptExternalPath("nu.gpu.nagram", "/storage/emulated/0/Android/media/nu.gpu.nagram")
+        )
+        assertTrue(
+            "NagramXF Android/media/<pkg>/Telegram/Telegram Images must be intercepted",
+            IsolationRuleManager.shouldInterceptExternalPath("nu.gpu.nagram", "/storage/emulated/0/Android/media/nu.gpu.nagram/Telegram/Telegram Images")
+        )
+
+        val tempVault = Files.createTempDirectory("hollow_nagram_mkdirs_test").toFile()
+        try {
+            val nestedMediaDir = File(tempVault, "Android/media/nu.gpu.nagram/Telegram/Telegram Images")
+            assertTrue(
+                "mkdirsInVault must create multi-level nested directories top-down using single-level mkdir()",
+                IsolationRuleManager.mkdirsInVault(nestedMediaDir, tempVault)
+            )
+            assertTrue(nestedMediaDir.exists() && nestedMediaDir.isDirectory)
+        } finally {
+            tempVault.deleteRecursively()
+        }
     }
 
     @Test

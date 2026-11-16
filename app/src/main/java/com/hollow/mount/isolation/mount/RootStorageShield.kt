@@ -100,7 +100,7 @@ object RootStorageShield {
             if [ "${'$'}OLD_VAULT" != "${'$'}NEW_VAULT" ] && [ -d "${'$'}OLD_VAULT" ] && [ ! -e "${'$'}NEW_VAULT" ]; then
                 mv "${'$'}OLD_VAULT" "${'$'}NEW_VAULT" 2>/dev/null || true
             fi
-            mkdir -p "${'$'}NEW_VAULT/Hollow_Drive" "${'$'}NEW_VAULT/Drives" 2>/dev/null || true
+            mkdir -p "${'$'}NEW_VAULT/Hollow_Drive" "${'$'}NEW_VAULT/Hollow_Drive/Android/media" "${'$'}NEW_VAULT/Hollow_Drive/DCIM/Camera" "${'$'}NEW_VAULT/Hollow_Drive/Pictures" "${'$'}NEW_VAULT/Hollow_Drive/Movies" "${'$'}NEW_VAULT/Hollow_Drive/Music" "${'$'}NEW_VAULT/Hollow_Drive/Download" "${'$'}NEW_VAULT/Hollow_Drive/Documents" "${'$'}NEW_VAULT/Hollow_Drive/Telegram" "${'$'}NEW_VAULT/Drives" 2>/dev/null || true
             touch "${'$'}NEW_VAULT/.nomedia" "${'$'}NEW_VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
             chown -R 1023:1023 "${'$'}NEW_VAULT" 2>/dev/null || true
             chmod -R 2777 "${'$'}NEW_VAULT/Hollow_Drive" "${'$'}NEW_VAULT/Drives" 2>/dev/null || true
@@ -109,6 +109,33 @@ object RootStorageShield {
         """.trimIndent()
         return try {
             MountManager.runAsRoot(script, timeoutSeconds = 10L).exitCode == 0
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Fast root mkdir + SELinux MCS category reset for a specific directory inside `/data/local/<vault>`.
+     * Used when a shared directory (e.g., `Hollow_Drive/Android/media`) was previously created by
+     * another isolated app with a private SELinux MCS category (`:cXXX,cYYY`), blocking other apps.
+     */
+    fun ensureVaultDirWritableBlocking(targetDir: java.io.File): Boolean {
+        val absPath = targetDir.absolutePath
+        if (!IsolationRuleManager.isVaultPath(absPath)) return false
+        val folderName = IsolationRuleManager.getActiveBaseFolderName()
+        val activeVaultPath = "/data/local/$folderName"
+        val script = """
+            VAULT=${shellQuote(activeVaultPath)}
+            TARGET=${shellQuote(absPath)}
+            chmod 0711 /data /data/local 2>/dev/null || true
+            mkdir -p "${'$'}TARGET" 2>/dev/null || true
+            chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
+            chmod -R 2777 "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
+            chmod 0711 "${'$'}VAULT" 2>/dev/null || true
+            chcon -R u:object_r:media_rw_data_file:s0 "${'$'}VAULT" 2>/dev/null || true
+        """.trimIndent()
+        return try {
+            MountManager.runAsRoot(script, timeoutSeconds = 5L).exitCode == 0
         } catch (_: Throwable) {
             false
         }
@@ -127,7 +154,7 @@ object RootStorageShield {
             appops set "${'$'}MGR_PKG" MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
             appops set "${'$'}MGR_PKG" LEGACY_storage allow 2>/dev/null || true
             chmod 0711 /data /data/local 2>/dev/null || true
-            mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
+            mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Hollow_Drive/Android/media" "${'$'}VAULT/Hollow_Drive/DCIM/Camera" "${'$'}VAULT/Hollow_Drive/Pictures" "${'$'}VAULT/Hollow_Drive/Movies" "${'$'}VAULT/Hollow_Drive/Music" "${'$'}VAULT/Hollow_Drive/Download" "${'$'}VAULT/Hollow_Drive/Documents" "${'$'}VAULT/Hollow_Drive/Telegram" "${'$'}VAULT/Drives" 2>/dev/null || true
             touch "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
             chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
             chmod -R 2777 "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
@@ -169,14 +196,14 @@ object RootStorageShield {
             pm grant "${'$'}MGR_PKG" android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
             pm grant "${'$'}MGR_PKG" android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null || true
 
-            # 2. Ensure /data and /data/local have traverse-only (0711) permissions and create active vault
+            # 2. Ensure /data and /data/local have traverse-only (0711) permissions and pre-create shared standard folders
             chmod 0711 /data /data/local 2>/dev/null || true
-            mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
+            mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Hollow_Drive/Android/media" "${'$'}VAULT/Hollow_Drive/DCIM/Camera" "${'$'}VAULT/Hollow_Drive/Pictures" "${'$'}VAULT/Hollow_Drive/Movies" "${'$'}VAULT/Hollow_Drive/Music" "${'$'}VAULT/Hollow_Drive/Download" "${'$'}VAULT/Hollow_Drive/Documents" "${'$'}VAULT/Hollow_Drive/Telegram" "${'$'}VAULT/Drives" 2>/dev/null || true
             touch "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
 
             prepare_app_sandbox() {
                 PKG="${'$'}1"
-                mkdir -p "${'$'}VAULT/Drives/${'$'}PKG" 2>/dev/null || true
+                mkdir -p "${'$'}VAULT/Hollow_Drive/Android/media/${'$'}PKG" "${'$'}VAULT/Drives/${'$'}PKG" "${'$'}VAULT/Drives/${'$'}PKG/Android/media/${'$'}PKG" "${'$'}VAULT/Drives/${'$'}PKG/DCIM/Camera" "${'$'}VAULT/Drives/${'$'}PKG/Pictures" "${'$'}VAULT/Drives/${'$'}PKG/Movies" "${'$'}VAULT/Drives/${'$'}PKG/Music" "${'$'}VAULT/Drives/${'$'}PKG/Download" "${'$'}VAULT/Drives/${'$'}PKG/Documents" "${'$'}VAULT/Drives/${'$'}PKG/Telegram" 2>/dev/null || true
                 touch "${'$'}VAULT/Drives/${'$'}PKG/.nomedia" 2>/dev/null || true
                 if [ -d "${'$'}LOWER/Android/data/${'$'}PKG" ]; then
                     restorecon -R "${'$'}LOWER/Android/data/${'$'}PKG" 2>/dev/null || true
@@ -195,8 +222,8 @@ object RootStorageShield {
             chmod 0711 "${'$'}VAULT" 2>/dev/null || true
             chcon -R u:object_r:media_rw_data_file:s0 "${'$'}VAULT" 2>/dev/null || true
 
-            # 4. Purge any leaked MediaProvider index rows referencing /data/local/ or /.HollowMount/
-            content delete --uri content://media/external/file --where "_data LIKE '/data/local/%' OR _data LIKE '%/.HollowMount/%'" 2>/dev/null || true
+            # 4. Purge any leaked MediaProvider index rows in background so root setup never blocks on app_process boot
+            (content delete --uri content://media/external/file --where "_data LIKE '/data/local/%' OR _data LIKE '%/.HollowMount/%'" >/dev/null 2>&1 &)
         """.trimIndent()
 
         val wrappedGlobalScript = """

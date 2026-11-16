@@ -283,9 +283,11 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             capturedContext = ctx
                         }
                         if (!storageHooksAttachedInProcess.get()) {
-                            val ruleAfterContext = resolveRuleForPackage(pkg)
-                            if (ruleAfterContext.isIsolated) {
-                                attachAllIsolationHooksIfNeeded(lpparam, pkg, ruleAfterContext)
+                            if (firstCapture || param.thisObject is android.app.Application) {
+                                val ruleAfterContext = resolveRuleForPackage(pkg)
+                                if (ruleAfterContext.isIsolated) {
+                                    attachAllIsolationHooksIfNeeded(lpparam, pkg, ruleAfterContext)
+                                }
                             }
                         } else if (firstCapture) {
                             copyExecutor.execute {
@@ -1431,7 +1433,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
                     var createdDirect = false
                     try {
-                        resolvedTarget.parentFile?.mkdirs()
+                        resolvedTarget.parentFile?.let { IsolationRuleManager.mkdirsInVault(it, sandboxRoot) }
                         if (!resolvedTarget.exists()) resolvedTarget.createNewFile()
                         createdDirect = resolvedTarget.exists()
                         if (createdDirect) {
@@ -1535,7 +1537,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             virtualUriMap[uriStr] = targetFile
                         }
                         try {
-                            targetFile.parentFile?.mkdirs()
+                            targetFile.parentFile?.let { IsolationRuleManager.mkdirsInVault(it, sandboxRoot) }
                             if (!targetFile.exists()) targetFile.createNewFile()
                             IsolationRuleManager.makeWorldAccessibleInVault(targetFile, sandboxRoot)
                             when (methodName) {
@@ -2173,7 +2175,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val dst = File(sandboxRoot, relDst)
                     var copiedDirect = false
                     try {
-                        dst.parentFile?.mkdirs()
+                        dst.parentFile?.let { IsolationRuleManager.mkdirsInVault(it, sandboxRoot) }
                         resolver.openInputStream(u)?.use { i ->
                             FileOutputStream(dst).use { o -> i.copyTo(o) }
                         }
@@ -2484,7 +2486,8 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         }
                         isHandlingHook.set(true)
                         try {
-                            dest.parentFile?.mkdirs()
+                            val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                            dest.parentFile?.let { IsolationRuleManager.mkdirsInVault(it, sandboxRoot) }
                         } catch (_: Throwable) {
                         } finally {
                             isHandlingHook.set(false)
@@ -2501,7 +2504,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             val destTarget = resolveSandboxTargetForPath(sandboxRoot, destPath)
                             var copied = false
                             try {
-                                destTarget.parentFile?.mkdirs()
+                                destTarget.parentFile?.let { IsolationRuleManager.mkdirsInVault(it, sandboxRoot) }
                                 file.inputStream().use { inp ->
                                     destTarget.outputStream().use { out -> inp.copyTo(out) }
                                 }
@@ -2534,14 +2537,43 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         param.result = false
                         return
                     }
-                    // Auto-create missing parent folders when an enabled app calls single-level mkdir() or createNewFile()
-                    if (methodName == "mkdir" || methodName == "mkdirs" || methodName == "createNewFile") {
+                    if (methodName == "mkdir" || methodName == "mkdirs") {
                         isHandlingHook.set(true)
                         try {
                             val sandboxRoot = getOrCreateSandboxRoot(pkg)
                             val target = resolveSandboxTargetForPath(sandboxRoot, path)
-                            target.parentFile?.mkdirs()
-                            target.parentFile?.let { IsolationRuleManager.makeWorldAccessibleInVault(it, sandboxRoot) }
+                            if (target.exists()) {
+                                param.result = false
+                                return
+                            }
+                            if (IsolationRuleManager.mkdirsInVault(target, sandboxRoot)) {
+                                IsolationRuleManager.makeWorldAccessibleInVault(target, sandboxRoot)
+                                param.result = true
+                                return
+                            }
+                            val rel = relativeToSandbox(sandboxRoot, target)
+                            val ok = callProvider(
+                                IsoVaultConfigProvider.METHOD_MKDIR_SANDBOX,
+                                pkg,
+                                Bundle().apply { putString("rel", rel) }
+                            )?.getBoolean("ok", false) == true
+                            param.result = ok
+                        } catch (_: Throwable) {
+                        } finally {
+                            isHandlingHook.set(false)
+                        }
+                        return
+                    }
+                    // Auto-create missing parent folders when an enabled app calls createNewFile()
+                    if (methodName == "createNewFile") {
+                        isHandlingHook.set(true)
+                        try {
+                            val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                            val target = resolveSandboxTargetForPath(sandboxRoot, path)
+                            target.parentFile?.let {
+                                IsolationRuleManager.mkdirsInVault(it, sandboxRoot)
+                                IsolationRuleManager.makeWorldAccessibleInVault(it, sandboxRoot)
+                            }
                         } catch (_: Throwable) {
                         } finally {
                             isHandlingHook.set(false)
@@ -2669,6 +2701,11 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         }
                         return
                     }
+                    // When sandboxRoot is already directly readable in-process, a false/0 result means
+                    // the file genuinely does not exist (ENOENT) — avoid firing Binder IPC on every probe.
+                    if (sandboxRoot.exists() && sandboxRoot.canRead()) {
+                        return
+                    }
                     val stat = callProvider(
                         IsoVaultConfigProvider.METHOD_STAT_SANDBOX,
                         pkg,
@@ -2698,16 +2735,23 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
         // 6C. Hook File.getCanonicalPath() and File.getCanonicalFile() for vault paths.
         // On Android 10–16, Bionic's realpath() calls lstat("/data") and lstat("/data/local"),
-        // which SELinux blocks with EACCES for untrusted_app. When WhatsApp's MediaFileUtils or
-        // ExifInterface calls file.getCanonicalPath() on an imported file inside /data/local/<vault>,
-        // unhooked getCanonicalPath() throws IOException("Permission denied"), causing WhatsApp to
-        // reject the file with "The file format is not supported".
+        // which SELinux blocks with EACCES for untrusted_app. We also handle vault paths even when
+        // isHandlingHook is true so internal File.mkdirs() or canonicalPath calls never hit realpath("/data").
         val canonicalPathHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                if (isHandlingHook.get() == true) return
                 val file = param.thisObject as? File ?: return
                 val rawPath = file.path
-                if (!IsolationRuleManager.isVaultPath(rawPath) && !isSandboxOrInterceptedPath(pkg, rawPath)) return
+                if (IsolationRuleManager.isVaultPath(rawPath)) {
+                    val cleanAbs = IsolationRuleManager.normalizeLexicalAbsolutePath(rawPath)
+                    param.result = if (param.method.name == "getCanonicalFile") {
+                        File(cleanAbs)
+                    } else {
+                        cleanAbs
+                    }
+                    return
+                }
+                if (isHandlingHook.get() == true) return
+                if (!isSandboxOrInterceptedPath(pkg, rawPath)) return
                 isHandlingHook.set(true)
                 try {
                     val rule = resolveRuleForPackage(pkg)
@@ -2821,8 +2865,10 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     }
                     if (isWrite) {
                         try {
-                            targetFile.parentFile?.mkdirs()
-                            targetFile.parentFile?.let { IsolationRuleManager.makeWorldAccessibleInVault(it, sandboxRoot) }
+                            targetFile.parentFile?.let {
+                                IsolationRuleManager.mkdirsInVault(it, sandboxRoot)
+                                IsolationRuleManager.makeWorldAccessibleInVault(it, sandboxRoot)
+                            }
                         } catch (_: Throwable) {}
                         if (param.args.size >= 3 && param.args[2] is Int) {
                             param.args[2] = 438 // 0666 so created files in vault are readable by Hollow Mount File Manager
@@ -2929,8 +2975,10 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         }
                         if (methodName == "mkdir") {
                             try {
-                                targetFile.parentFile?.mkdirs()
-                                targetFile.parentFile?.let { IsolationRuleManager.makeWorldAccessibleInVault(it, sandboxRoot) }
+                                targetFile.parentFile?.let {
+                                    IsolationRuleManager.mkdirsInVault(it, sandboxRoot)
+                                    IsolationRuleManager.makeWorldAccessibleInVault(it, sandboxRoot)
+                                }
                             } catch (_: Throwable) {}
                             if (param.args.size >= 2 && param.args[1] is Int) {
                                 param.args[1] = 511 // 0777
@@ -2967,6 +3015,9 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 param.result = true
                                 return
                             }
+                            if (sandboxRoot.exists() && sandboxRoot.canRead()) {
+                                return
+                            }
                             val stat = callProvider(
                                 IsoVaultConfigProvider.METHOD_STAT_SANDBOX,
                                 pkg,
@@ -2978,6 +3029,8 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             return
                         }
                         if (param.throwable != null) {
+                            val errno = (param.throwable as? android.system.ErrnoException)?.errno
+                            val isEnoent = errno == android.system.OsConstants.ENOENT
                             val rule = resolveRuleForPackage(pkg)
                             if (!rule.isIsolated) return
                             val targetFile = resolveSandboxTargetForPath(sandboxRoot, path)
@@ -2985,6 +3038,9 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             when (methodName) {
                                 "mkdir", "remove", "unlink" -> {
                                     if (rule.mode == IsolationMode.READ_ONLY) return
+                                    if (methodName != "mkdir" && isEnoent && sandboxRoot.exists() && sandboxRoot.canRead()) {
+                                        return
+                                    }
                                     val providerMethod = if (methodName == "mkdir") {
                                         IsoVaultConfigProvider.METHOD_MKDIR_SANDBOX
                                     } else {
@@ -3012,6 +3068,11 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                         param.result = true
                                         return
                                     }
+                                    if (isEnoent && sandboxRoot.exists() && sandboxRoot.canRead()) {
+                                        param.throwable = null
+                                        param.result = false
+                                        return
+                                    }
                                     val stat = callProvider(
                                         IsoVaultConfigProvider.METHOD_STAT_SANDBOX,
                                         pkg,
@@ -3024,6 +3085,9 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                     if (rel.isEmpty()) {
                                         param.throwable = null
                                         param.result = android.system.Os.stat("/storage/emulated/0")
+                                        return
+                                    }
+                                    if (isEnoent && sandboxRoot.exists() && sandboxRoot.canRead()) {
                                         return
                                     }
                                     val stat = callProvider(
@@ -3083,7 +3147,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         }
                         val resolvedNew = if (interceptNew && !isWhitelisted(newPath, rule.whitelistedFolders)) {
                             val t = resolveSandboxTargetForPath(sandboxRoot, newPath)
-                            try { t.parentFile?.mkdirs() } catch (_: Throwable) {}
+                            try { t.parentFile?.let { IsolationRuleManager.mkdirsInVault(it, sandboxRoot) } } catch (_: Throwable) {}
                             t.absolutePath
                         } else {
                             newPath
@@ -3101,7 +3165,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             if (srcFile.exists() && srcFile.isFile) {
                                 var copied = false
                                 try {
-                                    dstFile.parentFile?.mkdirs()
+                                    dstFile.parentFile?.let { IsolationRuleManager.mkdirsInVault(it, sandboxRoot) }
                                     srcFile.inputStream().use { inp ->
                                         dstFile.outputStream().use { out -> inp.copyTo(out) }
                                     }
@@ -3264,7 +3328,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             }
                             if (rule.mode != IsolationMode.READ_ONLY && !subDir.exists()) {
                                 try {
-                                    if (!subDir.mkdirs()) {
+                                    if (!IsolationRuleManager.mkdirsInVault(subDir, sandboxRoot)) {
                                         callProvider(
                                             IsoVaultConfigProvider.METHOD_MKDIR_SANDBOX,
                                             pkg,
@@ -3314,6 +3378,45 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             XposedBridge.hookAllMethods(Environment::class.java, "isExternalStorageRemovable", removableFalseHook)
         } catch (_: Throwable) {}
 
+        // Virtualize StorageManager.getStorageVolume(File), StorageManager.getUuidForPath(File),
+        // and MediaStore.getVolumeName(File) so passing a /data/local/<vault> File never returns null
+        // or throws IllegalArgumentException / FileNotFoundException in NagramXF or WhatsApp.
+        val rewriteVaultFileArgToEmulatedHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val idx = param.args.indexOfFirst { it is File }
+                if (idx >= 0) {
+                    val f = param.args[idx] as File
+                    if (IsolationRuleManager.isVaultPath(f.path)) {
+                        val wasHandling = isHandlingHook.get() == true
+                        isHandlingHook.set(true)
+                        try {
+                            param.args[idx] = File("/storage/emulated/0")
+                        } finally {
+                            isHandlingHook.set(wasHandling)
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            val storageManagerClass = android.os.storage.StorageManager::class.java
+            XposedBridge.hookAllMethods(storageManagerClass, "getStorageVolume", rewriteVaultFileArgToEmulatedHook)
+            XposedBridge.hookAllMethods(storageManagerClass, "getUuidForPath", rewriteVaultFileArgToEmulatedHook)
+            XposedBridge.hookAllMethods(storageManagerClass, "getAllocationBytes", rewriteVaultFileArgToEmulatedHook)
+            XposedBridge.hookAllMethods(storageManagerClass, "getCacheQuotaBytes", rewriteVaultFileArgToEmulatedHook)
+            XposedBridge.hookAllMethods(storageManagerClass, "getCacheSizeBytes", rewriteVaultFileArgToEmulatedHook)
+        } catch (_: Throwable) {}
+        try {
+            XposedBridge.hookAllMethods(MediaStore::class.java, "getVolumeName", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val f = param.args.firstOrNull() as? File ?: return
+                    if (IsolationRuleManager.isVaultPath(f.path)) {
+                        param.result = "external_primary"
+                    }
+                }
+            })
+        } catch (_: Throwable) {}
+
         // Preserve app-private external dirs (/storage/emulated/0/Android/data/<pkg>/files & cache, /Android/obb/<pkg>)
         // so ContextImpl.ensureExternalDirsExistOrFilter never passes /data/local/... to StorageManager.mkdirs()
         // and NagramXF's EnvUtil.rootDirectories / availableDirectories[2] always receive valid non-null paths.
@@ -3348,7 +3451,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         }
 
         // Redirect Context.getExternalMediaDirs() -> sandboxRoot/Android/media/<pkg> in beforeHookedMethod
-        // so ContextImpl never invokes StorageManager.mkdirs() on /data/local/... and WhatsApp & Telegram
+        // so ContextImpl never invokes StorageManager.mkdirs() on /data/local/... and WhatsApp & NagramXF
         // always write their Android/media/<pkg> tree into the isolated vault drive.
         val externalMediaDirsHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -3365,9 +3468,9 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     } catch (_: Throwable) {
                         File(sandboxRoot, relMedia)
                     }
-                    if (rule.mode != IsolationMode.READ_ONLY && !mediaDir.exists()) {
+                    if (rule.mode != IsolationMode.READ_ONLY && (!mediaDir.exists() || !mediaDir.canWrite())) {
                         try {
-                            if (mediaDir.mkdirs()) {
+                            if (IsolationRuleManager.mkdirsInVault(mediaDir, sandboxRoot) && mediaDir.canWrite()) {
                                 IsolationRuleManager.makeWorldAccessibleInVault(mediaDir, sandboxRoot)
                             } else {
                                 callProvider(

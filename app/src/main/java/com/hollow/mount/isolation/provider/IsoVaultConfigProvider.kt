@@ -209,9 +209,19 @@ class IsoVaultConfigProvider : ContentProvider() {
         }
 
         if (isWrite) {
-            targetFile.parentFile?.mkdirs()
+            targetFile.parentFile?.let { parent ->
+                if (!IsolationRuleManager.mkdirsInVault(parent, driveRoot)) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.ensureVaultDirWritableBlocking(parent)
+                }
+            }
             if (!targetFile.exists()) {
-                try { targetFile.createNewFile() } catch (_: Throwable) {}
+                val created = try { targetFile.createNewFile() } catch (_: Throwable) { false }
+                if (!created && !targetFile.exists()) {
+                    targetFile.parentFile?.let { parent ->
+                        com.hollow.mount.isolation.mount.RootStorageShield.ensureVaultDirWritableBlocking(parent)
+                    }
+                    try { targetFile.createNewFile() } catch (_: Throwable) {}
+                }
             }
             IsolationRuleManager.makeWorldAccessibleInVault(targetFile, driveRoot)
         } else if (!targetFile.exists() || !targetFile.isFile) {
@@ -266,7 +276,25 @@ class IsoVaultConfigProvider : ContentProvider() {
         }
 
         val rule = loadRule(pkg)
-        if (method != METHOD_CHECK_ISOLATED && !rule.isolated) {
+        if (method == METHOD_CHECK_ISOLATED) {
+            val baseFolderName = IsolationRuleManager.getActiveBaseFolderName(context)
+            val canonicalDriveRoot = IsolationRuleManager.getCanonicalDriveRoot(pkg, rule.mode)
+            if (rule.isolated) {
+                com.hollow.mount.isolation.mount.RootStorageShield.ensurePackageMountedAsync(pkg)
+            }
+            result.putBoolean("isConfigured", rule.configured)
+            result.putBoolean("isIsolated", rule.isolated)
+            result.putBoolean("explicitlyDisabled", rule.configured && !rule.isolated)
+            result.putString("mode", rule.mode.name)
+            result.putString("whitelistedFolders", rule.whitelist)
+            result.putBoolean("blockPollution", rule.blockPollution)
+            result.putString("pickerPolicy", rule.pickerPolicy)
+            result.putString("baseFolderName", baseFolderName)
+            result.putString("canonicalDrivePath", canonicalDriveRoot.absolutePath)
+            return result
+        }
+
+        if (!rule.isolated) {
             result.putString("error", "not_isolated")
             result.putBoolean("exists", false)
             result.putBoolean("ok", false)
@@ -275,21 +303,6 @@ class IsoVaultConfigProvider : ContentProvider() {
         val driveRoot = resolveInitializedDriveRoot(pkg, rule)
 
         when (method) {
-            METHOD_CHECK_ISOLATED -> {
-                if (rule.isolated) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.ensurePackageMountedAsync(pkg)
-                }
-                result.putBoolean("isConfigured", rule.configured)
-                result.putBoolean("isIsolated", rule.isolated)
-                result.putBoolean("explicitlyDisabled", rule.configured && !rule.isolated)
-                result.putString("mode", rule.mode.name)
-                result.putString("whitelistedFolders", rule.whitelist)
-                result.putBoolean("blockPollution", rule.blockPollution)
-                result.putString("pickerPolicy", rule.pickerPolicy)
-                result.putString("baseFolderName", IsolationRuleManager.getActiveBaseFolderName(context))
-                result.putString("canonicalDrivePath", driveRoot.absolutePath)
-            }
-
             METHOD_STAT_SANDBOX -> {
                 val rel = IsolationRuleManager.sanitizeRelative(extras?.getString("rel") ?: "")
                 val ext = rel.substringAfterLast('.', "").lowercase()
@@ -352,7 +365,15 @@ class IsoVaultConfigProvider : ContentProvider() {
                     result.putBoolean("ok", false)
                     return result
                 }
-                val ok = if (target.exists()) target.isDirectory else target.mkdirs()
+                var ok = if (target.exists() && target.isDirectory) {
+                    true
+                } else {
+                    IsolationRuleManager.mkdirsInVault(target, driveRoot)
+                }
+                if (!ok || !target.canWrite()) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.ensureVaultDirWritableBlocking(target)
+                    ok = target.exists() && target.isDirectory
+                }
                 if (ok) {
                     IsolationRuleManager.makeWorldAccessibleInVault(target, driveRoot)
                 }
@@ -376,11 +397,25 @@ class IsoVaultConfigProvider : ContentProvider() {
                     result.putBoolean("ok", false)
                     return result
                 }
-                target.parentFile?.mkdirs()
-                val ok = try {
+                target.parentFile?.let { parent ->
+                    if (!IsolationRuleManager.mkdirsInVault(parent, driveRoot)) {
+                        com.hollow.mount.isolation.mount.RootStorageShield.ensureVaultDirWritableBlocking(parent)
+                    }
+                }
+                var ok = try {
                     if (!target.exists()) target.createNewFile() else true
                 } catch (_: Throwable) {
                     false
+                }
+                if (!ok && !target.exists()) {
+                    target.parentFile?.let { parent ->
+                        com.hollow.mount.isolation.mount.RootStorageShield.ensureVaultDirWritableBlocking(parent)
+                    }
+                    ok = try {
+                        if (!target.exists()) target.createNewFile() else true
+                    } catch (_: Throwable) {
+                        false
+                    }
                 }
                 if (ok) {
                     IsolationRuleManager.makeWorldAccessibleInVault(target, driveRoot)
@@ -423,7 +458,11 @@ class IsoVaultConfigProvider : ContentProvider() {
                 try {
                     val src = IsolationRuleManager.resolveSafeChild(driveRoot, fromRel)
                     val dst = IsolationRuleManager.resolveSafeChild(driveRoot, toRel)
-                    dst.parentFile?.mkdirs()
+                    dst.parentFile?.let { parent ->
+                        if (!IsolationRuleManager.mkdirsInVault(parent, driveRoot)) {
+                            com.hollow.mount.isolation.mount.RootStorageShield.ensureVaultDirWritableBlocking(parent)
+                        }
+                    }
                     val ok = src.renameTo(dst)
                     result.putBoolean("ok", ok)
                     result.putString("path", dst.absolutePath)

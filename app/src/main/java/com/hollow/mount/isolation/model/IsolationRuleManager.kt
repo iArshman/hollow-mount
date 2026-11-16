@@ -254,6 +254,79 @@ object IsolationRuleManager {
     }
 
     /**
+     * Step-by-step directory creation inside `/data/local/<folderName>` that uses single-level
+     * [File.mkdir] on each segment instead of [File.mkdirs].
+     *
+     * On Android 10–16, `java.io.File.mkdirs()` calls `getCanonicalFile()` whenever more than one
+     * directory level is missing. Because Bionic's `realpath()` calls `lstat("/data")` and
+     * `lstat("/data/local")`, SELinux denies it with `EACCES` for `untrusted_app`, causing
+     * `File.mkdirs()` to catch `IOException` and return `false` without creating any directories.
+     * Creating each segment top-down with single-level `mkdir()` bypasses `getCanonicalFile()` completely.
+     */
+    @SuppressLint("SetWorldReadable", "SetWorldWritable")
+    fun mkdirsInVault(targetDir: File, rootDir: File = File(CANONICAL_BASE_PATH)): Boolean {
+        try {
+            val normTarget = normalizeLexicalAbsolutePath(targetDir.absolutePath).trimEnd('/')
+            val normBase = normalizeLexicalAbsolutePath(CANONICAL_BASE_PATH).trimEnd('/')
+            val normRoot = normalizeLexicalAbsolutePath(rootDir.absolutePath).trimEnd('/')
+
+            val anchorPath = when {
+                normTarget == normRoot || normTarget.startsWith("$normRoot/") -> normRoot
+                normTarget == normBase || normTarget.startsWith("$normBase/") -> normBase
+                else -> return targetDir.mkdirs()
+            }
+
+            val anchorFile = File(anchorPath)
+            if (!anchorFile.exists()) {
+                val baseFile = File(normBase)
+                if (!baseFile.exists()) {
+                    try { baseFile.mkdir() } catch (_: Throwable) {}
+                }
+                if (anchorPath != normBase && anchorPath.startsWith("$normBase/")) {
+                    val relAnchor = anchorPath.removePrefix("$normBase/")
+                    var curAnchor = baseFile
+                    for (seg in relAnchor.split('/')) {
+                        if (seg.isEmpty()) continue
+                        curAnchor = File(curAnchor, seg)
+                        if (!curAnchor.exists()) {
+                            try { curAnchor.mkdir() } catch (_: Throwable) {}
+                        }
+                        try {
+                            curAnchor.setReadable(true, false)
+                            curAnchor.setWritable(true, false)
+                            curAnchor.setExecutable(true, false)
+                        } catch (_: Throwable) {}
+                    }
+                }
+            }
+
+            if (normTarget == anchorPath) {
+                return anchorFile.exists() && anchorFile.isDirectory
+            }
+
+            val rel = normTarget.removePrefix("$anchorPath/")
+            var cur = anchorFile
+            for (seg in rel.split('/')) {
+                if (seg.isEmpty()) continue
+                cur = File(cur, seg)
+                if (!cur.exists()) {
+                    try { cur.mkdir() } catch (_: Throwable) {}
+                }
+                if (cur.exists()) {
+                    try {
+                        cur.setReadable(true, false)
+                        cur.setWritable(true, false)
+                        cur.setExecutable(true, false)
+                    } catch (_: Throwable) {}
+                }
+            }
+            return cur.exists() && cur.isDirectory
+        } catch (_: Throwable) {
+            return false
+        }
+    }
+
+    /**
      * Initializes [driveRoot] and `.nomedia` markers without pre-creating clutter subfolders.
      * Subfolders are created on demand when an enabled app or the user writes to them.
      */
@@ -265,11 +338,11 @@ object IsolationRuleManager {
         }
         try {
             val baseDir = File(CANONICAL_BASE_PATH)
-            if (!baseDir.exists()) baseDir.mkdirs()
+            if (!baseDir.exists()) mkdirsInVault(baseDir, baseDir)
             baseDir.setExecutable(true, false)
             ensureNoMedia(baseDir)
 
-            if (!driveRoot.exists()) driveRoot.mkdirs()
+            if (!driveRoot.exists()) mkdirsInVault(driveRoot, baseDir)
             makeWorldAccessibleInVault(driveRoot, driveRoot)
             ensureNoMedia(driveRoot)
 
@@ -468,8 +541,7 @@ object IsolationRuleManager {
             rel.startsWith("Android/obb/", ignoreCase = true) ||
             (pkg.isNotBlank() && (
                 norm.contains("/Android/data/$pkg") ||
-                norm.contains("/Android/obb/$pkg") ||
-                norm.contains("/Android/media/$pkg")
+                norm.contains("/Android/obb/$pkg")
             ))
         ) {
             return false
@@ -586,7 +658,7 @@ object IsolationRuleManager {
         return out.joinToString("/")
     }
 
-    private fun normalizeLexicalAbsolutePath(absPath: String): String {
+    fun normalizeLexicalAbsolutePath(absPath: String): String {
         val norm = absPath.replace("\\", "/").replace("\u0000", "")
         val out = ArrayList<String>()
         for (segment in norm.split('/')) {
@@ -629,6 +701,10 @@ object IsolationRuleManager {
         val candLex = normalizeLexicalAbsolutePath(candidate.absolutePath).trimEnd('/')
         val lexicallyInside = candLex == rootLex || candLex.startsWith("$rootLex/")
         if (!lexicallyInside) return false
+
+        if (isVaultPath(rootLex) || isVaultPath(candLex)) {
+            return true
+        }
 
         return try {
             val rootCanon = rootDir.canonicalPath.trimEnd(File.separatorChar)
