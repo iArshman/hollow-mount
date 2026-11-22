@@ -6,7 +6,6 @@ import com.hollow.mount.isolation.data.repository.IsolationConfigRepository
 import com.hollow.mount.isolation.data.repository.SettingsRepository
 import com.hollow.mount.isolation.data.repository.VaultRepository
 import com.hollow.mount.isolation.model.IsolationRuleManager
-import com.hollow.mount.isolation.model.SettingsStore
 import com.hollow.mount.isolation.pkg.AppPackageRepository
 import com.hollow.mount.isolation.util.runHollowCatching
 import kotlinx.coroutines.CoroutineScope
@@ -43,9 +42,6 @@ class IsoVaultApp : Application() {
         super.onCreate()
         instance = this
         IsolationRuleManager.getActiveBaseFolderName(this)
-        if (!IsolationRuleManager.getReadableSharedPrefs(this).contains(IsolationRuleManager.KEY_PICKER_POLICY)) {
-            IsolationRuleManager.publishPickerPolicy(SettingsStore.load(this).pickerPolicy)
-        }
 
         // Re-publish every stored rule so hooked apps see the current state after a reboot or update.
         applicationScope.launch { republishRules() }

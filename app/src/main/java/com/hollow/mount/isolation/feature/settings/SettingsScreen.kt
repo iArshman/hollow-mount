@@ -61,7 +61,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hollow.mount.isolation.model.HollowIconTheme
-import com.hollow.mount.isolation.model.PickerPolicy
 import com.hollow.mount.isolation.ui.components.GroupedList
 import com.hollow.mount.isolation.ui.components.HollowDynamicEmblem
 import com.hollow.mount.isolation.ui.components.SectionRow

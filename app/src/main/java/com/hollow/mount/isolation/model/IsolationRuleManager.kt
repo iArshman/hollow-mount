@@ -19,7 +19,6 @@ object IsolationRuleManager {
     const val MODULE_PKG = "com.hollow.mount"
     const val MANAGER_PKG = "com.hollow.mount"
     const val PREFS_NAME = "isovault_rules"
-    const val KEY_PICKER_POLICY = "global_picker_policy"
     const val KEY_BASE_FOLDER_NAME = "custom_base_folder_name"
     const val DEFAULT_BASE_FOLDER_NAME = ".HollowMount"
 
@@ -86,8 +85,7 @@ object IsolationRuleManager {
         val isIsolated: Boolean,
         val mode: IsolationMode,
         val blockRootPollution: Boolean,
-        val whitelistedFolders: Set<String>,
-        val pickerPolicy: PickerPolicy = PickerPolicy.ALLOW
+        val whitelistedFolders: Set<String>
     )
 
     fun sanitizeFolderName(rawName: String?): String {
@@ -354,15 +352,6 @@ object IsolationRuleManager {
         return driveRoot
     }
 
-    fun publishPickerPolicy(policy: PickerPolicy) {
-        val app = IsoVaultApp.instanceOrNull() ?: return
-        try {
-            getReadableSharedPrefs(app).edit().putString(KEY_PICKER_POLICY, policy.name).commit()
-            ensureWorldReadable(app)
-        } catch (_: Throwable) {
-        }
-    }
-
     @SuppressLint("WorldReadableFiles")
     @Suppress("DEPRECATION")
     fun isXSharedPrefsHooked(context: Context): Boolean {
@@ -411,8 +400,7 @@ object IsolationRuleManager {
         packageName: String,
         mode: IsolationMode,
         blockRootPollution: Boolean = true,
-        whitelistedFolders: Set<String> = emptySet(),
-        allowSystemPicker: Boolean = true
+        whitelistedFolders: Set<String> = emptySet()
     ) {
         val cleanWhitelist = whitelistedFolders.map { it.trim() }.filter { it.isNotBlank() }.toSet()
         publish(
@@ -420,8 +408,7 @@ object IsolationRuleManager {
             isolated = true,
             mode = mode,
             blockRootPollution = blockRootPollution,
-            whitelist = cleanWhitelist.joinToString(","),
-            allowSystemPicker = allowSystemPicker
+            whitelist = cleanWhitelist.joinToString(",")
         )
         com.hollow.mount.isolation.mount.RootStorageShield.ensurePackageMountedAsync(packageName)
     }
@@ -430,16 +417,14 @@ object IsolationRuleManager {
         packageName: String,
         mode: IsolationMode,
         blockRootPollution: Boolean,
-        whitelistedFolders: Set<String>,
-        allowSystemPicker: Boolean = true
+        whitelistedFolders: Set<String>
     ) {
         publish(
             pkg = packageName,
             isolated = false,
             mode = mode,
             blockRootPollution = blockRootPollution,
-            whitelist = whitelistedFolders.joinToString(","),
-            allowSystemPicker = allowSystemPicker
+            whitelist = whitelistedFolders.joinToString(",")
         )
     }
 
@@ -448,8 +433,7 @@ object IsolationRuleManager {
         isolated: Boolean,
         mode: IsolationMode,
         blockRootPollution: Boolean,
-        whitelist: String,
-        allowSystemPicker: Boolean
+        whitelist: String
     ) {
         val app = IsoVaultApp.instanceOrNull() ?: return
         try {
@@ -460,7 +444,7 @@ object IsolationRuleManager {
                 .putString("${pkg}_mode", mode.name)
                 .putBoolean("${pkg}_pollution", blockRootPollution)
                 .putString("${pkg}_whitelist", whitelist)
-                .putBoolean("${pkg}_picker_allow", allowSystemPicker)
+                .remove("${pkg}_picker_allow")
                 .commit()
             ensureWorldReadable(app)
         } catch (_: Throwable) {

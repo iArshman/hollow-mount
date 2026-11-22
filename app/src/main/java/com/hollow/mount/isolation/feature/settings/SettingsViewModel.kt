@@ -7,7 +7,6 @@ import com.hollow.mount.isolation.data.repository.IsolationConfigRepository
 import com.hollow.mount.isolation.data.repository.SettingsRepository
 import com.hollow.mount.isolation.model.AppSettings
 import com.hollow.mount.isolation.model.HollowIconTheme
-import com.hollow.mount.isolation.model.PickerPolicy
 import com.hollow.mount.isolation.mount.MountEntry
 import com.hollow.mount.isolation.mount.MountManager
 import com.hollow.mount.isolation.pkg.InstalledAppInfo
@@ -78,11 +77,6 @@ class SettingsViewModel(
             settingsRepository.updateSettings { it.copy(hollowIconTheme = theme) }
             settingsRepository.applyLauncherIconTheme(theme)
         }
-    }
-
-    fun setPickerPolicy(policy: PickerPolicy) {
-        settingsRepository.updateSettings { it.copy(pickerPolicy = policy) }
-        settingsRepository.postStatusMessage("System picker policy set to ${policy.title}")
     }
 
     fun checkRoot() {

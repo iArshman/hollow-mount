@@ -95,8 +95,7 @@ class IsoVaultConfigProvider : ContentProvider() {
         val isolated: Boolean,
         val mode: IsolationMode,
         val whitelist: String,
-        val blockPollution: Boolean,
-        val pickerPolicy: String
+        val blockPollution: Boolean
     )
 
     private fun loadRule(pkg: String): RuleSnapshot {
@@ -108,15 +107,12 @@ class IsoVaultConfigProvider : ContentProvider() {
             val modeName = prefs.getString("${pkg}_mode", IsolationMode.SHARED_WORKSPACE.name)
                 ?: IsolationMode.SHARED_WORKSPACE.name
             val parsedMode = IsolationMode.fromStoredName(modeName, IsolationMode.SHARED_WORKSPACE)
-            val allowPicker = prefs.getBoolean("${pkg}_picker_allow", true)
-            val appPickerPolicy = if (allowPicker) "ALLOW" else "BLOCK"
             return RuleSnapshot(
                 configured = true,
                 isolated = isolated,
                 mode = parsedMode,
                 whitelist = prefs.getString("${pkg}_whitelist", "") ?: "",
-                blockPollution = prefs.getBoolean("${pkg}_pollution", true),
-                pickerPolicy = appPickerPolicy
+                blockPollution = prefs.getBoolean("${pkg}_pollution", true)
             )
         }
 
@@ -132,8 +128,7 @@ class IsoVaultConfigProvider : ContentProvider() {
                 isolated = cachedConfig.isIsolated,
                 mode = cachedConfig.isolationMode,
                 whitelist = cachedConfig.whitelistedFolders,
-                blockPollution = cachedConfig.blockRootPollution,
-                pickerPolicy = globalPickerPolicy()
+                blockPollution = cachedConfig.blockRootPollution
             )
         }
 
@@ -142,15 +137,8 @@ class IsoVaultConfigProvider : ContentProvider() {
             isolated = false,
             mode = IsolationMode.SHARED_WORKSPACE,
             whitelist = "",
-            blockPollution = false,
-            pickerPolicy = globalPickerPolicy()
+            blockPollution = false
         )
-    }
-
-    private fun globalPickerPolicy(): String {
-        val ctx = context ?: return "ALLOW"
-        return IsolationRuleManager.getReadableSharedPrefs(ctx)
-            .getString(IsolationRuleManager.KEY_PICKER_POLICY, "ALLOW") ?: "ALLOW"
     }
 
     private fun resolveInitializedDriveRoot(pkg: String, rule: RuleSnapshot): File {
@@ -288,7 +276,6 @@ class IsoVaultConfigProvider : ContentProvider() {
             result.putString("mode", rule.mode.name)
             result.putString("whitelistedFolders", rule.whitelist)
             result.putBoolean("blockPollution", rule.blockPollution)
-            result.putString("pickerPolicy", rule.pickerPolicy)
             result.putString("baseFolderName", baseFolderName)
             result.putString("canonicalDrivePath", canonicalDriveRoot.absolutePath)
             return result
@@ -513,7 +500,7 @@ class IsoVaultConfigProvider : ContentProvider() {
                                     else -> true
                                 }
                             }
-                            .take(250)
+                            .take(1000)
                             .forEach { found.add(it) }
                     }
                 }

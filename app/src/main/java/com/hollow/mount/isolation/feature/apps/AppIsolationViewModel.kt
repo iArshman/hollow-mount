@@ -155,23 +155,6 @@ class AppIsolationViewModel(
         }
     }
 
-    fun updateEncryptMediaOnly(packageName: String, redirectMediaPicker: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val existing = configRepository.getConfigForPackage(packageName) ?: return@launch
-            val updated = existing.copy(
-                encryptMediaOnly = redirectMediaPicker,
-                lastAccessedTimestamp = System.currentTimeMillis()
-            )
-            configRepository.insertOrUpdateConfig(updated)
-            configRepository.notifyConfigChanged()
-            if (updated.isIsolated) {
-                configRepository.publishEnabledRule(updated)
-            }
-            settingsRepository.postStatusMessage("Picker isolation ${if (redirectMediaPicker) "enabled" else "disabled"} for ${existing.appName}")
-            refreshSelectedApp(packageName)
-        }
-    }
-
     fun updateWhitelistedFolders(packageName: String, foldersCsv: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val existing = configRepository.getConfigForPackage(packageName) ?: return@launch

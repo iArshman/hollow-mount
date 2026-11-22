@@ -104,8 +104,7 @@ class IsolationConfigRepository(
             packageName = config.packageName,
             mode = config.isolationMode,
             blockRootPollution = config.blockRootPollution,
-            whitelistedFolders = whitelistSet(config),
-            allowSystemPicker = config.encryptMediaOnly
+            whitelistedFolders = whitelistSet(config)
         )
     }
 
@@ -114,8 +113,7 @@ class IsolationConfigRepository(
             packageName = config.packageName,
             mode = config.isolationMode,
             blockRootPollution = config.blockRootPollution,
-            whitelistedFolders = whitelistSet(config),
-            allowSystemPicker = config.encryptMediaOnly
+            whitelistedFolders = whitelistSet(config)
         )
     }
 }

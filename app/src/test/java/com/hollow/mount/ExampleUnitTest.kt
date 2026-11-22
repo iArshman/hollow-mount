@@ -483,7 +483,7 @@ class ExampleUnitTest {
             assertEquals("jpg", fixedJpeg.extension.lowercase())
             assertTrue(fixedJpeg.exists())
 
-            // 2. Extensionless MP4 video imported from picker
+            // 2. Extensionless MP4 video imported into vault
             val rawMp4 = File(tempDir, "video_987654")
             rawMp4.writeBytes(byteArrayOf(0, 0, 0, 24, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 'i'.code.toByte(), 's'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte()))
             val fixedMp4 = fmCompanion.ensureExtensionMatchesHeaderIfNeeded(rawMp4)

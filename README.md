@@ -24,7 +24,7 @@ Modern Android apps routinely demand broad media and storage access just to send
 
 - **Invisible to User 0 & System Gallery:** Vault files live outside `/storage/emulated/0`, preventing Google Photos, stock galleries, and unisolated apps from indexing or browsing them.
 - **Survives App Uninstall:** Stored outside `/data/user/0/com.hollow.mount`, so reinstalling or updating Hollow Mount never wipes your vault data.
-- **Zero-Duplicate Media Handling:** Native thumbnail decoding for images & videos, real file-header MIME sniffing on import, and automatic exclusion of `Sent/`, `Private/`, and `.Shared/` clutter from in-app gallery pickers.
+- **Zero-Duplicate Media Handling:** Native thumbnail decoding for images & videos, real file-header MIME sniffing on import, and automatic exclusion of `Sent/`, `Private/`, and `.Shared/` clutter from in-app galleries.
 
 ---
 
@@ -80,7 +80,6 @@ Configure exact storage behavior independently for every installed app:
 - **Secure Shredder:** Overwrites and unlinks deleted sensitive files safely (with symlink-escape guards).
 
 ### 4. Privacy & Stealth Controls
-- **System Picker Policy (`ALLOW` / `BLOCK`):** Either allow on-demand Android Photo Picker selections (atomically copied into the app's sandbox) or block system pickers altogether per app.
 - **Anti-Leak Shielding:** Automatically swaps `MediaScannerConnection.scanFile`, `ACTION_MEDIA_SCANNER_SCAN_FILE`, and `ContentResolver.call("scan_file")` so system `MediaProvider` never indexes vault files.
 - **Adaptive Launcher Icons & Stealth Name:** Switch home screen icons between **Dynamic Material You**, **Cyber Eclipse**, **Crimson Void**, and **Obsidian Minimal**, and customize the underlying `/data/local/<folderName>` vault name.
 - **Root Mount Namespace Manager (Optional):** Bind-mounts per-app volumes (`nsenter`) and generates Magisk / KernelSU / APatch boot scripts directly from the built-in terminal.
@@ -89,18 +88,18 @@ Configure exact storage behavior independently for every installed app:
 
 ## Architecture Overview
 
-Hollow Mount pairs an **authenticated ContentProvider IPC bridge** with a **5-layer LSPosed/Vector hook engine** and an **optional Root Storage Shield**:
+Hollow Mount pairs an **authenticated ContentProvider IPC bridge** with a **multi-layer LSPosed/Vector hook engine** and an **optional Root Storage Shield**:
 
 ```text
 Target App Process (LSPosed / Vector)               Hollow Mount Manager (com.hollow.mount)
 ├── Layer 1: MediaStore & ContentResolver           ├── Jetpack Compose Material 3 UI
 │   └── query / insert / openFile / scan_file       │   ├── AppsScreen & Mode Rules
-├── Layer 2: SQLiteSession Cursor Guard             │   ├── FilesScreen + GalleryScreen
-├── Layer 3: System Photo & File Picker Hook        │   ├── VaultScreen (AES-256-GCM Locker)
-├── Layer 4: java.io.File & BitmapFactory           │   └── SettingsScreen & MountTerminal
-│   └── lexical canonicalPath + top-down mkdirs     ├── IsoVaultConfigProvider (UID-Verified IPC)
-└── Layer 5: libcore.io (IoBridge / BlockGuardOs)   └── RootStorageShield (su / nsenter)
-    └── StorageManager + Environment getters            └── /data/local/.HollowMount (1023:1023, 2777, :s0)
+├── Layer 2: java.io.File & BitmapFactory           │   ├── FilesScreen + GalleryScreen
+│   └── lexical canonicalPath + top-down mkdirs     │   ├── VaultScreen (AES-256-GCM Locker)
+└── Layer 3: libcore.io (IoBridge / BlockGuardOs)   │   └── SettingsScreen & MountTerminal
+    └── StorageManager + Environment getters        ├── IsoVaultConfigProvider (UID-Verified IPC)
+                                                    └── RootStorageShield (su / nsenter)
+                                                        └── /data/local/.HollowMount (1023:1023, 2777, :s0)
 ```
 
 ### Multi-App Vault Safety
@@ -120,8 +119,8 @@ app/src/main/java/com/hollow/mount/
     ├── crypto/                             # AES-256-GCM cipher, PBKDF2 key provider, SecureShredder
     ├── data/                               # Room DAO/Entities + Settings/Config/Vault repositories
     ├── feature/                            # Compose screens & ViewModels (Apps, Files, Gallery, Vault, Terminal, Settings)
-    ├── hook/                               # StorageIsolationHook (5-layer LSPosed engine) & bridge
-    ├── model/                              # IsolationMode, PickerPolicy, IsolationRuleManager
+    ├── hook/                               # StorageIsolationHook (multi-layer LSPosed engine) & bridge
+    ├── model/                              # IsolationMode, IsolationRuleManager
     ├── mount/                              # RootStorageShield, MountManager (nsenter), RootFileBrowser
     ├── pkg/                                # Installed app scanner
     ├── provider/                           # IsoVaultConfigProvider (UID-checked FD & stat bridge)

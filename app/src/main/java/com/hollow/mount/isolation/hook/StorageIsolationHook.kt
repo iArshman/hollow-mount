@@ -1,14 +1,11 @@
 package com.hollow.mount.isolation.hook
 
-import android.app.Activity
 import android.app.AndroidAppHelper
-import android.app.Instrumentation
 import android.content.ContentProviderClient
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Intent
 import android.content.res.AssetFileDescriptor
-import android.database.CursorWindow
 import android.database.MatrixCursor
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -24,7 +21,6 @@ import android.provider.MediaStore
 import android.util.Log
 import com.hollow.mount.isolation.model.IsolationMode
 import com.hollow.mount.isolation.model.IsolationRuleManager
-import com.hollow.mount.isolation.model.PickerPolicy
 import com.hollow.mount.isolation.provider.IsoVaultConfigProvider
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.IXposedHookZygoteInit
@@ -52,8 +48,7 @@ import com.hollow.mount.isolation.mount.MountManager
  *    inside Hollow Mount's shared drive or the app's own data directory, at the java.io.File, libcore and Environment layers;
  *  - answer MediaStore queries and inserts from that sandbox only, so the app's gallery shows
  *    nothing from the real phone and anything it saves stays in the sandbox;
- *  - block reads of real media URIs unless the user picked them through a picker, and copy picked
- *    files into the sandbox.
+ *  - block reads of real media URIs outside the isolated sandbox.
  */
 class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
@@ -86,9 +81,6 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         private val virtualUriMap = ConcurrentHashMap<String, File>()
         private val nextVirtualId = AtomicLong(100_000L)
 
-        // Cache of URIs explicitly selected by the user via file/media pickers
-        private val userAllowedUris = ConcurrentHashMap<String, Boolean>()
-
         private val MEDIA_AUTHORITIES = setOf(
             "media",
             "com.android.providers.media.documents",
@@ -98,81 +90,6 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             "com.android.providers.downloads.documents",
             "downloads"
         )
-
-        private val DEFAULT_MEDIA_COLUMNS = arrayOf(
-            "_id",
-            "_data",
-            "_display_name",
-            "_size",
-            "mime_type",
-            "date_added",
-            "date_modified",
-            "datetaken",
-            "width",
-            "height",
-            "orientation",
-            "bucket_id",
-            "bucket_display_name",
-            "relative_path",
-            "duration",
-            "media_type",
-            "is_pending",
-            "is_trashed",
-            "is_favorite",
-            "generation_added",
-            "generation_modified",
-            "volume_name",
-            "owner_package_name",
-            "title",
-            "album",
-            "artist",
-            "resolution",
-            "is_drm",
-            "parent",
-            "format",
-            "storage_id"
-        )
-    }
-
-    /**
-     * Crash-proof empty MatrixCursor for when the sandbox has 0 media files.
-     * Prevents IllegalArgumentException in apps (e.g. Snapchat) that call getColumnIndexOrThrow before moveToFirst().
-     */
-    private class SafeEmptyMatrixCursor(projection: Array<String>) : MatrixCursor(projection, 0) {
-        override fun getCount(): Int = 0
-
-        override fun getColumnIndex(columnName: String?): Int {
-            if (columnName == null) return 0
-            val idx = super.getColumnIndex(columnName)
-            return if (idx >= 0) idx else 0
-        }
-
-        override fun getColumnIndexOrThrow(columnName: String?): Int {
-            if (columnName == null) return 0
-            val idx = super.getColumnIndex(columnName)
-            return if (idx >= 0) idx else 0
-        }
-
-        override fun getExtras(): Bundle = Bundle.EMPTY
-    }
-
-    /**
-     * Crash-proof MatrixCursor populated with the isolated sandbox's media files.
-     */
-    private class SafeSandboxMatrixCursor(projection: Array<String>) : MatrixCursor(projection) {
-        override fun getColumnIndex(columnName: String?): Int {
-            if (columnName == null) return 0
-            val idx = super.getColumnIndex(columnName)
-            return if (idx >= 0) idx else 0
-        }
-
-        override fun getColumnIndexOrThrow(columnName: String?): Int {
-            if (columnName == null) return 0
-            val idx = super.getColumnIndex(columnName)
-            return if (idx >= 0) idx else 0
-        }
-
-        override fun getExtras(): Bundle = Bundle.EMPTY
     }
 
     @Volatile
@@ -325,8 +242,6 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         try {
             try { android.system.Os.umask(0) } catch (_: Throwable) {}
             attachMediaStoreAndProviderHooks(lpparam, pkg)
-            attachPickerInterceptorHooks(lpparam, pkg)
-            attachSnapchatAndGallerySqliteHooks(lpparam, pkg)
             attachFileHooks(lpparam, pkg, rule)
             attachLowLevelOsHooks(lpparam, pkg, rule)
             attachEnvironmentHooks(lpparam, pkg, rule)
@@ -435,10 +350,8 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 val pollution = prefs.getBoolean("${pkg}_pollution", false)
                 val whitelistStr = prefs.getString("${pkg}_whitelist", "") ?: ""
                 val whitelist = whitelistStr.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
-                val allowPicker = prefs.getBoolean("${pkg}_picker_allow", true)
-                val picker = if (allowPicker) PickerPolicy.ALLOW else PickerPolicy.BLOCK
                 cachedRuleAuthoritative = true
-                return IsolationRuleManager.AppRule(pkg, isolated, mode, pollution, whitelist, picker)
+                return IsolationRuleManager.AppRule(pkg, isolated, mode, pollution, whitelist)
             } else if (prefs.all.isNotEmpty()) {
                 // Shared preferences reloaded cleanly and app is not configured in Hollow Mount
                 cachedRuleAuthoritative = true
@@ -476,8 +389,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         val pollution = bundle.getBoolean("blockPollution", false)
                         val whitelistStr = bundle.getString("whitelistedFolders", "") ?: ""
                         val whitelist = whitelistStr.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
-                        val picker = parsePickerPolicy(bundle.getString("pickerPolicy"))
-                        return IsolationRuleManager.AppRule(pkg, isolated, mode, pollution, whitelist, picker)
+                        return IsolationRuleManager.AppRule(pkg, isolated, mode, pollution, whitelist)
                     } else {
                         return IsolationRuleManager.AppRule(
                             packageName = pkg,
@@ -500,30 +412,6 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             blockRootPollution = false,
             whitelistedFolders = emptySet()
         )
-    }
-
-    private fun parsePickerPolicy(name: String?): PickerPolicy =
-        try { PickerPolicy.valueOf(name ?: "ALLOW") } catch (_: IllegalArgumentException) { PickerPolicy.ALLOW }
-
-    /**
-     * Cancels a picker the app tried to open: the app is told the user backed out, exactly as if
-     * they had pressed back in the picker.
-     */
-    private fun cancelPicker(activity: Activity, requestCode: Int) {
-        Handler(Looper.getMainLooper()).post {
-            try {
-                XposedHelpers.callMethod(
-                    activity,
-                    "onActivityResult",
-                    arrayOf<Class<*>>(Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, Intent::class.java),
-                    requestCode,
-                    Activity.RESULT_CANCELED,
-                    null
-                )
-            } catch (t: Throwable) {
-                XposedBridge.log("[IsoVault] Could not deliver picker cancel: ${t.message}")
-            }
-        }
     }
 
     private fun isGalleryWhitelisted(rule: IsolationRuleManager.AppRule): Boolean {
@@ -825,7 +713,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         }
     }
 
-    private data class SandboxMediaEntry(
+    internal data class SandboxMediaEntry(
         val file: File,
         val sizeBytes: Long,
         val lastModifiedMs: Long
@@ -869,7 +757,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 else -> true
                             }
                         }
-                        .take(250)
+                        .take(1000)
                         .forEach { f ->
                             val sz = f.length()
                             val dedupKey = "${f.name.lowercase()}|$sz"
@@ -958,24 +846,6 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         }
     }
 
-    private val NUMERIC_MEDIA_COLUMNS = setOf(
-        "_id", "id", "_size", "size", "date_added", "date_modified", "datetaken",
-        "width", "height", "orientation", "bucket_id", "duration", "media_type",
-        "is_pending", "is_trashed", "is_favorite", "generation_added", "generation_modified",
-        "is_drm", "parent", "format", "storage_id"
-    )
-
-    private fun normalizeSelectionPaths(text: String, sandboxRoot: File): String {
-        val rootPath = sandboxRoot.absolutePath.trimEnd('/')
-        var out = text
-            .replace("/sdcard/", "$rootPath/")
-            .replace("/storage/self/primary/", "$rootPath/")
-        if (!out.contains(rootPath) && out.contains("/storage/emulated/0/")) {
-            out = out.replace("/storage/emulated/0/", "$rootPath/")
-        }
-        return out
-    }
-
     private fun attachMediaStoreAndProviderHooks(
         lpparam: XC_LoadPackage.LoadPackageParam,
         pkg: String
@@ -994,9 +864,6 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val rule = resolveRuleForPackage(pkg)
                     if (!rule.isIsolated) return
                     val uriStr = uri.toString()
-                    if (userAllowedUris.containsKey(uriStr) || userAllowedUris.containsKey(uriStr.substringBefore('?'))) {
-                        return
-                    }
                     val sandboxRoot = getOrCreateSandboxRoot(pkg)
                     val targetFile = resolveSandboxFileForUri(uri, sandboxRoot, pkg)
                     if (targetFile != null) {
@@ -1021,7 +888,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             XposedBridge.hookAllMethods(ContentProviderClient::class.java, "getType", mediaGetTypeHook)
         } catch (_: Throwable) {}
 
-        // A. MediaStore & ContentProvider QUERIES (Camera Roll, Categories, Pagination & Single Item Lookups)
+        // A. MediaStore & ContentProvider QUERIES (Camera Roll, Categories, Pagination, Aggregates & Single Item Lookups)
         val mediaQueryHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (isHandlingHook.get() == true) return
@@ -1036,21 +903,18 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val rule = resolveRuleForPackage(pkg)
                     if (!rule.isIsolated) return
                     if (isGalleryWhitelisted(rule)) return
-                    val rawUriStr = uri.toString()
-                    if (userAllowedUris.containsKey(rawUriStr) || userAllowedUris.containsKey(rawUriStr.substringBefore('?'))) {
-                        return
-                    }
 
-                    val requestedProjection = param.args.getOrNull(uriIndex + 1) as? Array<*>
+                    val requestedProjection = (param.args.getOrNull(uriIndex + 1) as? Array<*>)
+                        ?.mapNotNull { (it as? String)?.takeIf { s -> s.isNotBlank() } }
+                        ?.toTypedArray()
+
                     val mergedColumns = LinkedHashSet<String>()
-                    requestedProjection?.forEach { col ->
-                        if (col is String && col.isNotBlank()) mergedColumns.add(col)
-                    }
-                    DEFAULT_MEDIA_COLUMNS.forEach { mergedColumns.add(it) }
+                    requestedProjection?.forEach { mergedColumns.add(it) }
+                    SandboxMediaQueryEngine.DEFAULT_MEDIA_COLUMNS.forEach { mergedColumns.add(it) }
 
                     // Blank Gallery (FAKE_EMPTY): always return 0 media items
                     if (rule.mode == IsolationMode.FAKE_EMPTY) {
-                        param.result = SafeEmptyMatrixCursor(mergedColumns.toTypedArray())
+                        param.result = SandboxMediaQueryEngine.SafeEmptyMatrixCursor(mergedColumns.toTypedArray())
                         return
                     }
 
@@ -1058,18 +922,20 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val uriStrLower = uri.toString().lowercase()
                     val singleId = uri.lastPathSegment?.toLongOrNull()
 
-                    // Parse selection, selectionArgs, sortOrder, limit, and offset from both
+                    // Parse selection, selectionArgs, sortOrder, groupBy, having, limit, and offset from both
                     // classic (String, String[], String) args and Android 10-16 Bundle queryArgs
                     val arg2 = param.args.getOrNull(uriIndex + 2)
                     val queryArgsBundle = (arg2 as? Bundle) ?: (param.args.firstOrNull { it is Bundle } as? Bundle)
-                    var rawSelection: String? = (arg2 as? String)
+                    val rawSelection: String? = (arg2 as? String)
                         ?: queryArgsBundle?.getString("android:query-arg-sql-selection")
-                    var rawSelectionArgs: Array<String>? = ((param.args.getOrNull(uriIndex + 3) as? Array<*>)
+                    val rawSelectionArgs: Array<String>? = ((param.args.getOrNull(uriIndex + 3) as? Array<*>)
                         ?.mapNotNull { it?.toString() }
                         ?.toTypedArray())
                         ?: queryArgsBundle?.getStringArray("android:query-arg-sql-selection-args")
                     var rawSortOrder: String? = (param.args.getOrNull(uriIndex + 4) as? String)
                         ?: queryArgsBundle?.getString("android:query-arg-sql-sort-order")
+                    val bundleGroupBy: String? = queryArgsBundle?.getString("android:query-arg-sql-group-by")
+                    val bundleHaving: String? = queryArgsBundle?.getString("android:query-arg-sql-having")
 
                     if (rawSortOrder.isNullOrBlank() && queryArgsBundle != null) {
                         val sortCols = queryArgsBundle.getStringArray("android:query-arg-sort-columns")
@@ -1158,161 +1024,47 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         mediaEntries.addAll(collectAllSandboxMedia(sandboxRoot, pkg, filterType))
                     }
 
-                    if (mediaEntries.isEmpty()) {
-                        param.result = SafeEmptyMatrixCursor(mergedColumns.toTypedArray())
+                    val hasExpressionProjection = requestedProjection?.any { col ->
+                        !col.matches(Regex("^[a-zA-Z0-9_]+$"))
+                    } == true
+
+                    if (mediaEntries.isEmpty() && !hasExpressionProjection) {
+                        param.result = SandboxMediaQueryEngine.SafeEmptyMatrixCursor(mergedColumns.toTypedArray())
                         return
                     }
 
-                    // Build full column map per item and evaluate the caller's exact SQL WHERE, ORDER BY, LIMIT, OFFSET
-                    val columnsList = mergedColumns.toList()
-                    val rowsById = LinkedHashMap<Long, Array<Any?>>()
-
-                    android.database.sqlite.SQLiteDatabase.create(null).use { memDb ->
-                        val colDefs = LinkedHashSet<String>()
-                        DEFAULT_MEDIA_COLUMNS.forEach { colDefs.add(it) }
-                        columnsList.forEach { col ->
-                            if (col.matches(Regex("^[a-zA-Z0-9_]+$"))) colDefs.add(col)
-                        }
-                        val createColsSql = colDefs.joinToString(", ") { col ->
-                            val type = if (col in NUMERIC_MEDIA_COLUMNS) "INTEGER" else "TEXT"
-                            "\"$col\" $type"
-                        }
-                        memDb.execSQL("CREATE TABLE media_items ($createColsSql)")
-
-                        memDb.beginTransaction()
-                        try {
-                            for (entry in mediaEntries.distinctBy { it.file.absolutePath }) {
-                                val file = entry.file
-                                val virtualId = registerSandboxMedia(file)
-                                val ext = file.extension.lowercase()
-                                val mime = getMimeTypeFromExtension(ext, file)
-                                val isVideo = mime.startsWith("video/")
-                                val isAudio = mime.startsWith("audio/")
-                                val isImage = mime.startsWith("image/")
-                                val defaultBucket = when {
-                                    isImage -> "Pictures"
-                                    isVideo -> "Movies"
-                                    isAudio -> "Music"
-                                    else -> "Download"
-                                }
-                                val probe = probeMedia(pkg, file, entry.sizeBytes, entry.lastModifiedMs, mime)
-                                val rawRelDir = try {
-                                    file.parentFile?.relativeToOrSelf(sandboxRoot)?.path?.replace("\\", "/")?.trim('/') ?: ""
-                                } catch (_: Throwable) { "" }
-                                val relDir = if (rawRelDir.isEmpty() || rawRelDir == ".") defaultBucket else rawRelDir
-                                val rawBucketName = file.parentFile?.name ?: defaultBucket
-                                val bucketName = if (file.parentFile?.absolutePath == sandboxRoot.absolutePath || rawBucketName.isBlank()) {
-                                    defaultBucket
-                                } else {
-                                    rawBucketName
-                                }
-                                val dateSec = entry.lastModifiedMs / 1000L
-
-                                val row = arrayOfNulls<Any>(columnsList.size)
-                                val cv = ContentValues()
-
-                                for (col in colDefs) {
-                                    val value: Any? = when (col) {
-                                        "_id", "id" -> virtualId
-                                        "_data", "data" -> file.absolutePath
-                                        "_display_name", "display_name" -> file.name
-                                        "_size", "size" -> entry.sizeBytes
-                                        "mime_type" -> mime
-                                        "date_added" -> dateSec
-                                        "date_modified" -> dateSec
-                                        "datetaken" -> entry.lastModifiedMs
-                                        "width" -> probe.width ?: 1080
-                                        "height" -> probe.height ?: 1920
-                                        "orientation" -> 0
-                                        "bucket_id" -> relDir.hashCode()
-                                        "bucket_display_name" -> bucketName
-                                        "relative_path" -> if (relDir.endsWith("/")) relDir else "$relDir/"
-                                        "duration" -> probe.durationMs ?: 0L
-                                        "media_type" -> when {
-                                            isVideo -> 3
-                                            isAudio -> 2
-                                            isImage -> 1
-                                            else -> 6
-                                        }
-                                        "is_pending" -> 0
-                                        "is_trashed" -> 0
-                                        "is_favorite" -> 0
-                                        "generation_added" -> dateSec
-                                        "generation_modified" -> dateSec
-                                        "volume_name" -> "external_primary"
-                                        "owner_package_name" -> pkg
-                                        "title" -> file.nameWithoutExtension
-                                        "album" -> bucketName
-                                        "artist" -> "<unknown>"
-                                        "resolution" -> "${probe.width ?: 1080}x${probe.height ?: 1920}"
-                                        "is_drm" -> 0
-                                        "parent" -> 0
-                                        "format" -> if (isVideo) 0xB981 else if (isAudio) 0x3009 else 0x3801
-                                        "storage_id" -> 0x00010001
-                                        else -> null
-                                    }
-                                    when (value) {
-                                        is Long -> cv.put(col, value)
-                                        is Int -> cv.put(col, value)
-                                        is String -> cv.put(col, value)
-                                        null -> cv.putNull(col)
-                                    }
-                                }
-
-                                columnsList.forEachIndexed { idx, col ->
-                                    row[idx] = cv.get(col)
-                                }
-                                rowsById[virtualId] = row
-                                memDb.insert("media_items", null, cv)
-                            }
-                            memDb.setTransactionSuccessful()
-                        } finally {
-                            memDb.endTransaction()
-                        }
-
-                        val normalizedSelection = rawSelection?.let { normalizeSelectionPaths(it, sandboxRoot) }
-                        val normalizedArgs = rawSelectionArgs?.map { normalizeSelectionPaths(it, sandboxRoot) }?.toTypedArray()
-                        val orderBy = cleanSortOrder.ifBlank { "date_modified DESC, _id DESC" }
-                        val limitClause = when {
-                            limit != null -> "$offset, $limit"
-                            offset > 0 -> "$offset, 1000000"
-                            else -> null
-                        }
-
-                        val matchedIds = try {
-                            val ids = mutableListOf<Long>()
-                            memDb.query(
-                                "media_items",
-                                arrayOf("_id"),
-                                normalizedSelection,
-                                normalizedArgs,
-                                null,
-                                null,
-                                orderBy,
-                                limitClause
-                            ).use { c ->
-                                while (c.moveToNext()) {
-                                    ids.add(c.getLong(0))
-                                }
-                            }
-                            ids
-                        } catch (_: Throwable) {
-                            // Safe fallback if the caller passed proprietary SQL syntax in selection/orderBy
-                            val allIds = rowsById.keys.toList()
-                            val afterOffset = if (offset > 0) allIds.drop(offset) else allIds
-                            if (limit != null) afterOffset.take(limit!!) else afterOffset
-                        }
-
-                        if (matchedIds.isEmpty()) {
-                            param.result = SafeEmptyMatrixCursor(columnsList.toTypedArray())
-                        } else {
-                            val outCursor = SafeSandboxMatrixCursor(columnsList.toTypedArray())
-                            for (id in matchedIds) {
-                                rowsById[id]?.let { outCursor.addRow(it) }
-                            }
-                            param.result = outCursor
-                        }
+                    val rowInputs = mediaEntries.distinctBy { it.file.absolutePath }.map { entry ->
+                        val file = entry.file
+                        val virtualId = registerSandboxMedia(file)
+                        val mime = getMimeTypeFromExtension(file.extension.lowercase(), file)
+                        val safeModifiedMs = entry.lastModifiedMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                        val safeSizeBytes = entry.sizeBytes.coerceAtLeast(1L)
+                        val probe = probeMedia(pkg, file, safeSizeBytes, safeModifiedMs, mime)
+                        SandboxMediaQueryEngine.MediaRowInput(
+                            file = file,
+                            virtualId = virtualId,
+                            sizeBytes = safeSizeBytes,
+                            lastModifiedMs = safeModifiedMs,
+                            mimeType = mime,
+                            width = probe.width,
+                            height = probe.height,
+                            durationMs = probe.durationMs
+                        )
                     }
+
+                    param.result = SandboxMediaQueryEngine.executeQuery(
+                        sandboxRoot = sandboxRoot,
+                        items = rowInputs,
+                        requestedProjection = requestedProjection,
+                        mergedColumns = mergedColumns,
+                        rawSelection = rawSelection,
+                        rawSelectionArgs = rawSelectionArgs,
+                        bundleGroupBy = bundleGroupBy,
+                        bundleHaving = bundleHaving,
+                        cleanSortOrder = cleanSortOrder,
+                        limit = limit,
+                        offset = offset
+                    )
                 } finally {
                     isHandlingHook.set(false)
                 }
@@ -1515,11 +1267,6 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         return
                     }
 
-                    // User explicitly picked this URI via a system picker: let real ContentResolver serve it directly
-                    if (!isWrite && (userAllowedUris.containsKey(uriStr) || userAllowedUris.containsKey(uriStr.substringBefore('?')))) {
-                        return
-                    }
-
                     val sandboxRoot = getOrCreateSandboxRoot(pkg)
                     var targetFile = resolveSandboxFileForUri(uri, sandboxRoot, pkg)
 
@@ -1665,12 +1412,6 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         }
                     }
 
-                    // User explicitly picked this URI via a picker/gallery: Allow it!
-                    if (userAllowedUris.containsKey(uriStr)) {
-                        XposedBridge.log("[IsoVault] Allowed user-picked URI read in $pkg: $uriStr")
-                        return
-                    }
-
                     // URI does NOT belong to the sandbox: Block read access to protect phone's real gallery
                     param.throwable = FileNotFoundException("Protected by IsoVault: media URI isolated")
                 } finally {
@@ -1730,8 +1471,6 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 val i = param.args.indexOfFirst { it is Uri }
                 if (i >= 0) {
                     val uri = param.args[i] as Uri
-                    val uriStr = uri.toString()
-                    if (userAllowedUris.containsKey(uriStr) || userAllowedUris.containsKey(uriStr.substringBefore('?'))) return
                     isHandlingHook.set(true)
                     try {
                         val sandboxRoot = getOrCreateSandboxRoot(pkg)
@@ -2027,228 +1766,6 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             XposedBridge.hookAllMethods(ContentResolver::class.java, "call", mediaScanCallHook)
             XposedBridge.hookAllMethods(ContentProviderClient::class.java, "call", mediaScanCallHook)
         } catch (_: Throwable) {}
-    }
-
-    /**
-     * LAYER 2: Local Gallery SQLiteSession CursorWindow Guard.
-     * Only blocks raw SQL queries that explicitly reference un-redirected real phone DCIM/Pictures paths.
-     * Does NOT wipe Snapchat's `camera_roll` deduplication table (wiping `camera_roll` caused Snapchat
-     * to re-insert the same sandbox MediaStore items 4x -> 8x on every Camera Roll open).
-     */
-    private fun attachSnapchatAndGallerySqliteHooks(
-        lpparam: XC_LoadPackage.LoadPackageParam,
-        pkg: String
-    ) {
-        try {
-            val sqliteSessionClass = XposedHelpers.findClass("android.database.sqlite.SQLiteSession", null)
-            XposedBridge.hookAllMethods(
-                sqliteSessionClass,
-                "executeForCursorWindow",
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (isHandlingHook.get() == true) return
-                        val sql = param.args.firstOrNull() as? String ?: return
-                        val lower = sql.trimStart().lowercase()
-                        if (!lower.startsWith("select")) return
-
-                        if ((lower.contains("/storage/emulated/0/dcim") && !lower.contains("hollowmount")) ||
-                            (lower.contains("/storage/emulated/0/pictures") && !lower.contains("hollowmount"))
-                        ) {
-                            isHandlingHook.set(true)
-                            try {
-                                val rule = resolveRuleForPackage(pkg)
-                                if (!rule.isIsolated || rule.mode == IsolationMode.READ_ONLY) return
-                                if (isGalleryWhitelisted(rule)) return
-
-                                val window = param.args.firstOrNull { it is CursorWindow } as? CursorWindow
-                                window?.clear()
-                                param.result = 0
-                            } finally {
-                                isHandlingHook.set(false)
-                            }
-                        }
-                    }
-                }
-            )
-        } catch (_: Throwable) {}
-    }
-
-    /**
-     * LAYER 3: System picker handling.
-     * The system pickers still open normally (they are not replaced); Whatever the user explicitly
-     * picks is recorded in [userAllowedUris] so the app may read it, and a copy is stored in the
-     * private sandbox.
-     */
-    private fun attachPickerInterceptorHooks(
-        lpparam: XC_LoadPackage.LoadPackageParam,
-        pkg: String
-    ) {
-        try {
-            XposedBridge.hookAllMethods(
-                Activity::class.java,
-                "startActivityForResult",
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (isHandlingHook.get() == true) return
-                        val intent = param.args.firstOrNull { it is Intent } as? Intent ?: return
-                        if (!isExternalPickerIntent(intent, pkg)) return
-
-                        isHandlingHook.set(true)
-                        try {
-                            val rule = resolveRuleForPackage(pkg)
-                            if (!rule.isIsolated || rule.mode == IsolationMode.READ_ONLY) return
-                            if (isGalleryWhitelisted(rule)) return
-
-                            if (rule.pickerPolicy == PickerPolicy.BLOCK) {
-                                val activity = param.thisObject as? Activity
-                                val requestCode = param.args.getOrNull(1) as? Int
-                                if (activity != null && requestCode != null && requestCode >= 0) {
-                                    param.result = null // the picker never opens
-                                    cancelPicker(activity, requestCode)
-                                    XposedBridge.log("[IsoVault] Blocked system picker in $pkg")
-                                    return
-                                }
-                            }
-                        } finally {
-                            isHandlingHook.set(false)
-                        }
-                    }
-                }
-            )
-        } catch (_: Throwable) {}
-
-        // Track user-selected URIs in dispatchActivityResult so every result passes through it, including Activity Result API
-        try {
-            XposedBridge.hookAllMethods(Activity::class.java, "dispatchActivityResult", object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    // signature: (String who, int requestCode, int resultCode, Intent data, String reason)
-                    val resultCode = param.args.getOrNull(2) as? Int ?: return
-                    val data = param.args.getOrNull(3) as? Intent
-                    handlePickResult(param.thisObject as? Activity, pkg, resultCode, data)
-                }
-            })
-        } catch (_: Throwable) {}
-    }
-
-    private fun handlePickResult(activity: Activity?, pkg: String, resultCode: Int, data: Intent?) {
-        if (resultCode != Activity.RESULT_OK || data == null) return
-        val picked = mutableListOf<Uri>()
-        data.data?.let { picked.add(it) }
-        data.clipData?.let { clip ->
-            for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { picked.add(it) }
-        }
-        for (u in picked) {
-            val key = u.toString()
-            userAllowedUris[key] = true
-            userAllowedUris[key.substringBefore('?')] = true
-            if (activity == null) continue
-            copyExecutor.execute {
-                try {
-                    val rule = resolveRuleForPackage(pkg)
-                    if (rule.mode == IsolationMode.READ_ONLY) return@execute
-                    val sandboxRoot = getOrCreateSandboxRoot(pkg)
-                    val resolver = activity.contentResolver
-                    val mime = try { resolver.getType(u) } catch (_: Throwable) { null }
-                    val queriedName = try {
-                        resolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                            if (c.moveToFirst()) c.getString(0) else null
-                        }
-                    } catch (_: Throwable) { null }
-                    val extFromMime = mime?.let {
-                        android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it)
-                    }
-                    val fallbackExt = extFromMime ?: guessExtension(u)
-                    val rawBase = queriedName?.substringAfterLast('/')?.substringAfterLast(':')?.trim()
-                    val safeFileName = if (!rawBase.isNullOrBlank()) {
-                        val cleaned = IsolationRuleManager.sanitizeFileName(rawBase, "picked_${System.nanoTime()}.$fallbackExt")
-                        if (cleaned.contains('.')) cleaned else "$cleaned.$fallbackExt"
-                    } else {
-                        "picked_${System.nanoTime()}.$fallbackExt"
-                    }
-                    val folder = when {
-                        mime?.startsWith("video/") == true || fallbackExt in setOf("mp4", "mkv", "mov", "3gp", "webm") -> "Movies"
-                        mime?.startsWith("audio/") == true || fallbackExt in setOf("mp3", "m4a", "wav", "ogg", "opus", "aac", "flac") -> "Music"
-                        mime?.startsWith("image/") == true || fallbackExt in setOf("jpg", "jpeg", "png", "webp", "gif", "heic") -> "Pictures"
-                        else -> "Download"
-                    }
-                    val relDst = "$folder/$safeFileName"
-                    val dst = File(sandboxRoot, relDst)
-                    var copiedDirect = false
-                    try {
-                        dst.parentFile?.let { IsolationRuleManager.mkdirsInVault(it, sandboxRoot) }
-                        resolver.openInputStream(u)?.use { i ->
-                            FileOutputStream(dst).use { o -> i.copyTo(o) }
-                        }
-                        copiedDirect = dst.exists() && dst.length() > 0L
-                        if (copiedDirect) {
-                            IsolationRuleManager.makeWorldAccessibleInVault(dst, sandboxRoot)
-                        }
-                    } catch (_: Throwable) {}
-                    if (!copiedDirect) {
-                        val pfd = openProviderPfd(pkg, relDst, "rwt") ?: openProviderPfd(pkg, relDst, "w")
-                        if (pfd != null) {
-                            resolver.openInputStream(u)?.use { i ->
-                                ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { o -> i.copyTo(o) }
-                            }
-                        }
-                    }
-                    if (dst.exists() && dst.length() > 0L) {
-                        registerSandboxMedia(dst)
-                    }
-                } catch (_: Throwable) {}
-            }
-        }
-    }
-
-    private fun isExternalPickerIntent(intent: Intent?, pkg: String): Boolean {
-        if (intent == null) return false
-
-        // NEVER intercept in-app activities within the target app itself (e.g. WhatsApp gallery, Snapchat camera roll)
-        val componentPkg = intent.component?.packageName
-        val targetPkg = intent.`package`
-        if (componentPkg == pkg || targetPkg == pkg) {
-            return false
-        }
-
-        val action = intent.action ?: ""
-        if (action == Intent.ACTION_CHOOSER) {
-            @Suppress("DEPRECATION")
-            val target = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-            if (isExternalPickerIntent(target, pkg)) return true
-        }
-
-        val pickerActions = setOf(
-            Intent.ACTION_PICK,
-            Intent.ACTION_GET_CONTENT,
-            Intent.ACTION_OPEN_DOCUMENT,
-            Intent.ACTION_OPEN_DOCUMENT_TREE,
-            "android.provider.action.PICK_IMAGES",
-            "com.google.android.gms.provider.action.PICK_IMAGES",
-            "androidx.activity.result.contract.action.PICK_IMAGES"
-        )
-        if (action in pickerActions) return true
-
-        val type = intent.type?.lowercase() ?: ""
-        if ((action.contains("PICK", ignoreCase = true) || action.contains("CONTENT", ignoreCase = true)) &&
-            (type.startsWith("image/") || type.startsWith("video/") || type.startsWith("audio/") || type == "*/*")
-        ) {
-            return true
-        }
-
-        val targetPkgLower = (targetPkg ?: componentPkg ?: "").lowercase()
-        if (targetPkgLower.contains("photopicker") ||
-            targetPkgLower.contains("documentsui") ||
-            targetPkgLower.contains("providers.media")
-        ) {
-            return true
-        }
-
-        val dataUri = intent.data
-        if (dataUri != null && isMediaOrExternalDocumentUri(dataUri)) {
-            return true
-        }
-
-        return false
     }
 
     private fun isSandboxOrInterceptedPath(pkg: String, path: String): Boolean {

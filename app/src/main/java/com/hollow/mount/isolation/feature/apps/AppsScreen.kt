@@ -433,10 +433,8 @@ fun AppsScreen(
         ) {
             AppIsolationDetailContent(
                 appInfo = appInfo,
-                encryptMediaOnly = cfg?.encryptMediaOnly ?: true,
                 whitelistedFolders = cfg?.whitelistedFolders ?: "",
                 onUpdateMode = { mode -> viewModel.updateAppIsolationMode(appInfo.packageName, mode) },
-                onToggleEncryptMediaOnly = { redirect -> viewModel.updateEncryptMediaOnly(appInfo.packageName, redirect) },
                 onUpdateWhitelist = { whitelist -> viewModel.updateWhitelistedFolders(appInfo.packageName, whitelist) }
             )
         }
@@ -543,10 +541,8 @@ fun AppItemCard(
 @Composable
 fun AppIsolationDetailContent(
     appInfo: InstalledAppInfo,
-    encryptMediaOnly: Boolean,
     whitelistedFolders: String,
     onUpdateMode: (IsolationMode) -> Unit,
-    onToggleEncryptMediaOnly: (Boolean) -> Unit,
     onUpdateWhitelist: (String) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -648,49 +644,6 @@ fun AppIsolationDetailContent(
                         )
                     }
                 }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Per-App System Photo & File Picker Sandbox (ON by default)
-        Card(
-            colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainerLow),
-            shape = RoundedCornerShape(16.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "System Photo & File Picker",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        color = scheme.onSurface,
-                        fontFamily = JakartaFontFamily
-                    )
-                    Text(
-                        text = if (encryptMediaOnly)
-                            "Selected media is copied directly to this app's private sandbox"
-                        else
-                            "Blocked • App can only access files inside its isolated drive",
-                        fontSize = 12.sp,
-                        color = scheme.onSurfaceVariant,
-                        fontFamily = JakartaFontFamily
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Switch(
-                    checked = encryptMediaOnly,
-                    onCheckedChange = { onToggleEncryptMediaOnly(it) },
-                    modifier = Modifier.testTag("switch_picker_sandbox")
-                )
             }
         }
 
