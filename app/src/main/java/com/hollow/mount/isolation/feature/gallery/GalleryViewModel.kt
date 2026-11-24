@@ -205,6 +205,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            var prevMounted: Boolean? = null
+            var prevEnabled: Boolean? = null
+            com.hollow.mount.isolation.mount.EncryptedVaultManager.state.collect { vaultSt ->
+                if (prevMounted != null && (prevMounted != vaultSt.isMounted || prevEnabled != vaultSt.isEnabledInSettings)) {
+                    reloadProGallery()
+                }
+                prevMounted = vaultSt.isMounted
+                prevEnabled = vaultSt.isEnabledInSettings
+            }
+        }
     }
 
     override fun onCleared() {
@@ -448,6 +459,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun loadWorkspaceAlbumMedia(favs: Set<String>): List<GalleryMediaItem> {
+        if (com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()) {
+            return emptyList()
+        }
         val result = mutableListOf<GalleryMediaItem>()
         val seenPaths = HashSet<String>()
         val seenNameAndSize = HashSet<String>()

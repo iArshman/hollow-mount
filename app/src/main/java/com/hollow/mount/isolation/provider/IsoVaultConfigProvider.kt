@@ -147,10 +147,15 @@ class IsoVaultConfigProvider : ContentProvider() {
      */
     private fun ensureVaultAccessibleForApp(pkg: String): Boolean {
         val ctx = context ?: return !com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()
+        com.hollow.mount.isolation.mount.EncryptedVaultManager.ensureStateProbed(ctx)
         if (!com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerEnabled()) {
             return true
         }
+        val callingPid = Binder.getCallingPid()
         if (com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerActiveAndMounted()) {
+            if (callingPid > 1 && callingPid != Process.myPid()) {
+                com.hollow.mount.isolation.mount.EncryptedVaultManager.ensureMountedInPidIfNeeded(ctx, callingPid)
+            }
             return true
         }
         val unlockRes = com.hollow.mount.isolation.mount.EncryptedVaultManager.unlockWithKeystoreBlocking(
@@ -158,6 +163,9 @@ class IsoVaultConfigProvider : ContentProvider() {
             isolatedPackages = listOf(pkg),
             fromAppAutoUnlock = true
         )
+        if (unlockRes.success && callingPid > 1 && callingPid != Process.myPid()) {
+            com.hollow.mount.isolation.mount.EncryptedVaultManager.ensureMountedInPidIfNeeded(ctx, callingPid)
+        }
         return unlockRes.success
     }
 

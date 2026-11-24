@@ -412,6 +412,18 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            var prevMounted: Boolean? = null
+            var prevEnabled: Boolean? = null
+            com.hollow.mount.isolation.mount.EncryptedVaultManager.state.collect { vaultSt ->
+                if (prevMounted != null && (prevMounted != vaultSt.isMounted || prevEnabled != vaultSt.isEnabledInSettings)) {
+                    refreshDirectory()
+                    refreshStorageBreakdown()
+                }
+                prevMounted = vaultSt.isMounted
+                prevEnabled = vaultSt.isEnabledInSettings
+            }
+        }
     }
 
     fun clearNotice() {
@@ -890,6 +902,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             if (IsolationRuleManager.isVaultPath(currentDir.absolutePath)) {
+                if (com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()) {
+                    _uiState.update {
+                        it.copy(
+                            breadcrumbs = crumbs,
+                            entries = emptyList(),
+                            isLoading = false,
+                            errorMessage = "Encrypted Hollow Mount is locked — tap Unlock in the top bar."
+                        )
+                    }
+                    return@launch
+                }
                 if (!currentDir.exists()) {
                     try {
                         currentDir.mkdirs()
@@ -1241,6 +1264,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun importExternalUrisHere(uris: List<Uri>, fromBrowseHome: Boolean = false) {
         if (uris.isEmpty()) return
+        if (com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()) {
+            _notice.value = "Encrypted Hollow Mount is locked — unlock first to import files."
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isLoading = true) }
             val hollowRoot = workspaceRoot.apply { mkdirs() }
@@ -1310,6 +1337,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
      * into the current Hollow workspace directory.
      */
     fun importExternalFolderHere(treeUri: Uri, fromBrowseHome: Boolean = false) {
+        if (com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()) {
+            _notice.value = "Encrypted Hollow Mount is locked — unlock first to import folders."
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isLoading = true) }
             try {

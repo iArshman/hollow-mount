@@ -42,6 +42,7 @@ class IsoVaultApp : Application() {
         super.onCreate()
         instance = this
         IsolationRuleManager.getActiveBaseFolderName(this)
+        com.hollow.mount.isolation.mount.EncryptedVaultManager.initFlagsFromSettings(this)
         com.hollow.mount.isolation.mount.PersistentRootShell.warmUpAsync()
 
         // Re-publish every stored rule so hooked apps see the current state after a reboot or update.

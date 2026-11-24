@@ -20,6 +20,9 @@ object IsolationRuleManager {
     const val MANAGER_PKG = "com.hollow.mount"
     const val PREFS_NAME = "isovault_rules"
     const val KEY_BASE_FOLDER_NAME = "custom_base_folder_name"
+    const val KEY_ENCRYPTED_VAULT_ENABLED = "encrypted_vault_enabled"
+    const val KEY_ENCRYPTED_VAULT_LOCKED = "encrypted_vault_locked"
+    const val ENCRYPTED_MOUNT_MARKER = ".hollow_encrypted_mounted"
     const val DEFAULT_BASE_FOLDER_NAME = ".HollowMount"
 
     @Volatile
@@ -147,6 +150,21 @@ object IsolationRuleManager {
         initializeDriveStructure(newHollowDrive)
         makeWorldAccessibleInVault(newHollowDrive, newRoot)
         return cleanNew
+    }
+
+    /**
+     * Publishes live encrypted container enabled/locked flags into world-readable `isovault_rules`
+     * so hooked apps (`XSharedPreferences`) immediately see lock transitions and trigger
+     * auto-unlock or empty-vault enforcement.
+     */
+    fun setEncryptedVaultLockState(context: Context, enabled: Boolean, locked: Boolean) {
+        try {
+            getReadableSharedPrefs(context).edit()
+                .putBoolean(KEY_ENCRYPTED_VAULT_ENABLED, enabled)
+                .putBoolean(KEY_ENCRYPTED_VAULT_LOCKED, locked)
+                .commit()
+            ensureWorldReadable(context)
+        } catch (_: Throwable) {}
     }
 
     fun isValidPackageName(pkg: String): Boolean =

@@ -216,6 +216,23 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     }
                 }
             )
+            XposedHelpers.findAndHookMethod(
+                android.app.Application::class.java,
+                "onCreate",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val app = param.thisObject as? android.app.Application ?: return
+                        if (capturedContext == null) capturedContext = app
+                        if (!storageHooksAttachedInProcess.get()) {
+                            cachedRuleAuthoritative = false
+                            val ruleOnCreate = resolveRuleForPackage(pkg)
+                            if (ruleOnCreate.isIsolated) {
+                                attachAllIsolationHooksIfNeeded(lpparam, pkg, ruleOnCreate)
+                            }
+                        }
+                    }
+                }
+            )
         } catch (_: Throwable) {}
 
         val rule = resolveRuleForPackage(pkg)
@@ -346,10 +363,43 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 val explicitlyDisabled = prefs.getBoolean("${pkg}_explicitly_disabled", false)
                 val isolated = prefs.getBoolean("${pkg}_isolated", false) && !explicitlyDisabled
                 val modeStr = prefs.getString("${pkg}_mode", "SHARED_WORKSPACE") ?: "SHARED_WORKSPACE"
-                val mode = IsolationMode.fromStoredName(modeStr, IsolationMode.SHARED_WORKSPACE)
+                var mode = IsolationMode.fromStoredName(modeStr, IsolationMode.SHARED_WORKSPACE)
                 val pollution = prefs.getBoolean("${pkg}_pollution", false)
                 val whitelistStr = prefs.getString("${pkg}_whitelist", "") ?: ""
                 val whitelist = whitelistStr.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+
+                val encEnabled = prefs.getBoolean(IsolationRuleManager.KEY_ENCRYPTED_VAULT_ENABLED, false)
+                val encLocked = prefs.getBoolean(IsolationRuleManager.KEY_ENCRYPTED_VAULT_LOCKED, false)
+                if (isolated && encEnabled) {
+                    val markerFile = File(IsolationRuleManager.CANONICAL_BASE_PATH, IsolationRuleManager.ENCRYPTED_MOUNT_MARKER)
+                    val mountedInThisProcess = try { markerFile.exists() } catch (_: Throwable) { false }
+                    if (encLocked || !mountedInThisProcess) {
+                        val ctx = resolveActiveContext()
+                        if (ctx != null) {
+                            try {
+                                val bundle = ctx.contentResolver.call(
+                                    Uri.parse(PROVIDER_URI),
+                                    IsoVaultConfigProvider.METHOD_CHECK_ISOLATED,
+                                    pkg,
+                                    null
+                                )
+                                if (bundle != null && bundle.getBoolean("vaultLocked", false)) {
+                                    mode = IsolationMode.FAKE_EMPTY
+                                } else if (bundle != null) {
+                                    val liveMode = bundle.getString("mode")
+                                    if (!liveMode.isNullOrBlank()) {
+                                        mode = IsolationMode.fromStoredName(liveMode, mode)
+                                    }
+                                }
+                            } catch (_: Throwable) {
+                                if (encLocked) mode = IsolationMode.FAKE_EMPTY
+                            }
+                        } else if (encLocked) {
+                            mode = IsolationMode.FAKE_EMPTY
+                        }
+                    }
+                }
+
                 cachedRuleAuthoritative = true
                 return IsolationRuleManager.AppRule(pkg, isolated, mode, pollution, whitelist)
             } else if (prefs.all.isNotEmpty()) {
