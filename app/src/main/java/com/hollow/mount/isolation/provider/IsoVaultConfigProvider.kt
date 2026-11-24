@@ -141,9 +141,32 @@ class IsoVaultConfigProvider : ContentProvider() {
         )
     }
 
+    /**
+     * Ensures the encrypted dm-crypt container is unlocked if auto-unlock is permitted for this
+     * boot session. Returns true when the vault is accessible, or false when strictly locked.
+     */
+    private fun ensureVaultAccessibleForApp(pkg: String): Boolean {
+        val ctx = context ?: return !com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()
+        if (!com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerEnabled()) {
+            return true
+        }
+        if (com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerActiveAndMounted()) {
+            return true
+        }
+        val unlockRes = com.hollow.mount.isolation.mount.EncryptedVaultManager.unlockWithKeystoreBlocking(
+            context = ctx,
+            isolatedPackages = listOf(pkg),
+            fromAppAutoUnlock = true
+        )
+        return unlockRes.success
+    }
+
     private fun resolveInitializedDriveRoot(pkg: String, rule: RuleSnapshot): File {
         IsolationRuleManager.getActiveBaseFolderName(context)
         val root = IsolationRuleManager.getCanonicalDriveRoot(pkg, rule.mode)
+        if (!ensureVaultAccessibleForApp(pkg)) {
+            return root
+        }
         if (!root.exists() || !root.canWrite()) {
             com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(pkg)
         }
@@ -187,6 +210,10 @@ class IsoVaultConfigProvider : ContentProvider() {
         val ext = cleanRel.substringAfterLast('.', "").lowercase()
         if (rule.mode == IsolationMode.FAKE_EMPTY && (ext in MEDIA_EXTENSIONS || isMediaFolderRelative(cleanRel))) {
             throw FileNotFoundException("Media hidden by Blank Gallery (FAKE_EMPTY) mode")
+        }
+
+        if (!ensureVaultAccessibleForApp(pkg)) {
+            throw FileNotFoundException("Hollow Mount encrypted container is locked")
         }
 
         val driveRoot = resolveInitializedDriveRoot(pkg, rule)
@@ -267,15 +294,23 @@ class IsoVaultConfigProvider : ContentProvider() {
         if (method == METHOD_CHECK_ISOLATED) {
             val baseFolderName = IsolationRuleManager.getActiveBaseFolderName(context)
             val canonicalDriveRoot = IsolationRuleManager.getCanonicalDriveRoot(pkg, rule.mode)
-            if (rule.isolated) {
-                com.hollow.mount.isolation.mount.RootStorageShield.ensurePackageMountedAsync(pkg)
+            val vaultAccessible = if (rule.isolated) {
+                ensureVaultAccessibleForApp(pkg).also { unlocked ->
+                    if (unlocked) {
+                        com.hollow.mount.isolation.mount.RootStorageShield.ensurePackageMountedAsync(pkg)
+                    }
+                }
+            } else {
+                true
             }
+            val effectiveMode = if (rule.isolated && !vaultAccessible) IsolationMode.FAKE_EMPTY else rule.mode
             result.putBoolean("isConfigured", rule.configured)
             result.putBoolean("isIsolated", rule.isolated)
             result.putBoolean("explicitlyDisabled", rule.configured && !rule.isolated)
-            result.putString("mode", rule.mode.name)
+            result.putString("mode", effectiveMode.name)
             result.putString("whitelistedFolders", rule.whitelist)
             result.putBoolean("blockPollution", rule.blockPollution)
+            result.putBoolean("vaultLocked", !vaultAccessible)
             result.putString("baseFolderName", baseFolderName)
             result.putString("canonicalDrivePath", canonicalDriveRoot.absolutePath)
             return result
@@ -285,6 +320,16 @@ class IsoVaultConfigProvider : ContentProvider() {
             result.putString("error", "not_isolated")
             result.putBoolean("exists", false)
             result.putBoolean("ok", false)
+            return result
+        }
+        if (!ensureVaultAccessibleForApp(pkg)) {
+            result.putString("error", "vault_locked")
+            result.putBoolean("exists", false)
+            result.putBoolean("ok", false)
+            result.putStringArray("names", emptyArray())
+            result.putStringArrayList("relPaths", arrayListOf())
+            result.putLongArray("sizes", LongArray(0))
+            result.putLongArray("modifieds", LongArray(0))
             return result
         }
         val driveRoot = resolveInitializedDriveRoot(pkg, rule)

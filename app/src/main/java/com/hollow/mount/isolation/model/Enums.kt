@@ -76,3 +76,33 @@ enum class HollowIconTheme(
         aliasClassName = "com.hollow.mount.MainActivityMinimalAlias"
     )
 }
+
+/**
+ * Unlock policy for the dm-crypt encrypted Hollow Mount container.
+ * Note: After a device reboot, PIN / manual unlock is ALWAYS required regardless of mode.
+ */
+enum class EncryptedVaultUnlockMode(
+    val title: String,
+    val subtitle: String
+) {
+    AUTO_ON_APP_OPEN(
+        title = "Auto-Unlock on App Open",
+        subtitle = "Unlocks automatically (~80ms) when an isolated app opens. Still requires PIN/manual unlock after reboot."
+    ),
+    MANUAL_PIN_SESSION(
+        title = "Manual / PIN Session Unlock",
+        subtitle = "Stays locked until you manually unlock with your Recovery PIN/Passphrase inside Hollow Mount."
+    );
+
+    companion object {
+        fun fromStoredName(name: String?): EncryptedVaultUnlockMode {
+            if (name.isNullOrBlank()) return AUTO_ON_APP_OPEN
+            return try {
+                valueOf(name)
+            } catch (_: Exception) {
+                AUTO_ON_APP_OPEN
+            }
+        }
+    }
+}
+

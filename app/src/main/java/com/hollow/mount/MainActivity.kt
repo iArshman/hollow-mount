@@ -13,8 +13,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -22,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -99,6 +105,8 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
     var currentScreen by remember { mutableStateOf(NavDestination.APPS) }
     val snackbarHostState = remember { SnackbarHostState() }
     val statusMessage by viewModel.statusMessage.collectAsState()
+    val encryptedVaultState by viewModel.encryptedVaultState.collectAsState()
+    var showVaultUnlockDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let { msg ->
@@ -233,6 +241,48 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                     }
                 },
                 actions = {
+                    if (encryptedVaultState.isEnabledInSettings || encryptedVaultState.containerExistsOnDisk) {
+                        val isMounted = encryptedVaultState.isMounted
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (isMounted) scheme.primaryContainer else scheme.errorContainer,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isMounted) scheme.primary.copy(alpha = 0.4f) else scheme.error.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .clickable {
+                                    if (isMounted) {
+                                        viewModel.lockEncryptedContainer(requirePinNextUnlock = false)
+                                    } else {
+                                        viewModel.unlockEncryptedContainerQuick(
+                                            onNeedsPassphrase = { showVaultUnlockDialog = true }
+                                        )
+                                    }
+                                }
+                                .testTag("btn_top_vault_lock_toggle")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isMounted) Icons.Default.Shield else Icons.Default.Lock,
+                                    contentDescription = if (isMounted) "Lock encrypted vault" else "Unlock encrypted vault",
+                                    tint = if (isMounted) scheme.primary else scheme.onErrorContainer,
+                                    modifier = Modifier.padding(end = 4.dp)
+                                )
+                                Text(
+                                    text = if (isMounted) "Lock" else "Unlock",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = JakartaFontFamily,
+                                    color = if (isMounted) scheme.onPrimaryContainer else scheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
                     IconButton(
                         onClick = {
                             currentScreen = if (currentScreen == NavDestination.SETTINGS) {
@@ -287,5 +337,21 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                 }
             }
         }
+    }
+
+    if (showVaultUnlockDialog) {
+        com.hollow.mount.isolation.feature.settings.VaultPassphraseUnlockDialog(
+            title = if (encryptedVaultState.isRecoveryAvailable) "Recover Encrypted Vault" else "Unlock Hollow Mount",
+            subtitle = if (encryptedVaultState.requiresRebootPin) {
+                "Reboot lock active — enter your Recovery PIN / Passphrase to unlock the kernel AES-256-XTS container."
+            } else {
+                "Enter your Recovery PIN / Passphrase to mount the encrypted container."
+            },
+            onDismiss = { showVaultUnlockDialog = false },
+            onSubmit = { pass ->
+                showVaultUnlockDialog = false
+                viewModel.unlockEncryptedContainerWithPassphrase(pass)
+            }
+        )
     }
 }

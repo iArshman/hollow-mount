@@ -72,6 +72,11 @@ private enum class SettingsSection(
     val subtitle: String,
     val icon: ImageVector
 ) {
+    ENCRYPTED_VAULT(
+        title = "Encrypted Hollow Mount",
+        subtitle = "32 GB kernel dm-crypt AES-256-XTS • zero plaintext on flash",
+        icon = Icons.Default.Lock
+    ),
     APPEARANCE(
         title = "Appearance & Folder",
         subtitle = "Dark theme, Material You colors & Hollow Mount folder name",
@@ -95,6 +100,7 @@ fun SettingsScreen(
     val isLsposedActive by viewModel.isLsposedActive.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val rootStatus by viewModel.rootStatus.collectAsState()
+    val encryptedVaultState by viewModel.encryptedVaultState.collectAsState()
 
     var activeSubSection by remember { mutableStateOf<SettingsSection?>(null) }
     var showSetupGuideDialog by remember { mutableStateOf(false) }
@@ -172,6 +178,16 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
                 when (activeSubSection) {
+                    SettingsSection.ENCRYPTED_VAULT -> {
+                        item {
+                            EncryptedVaultManagementCards(
+                                settings = settings,
+                                vaultState = encryptedVaultState,
+                                viewModel = viewModel
+                            )
+                        }
+                    }
+
                     SettingsSection.APPEARANCE -> {
                         item {
                             Card(
@@ -471,6 +487,31 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
+            }
+
+            // 0. Encrypted Hollow Mount (Kernel dm-crypt 32GB Sparse Container)
+            item {
+                val encBadge = when {
+                    encryptedVaultState.isMounted -> "Unlocked • AES-256-XTS"
+                    encryptedVaultState.isRecoveryAvailable -> "Vault detected • Tap to recover"
+                    encryptedVaultState.requiresRebootPin -> "Locked (Reboot PIN required)"
+                    encryptedVaultState.isEnabledInSettings -> "Locked • Zero plaintext on disk"
+                    else -> "Off • Tap to enable 32 GB dm-crypt"
+                }
+                SettingsCardItem(
+                    icon = Icons.Default.Storage,
+                    title = "Encrypted Hollow Mount",
+                    subtitle = encBadge,
+                    onClick = { activeSubSection = SettingsSection.ENCRYPTED_VAULT },
+                    testTag = "settings_card_encrypted_vault",
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = scheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        )
+                    }
+                )
             }
 
             // 1. Appearance & Theme (includes Hollow Mount folder rename)

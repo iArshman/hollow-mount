@@ -17,7 +17,13 @@ data class AppSettings(
     /** Custom name for the root Hollow Mount folder on /data/local/<customDriveName>. */
     val customDriveName: String = IsolationRuleManager.DEFAULT_BASE_FOLDER_NAME,
     /** Whether Hollow Mount's launcher icon is hidden from the home screen launcher. */
-    val hideAppFromLauncher: Boolean = false
+    val hideAppFromLauncher: Boolean = false,
+    /** Whether whole-vault kernel dm-crypt (AES-256-XTS) container mode is active. */
+    val encryptedContainerEnabled: Boolean = false,
+    /** Unlock behavior: Auto-Unlock on App Open vs Manual / PIN Session Unlock (reboot always locks). */
+    val encryptedContainerUnlockMode: EncryptedVaultUnlockMode = EncryptedVaultUnlockMode.AUTO_ON_APP_OPEN,
+    /** Maximum logical ceiling (in GB) of the sparse encrypted ext4 container (default 32 GB). */
+    val encryptedContainerSizeGb: Int = 32
 )
 
 object SettingsStore {
@@ -29,6 +35,9 @@ object SettingsStore {
     private const val K_HOLLOW_ICON_THEME = "hollow_icon_theme"
     private const val K_CUSTOM_DRIVE_NAME = "custom_drive_name"
     private const val K_HIDE_APP = "hide_app_from_launcher"
+    private const val K_ENC_CONTAINER_ENABLED = "encrypted_container_enabled"
+    private const val K_ENC_CONTAINER_UNLOCK_MODE = "encrypted_container_unlock_mode"
+    private const val K_ENC_CONTAINER_SIZE_GB = "encrypted_container_size_gb"
 
     fun load(context: Context): AppSettings {
         val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -46,7 +55,12 @@ object SettingsStore {
             dynamicColor = p.getBoolean(K_DYNAMIC, false),
             hollowIconTheme = HollowIconTheme.OBSIDIAN_MINIMAL,
             customDriveName = storedDriveName,
-            hideAppFromLauncher = p.getBoolean(K_HIDE_APP, false)
+            hideAppFromLauncher = p.getBoolean(K_HIDE_APP, false),
+            encryptedContainerEnabled = p.getBoolean(K_ENC_CONTAINER_ENABLED, false),
+            encryptedContainerUnlockMode = EncryptedVaultUnlockMode.fromStoredName(
+                p.getString(K_ENC_CONTAINER_UNLOCK_MODE, null)
+            ),
+            encryptedContainerSizeGb = p.getInt(K_ENC_CONTAINER_SIZE_GB, 32).coerceIn(4, 128)
         )
     }
 
@@ -59,6 +73,9 @@ object SettingsStore {
             .putString(K_HOLLOW_ICON_THEME, settings.hollowIconTheme.name)
             .putString(K_CUSTOM_DRIVE_NAME, settings.customDriveName)
             .putBoolean(K_HIDE_APP, settings.hideAppFromLauncher)
+            .putBoolean(K_ENC_CONTAINER_ENABLED, settings.encryptedContainerEnabled)
+            .putString(K_ENC_CONTAINER_UNLOCK_MODE, settings.encryptedContainerUnlockMode.name)
+            .putInt(K_ENC_CONTAINER_SIZE_GB, settings.encryptedContainerSizeGb)
             .commit()
     }
 }

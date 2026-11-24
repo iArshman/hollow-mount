@@ -109,7 +109,18 @@ class AppIsolationViewModel(
                 settingsRepository.postStatusMessage("Isolated ${appInfo.appName}")
             } else {
                 configRepository.disableRule(newConfig)
-                settingsRepository.postStatusMessage("Disabled isolation for ${appInfo.appName}")
+                val remainingIsolated = configRepository.getAllConfigsSync()
+                    .filter { it.isIsolated && it.packageName != appInfo.packageName }
+                    .map { it.packageName }
+                com.hollow.mount.isolation.mount.EncryptedVaultManager.onPackageDisabledAsync(
+                    context = app,
+                    disabledPkg = appInfo.packageName,
+                    remainingIsolatedPackages = remainingIsolated
+                )
+                val lockSuffix = if (remainingIsolated.isEmpty() &&
+                    com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerEnabled()
+                ) " • Encrypted vault auto-locked" else ""
+                settingsRepository.postStatusMessage("Disabled isolation for ${appInfo.appName}$lockSuffix")
             }
             settingsRepository.refreshDiagnostics()
             refreshSelectedApp(appInfo.packageName)

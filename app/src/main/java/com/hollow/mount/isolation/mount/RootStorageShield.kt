@@ -94,6 +94,7 @@ object RootStorageShield {
      * Returns immediately (0ms, no root call) if the base vault and [pkg] are already fully set up.
      */
     fun ensurePackageMountedAsync(pkg: String) {
+        if (EncryptedVaultManager.isEncryptedContainerLocked()) return
         val cleanPkg = IsolationRuleManager.sanitizePackageName(pkg)
         if (!IsolationRuleManager.isValidPackageName(cleanPkg)) return
         val activeVaultPath = "/data/local/${IsolationRuleManager.getActiveBaseFolderName()}"
@@ -117,6 +118,7 @@ object RootStorageShield {
      * the vault and package are already initialized and accessible.
      */
     fun ensureMountedBlocking(pkg: String? = null): Boolean {
+        if (EncryptedVaultManager.isEncryptedContainerLocked()) return false
         val cleanPkg = pkg?.let { IsolationRuleManager.sanitizePackageName(it) }
             ?.takeIf { IsolationRuleManager.isValidPackageName(it) }
         val activeVaultPath = "/data/local/${IsolationRuleManager.getActiveBaseFolderName()}"
@@ -187,6 +189,7 @@ object RootStorageShield {
      * (never walks unrelated files in the vault).
      */
     fun ensureVaultDirWritableBlocking(targetDir: File): Boolean {
+        if (EncryptedVaultManager.isEncryptedContainerLocked()) return false
         val absPath = targetDir.absolutePath
         if (!IsolationRuleManager.isVaultPath(absPath)) return false
         val folderName = IsolationRuleManager.getActiveBaseFolderName()
@@ -220,6 +223,7 @@ object RootStorageShield {
      * Gallery, and isolated apps can read/write immediately without scanning the whole vault.
      */
     fun repairVaultPermissionsBlocking(targetPath: File? = null): Boolean {
+        if (EncryptedVaultManager.isEncryptedContainerLocked()) return false
         val folderName = IsolationRuleManager.getActiveBaseFolderName()
         val activeVaultPath = "/data/local/$folderName"
 
@@ -310,6 +314,7 @@ object RootStorageShield {
 
     @Synchronized
     internal fun syncAndMountBlocking(packages: Set<String>): Boolean {
+        if (EncryptedVaultManager.isEncryptedContainerLocked()) return false
         val folderName = IsolationRuleManager.getActiveBaseFolderName()
         val activeVaultPath = "/data/local/$folderName"
 

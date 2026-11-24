@@ -1,8 +1,10 @@
 package com.hollow.mount
 
 import com.hollow.mount.isolation.crypto.AesVaultCipher
+import com.hollow.mount.isolation.crypto.EncryptedVaultHeader
 import com.hollow.mount.isolation.crypto.MasterKeyProvider
 import com.hollow.mount.isolation.crypto.SecureShredder
+import java.security.GeneralSecurityException
 import com.hollow.mount.isolation.model.IsolationMode
 import com.hollow.mount.isolation.model.IsolationRuleManager
 import com.hollow.mount.isolation.mount.FileKind
@@ -498,6 +500,59 @@ class ExampleUnitTest {
             assertTrue(fixedPdf.exists())
         } finally {
             tempDir.deleteRecursively()
+        }
+    }
+
+    // =========================================================================
+    // 5. Encrypted Vault Header (HLV1) Tests
+    // =========================================================================
+
+    @Test
+    fun encryptedVaultHeaderRoundTripsAndRejectsWrongPassphraseOrTampering() {
+        val masterKey = EncryptedVaultHeader.generateMasterKey()
+        assertEquals(EncryptedVaultHeader.MASTER_KEY_BYTES, masterKey.size)
+
+        val hex = EncryptedVaultHeader.toHex(masterKey)
+        assertEquals(128, hex.length)
+        assertTrue(hex.all { it in '0'..'9' || it in 'a'..'f' })
+
+        val passphrase = "HollowVault#2026".toCharArray()
+        val header = EncryptedVaultHeader.sealRecoveryHeader(
+            masterKey = masterKey,
+            passphrase = passphrase,
+            iterations = 20_000
+        )
+
+        val recovered = EncryptedVaultHeader.openRecoveryHeader(header, passphrase)
+        assertArrayEquals(masterKey, recovered)
+
+        // Wrong passphrase must throw GeneralSecurityException
+        try {
+            EncryptedVaultHeader.openRecoveryHeader(header, "WrongPass#2026".toCharArray())
+            fail("Wrong passphrase must be rejected")
+        } catch (_: GeneralSecurityException) {
+            // expected
+        }
+
+        // Tampered ciphertext byte must throw GeneralSecurityException
+        val tamperedCipher = header.copyOf()
+        tamperedCipher[tamperedCipher.lastIndex - 3] =
+            (tamperedCipher[tamperedCipher.lastIndex - 3].toInt() xor 0xFF).toByte()
+        try {
+            EncryptedVaultHeader.openRecoveryHeader(tamperedCipher, passphrase)
+            fail("Tampered ciphertext must be rejected")
+        } catch (_: GeneralSecurityException) {
+            // expected
+        }
+
+        // Tampered AAD (salt byte) must throw GeneralSecurityException
+        val tamperedSalt = header.copyOf()
+        tamperedSalt[10] = (tamperedSalt[10].toInt() xor 0x01).toByte()
+        try {
+            EncryptedVaultHeader.openRecoveryHeader(tamperedSalt, passphrase)
+            fail("Tampered salt/AAD must be rejected")
+        } catch (_: GeneralSecurityException) {
+            // expected
         }
     }
 
