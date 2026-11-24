@@ -239,46 +239,45 @@ object EncryptedVaultManager {
         return """
             unmount_all_namespaces() {
                 MY_SELF_PID=$myPid
-                # Release external processes (e.g. file explorers, media scanners, background apps)
-                # holding open FDs or cwd on MNT so umount does not leave dm-crypt busy
-                for PDIR in /proc/[0-9]*; do
-                    P="${'$'}{PDIR#/proc/}"
-                    [ "${'$'}P" = "1" ] && continue
-                    [ "${'$'}P" = "${'$'}MY_SELF_PID" ] && continue
-                    [ "${'$'}P" = "${'$'}${'$'}" ] && continue
-                    [ "${'$'}P" = "${'$'}PPID" ] && continue
-                    HAS_FD=0
-                    CWD_LINK=${'$'}(readlink "${'$'}PDIR/cwd" 2>/dev/null || true)
-                    case "${'$'}CWD_LINK" in "${'$'}MNT"|"${'$'}MNT"/*) HAS_FD=1 ;; esac
-                    if [ "${'$'}HAS_FD" = "0" ]; then
-                        for FD in "${'$'}PDIR"/fd/*; do
-                            LNK=${'$'}(readlink "${'$'}FD" 2>/dev/null || true)
-                            case "${'$'}LNK" in "${'$'}MNT"|"${'$'}MNT"/*) HAS_FD=1; break ;; esac
-                        done
-                    fi
-                    if [ "${'$'}HAS_FD" = "1" ]; then
-                        kill -9 "${'$'}P" 2>/dev/null || true
-                    fi
-                done
 
-                # Flush & fstrim from PID 1 (or first namespace that has MNT mounted)
+                # Fast O(1)-fork check: if MNT is not mounted in ANY namespace, return immediately (<10ms)
+                MNT_FILES=${'$'}(grep -l " ${'$'}MNT " /proc/[0-9]*/mounts 2>/dev/null || true)
+                if [ -z "${'$'}MNT_FILES" ]; then
+                    return 0
+                fi
+
+                # Flush & fstrim from PID 1 if mounted there
                 if grep -q " ${'$'}MNT " /proc/1/mounts 2>/dev/null; then
                     nsenter -t 1 -m -- sh -c 'sync; fstrim "$1" 2>/dev/null || true' -- "${'$'}MNT" 2>/dev/null || true
                 fi
                 sync
 
-                # Unmount PID 1 FIRST so shared -> slave propagation cleanly detaches every app namespace
+                # Try clean unmount in PID 1 FIRST (propagates to all master:N slave namespaces instantly)
                 if grep -q " ${'$'}MNT " /proc/1/mounts 2>/dev/null; then
-                    nsenter -t 1 -m -- umount "${'$'}MNT" 2>/dev/null || \
-                    nsenter -t 1 -m -- umount -l "${'$'}MNT" 2>/dev/null || true
+                    if ! nsenter -t 1 -m -- umount "${'$'}MNT" 2>/dev/null; then
+                        # Only if EBUSY: use single-process lsof/fuser (NEVER per-FD shell loops!) to release external holders
+                        BUSY_PIDS=${'$'}(lsof "${'$'}MNT" 2>/dev/null | tail -n +2 | cut -c1-20 | tr -s ' ' | cut -d' ' -f2 || true)
+                        for BP in ${'$'}BUSY_PIDS; do
+                            case "${'$'}BP" in ''|*[!0-9]*) continue ;; esac
+                            [ "${'$'}BP" = "1" ] && continue
+                            [ "${'$'}BP" = "${'$'}MY_SELF_PID" ] && continue
+                            [ "${'$'}BP" = "${'$'}${'$'}" ] && continue
+                            [ "${'$'}BP" = "${'$'}PPID" ] && continue
+                            kill -9 "${'$'}BP" 2>/dev/null || true
+                        done
+                        nsenter -t 1 -m -- umount "${'$'}MNT" 2>/dev/null || \
+                        nsenter -t 1 -m -- umount -l "${'$'}MNT" 2>/dev/null || true
+                    fi
                 fi
 
-                # Sweep any remaining private mount namespaces that did not receive PID 1 unmount propagation
+                # Sweep ONLY namespaces that still list MNT after PID 1 unmount (usually 0!)
+                REM_FILES=${'$'}(grep -l " ${'$'}MNT " /proc/[0-9]*/mounts 2>/dev/null || true)
                 SEEN_NS=${'$'}(readlink /proc/1/ns/mnt 2>/dev/null || true)
-                for PDIR in /proc/[0-9]*; do
-                    P="${'$'}{PDIR#/proc/}"
-                    grep -q " ${'$'}MNT " "${'$'}PDIR/mounts" 2>/dev/null || continue
-                    NS=${'$'}(readlink "${'$'}PDIR/ns/mnt" 2>/dev/null || true)
+                for MF in ${'$'}REM_FILES; do
+                    P="${'$'}{MF#/proc/}"
+                    P="${'$'}{P%/mounts}"
+                    [ -d "/proc/${'$'}P" ] || continue
+                    NS=${'$'}(readlink "/proc/${'$'}P/ns/mnt" 2>/dev/null || true)
                     if [ -n "${'$'}NS" ]; then
                         case " ${'$'}SEEN_NS " in *" ${'$'}NS "*) continue ;; esac
                         SEEN_NS="${'$'}SEEN_NS ${'$'}NS"
@@ -545,9 +544,11 @@ object EncryptedVaultManager {
                 chmod 0711 /data /data/local 2>/dev/null || true
                 chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true
 
-                # Clean any stale device/loop from a previous failed attempt
+                # Clean any stale device/loop/immutable seal from a previous install or failed attempt
                 nsenter -t 1 -m -- umount -l "${'$'}TMP_MNT" 2>/dev/null || umount -l "${'$'}TMP_MNT" 2>/dev/null || true
                 unmount_all_namespaces
+                chattr -i "${'$'}MNT" 2>/dev/null || true
+                chmod 0711 "${'$'}MNT" 2>/dev/null || true
                 "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || dmctl delete "${'$'}DM_NAME" 2>/dev/null || true
                 for L in ${'$'}((losetup -j "${'$'}IMG" 2>/dev/null || losetup -a 2>/dev/null | grep -F "${'$'}IMG" || true) | cut -d: -f1); do
                     losetup -d "${'$'}L" 2>/dev/null || true
