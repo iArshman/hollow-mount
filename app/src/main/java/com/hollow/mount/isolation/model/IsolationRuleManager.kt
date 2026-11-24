@@ -400,7 +400,8 @@ object IsolationRuleManager {
         packageName: String,
         mode: IsolationMode,
         blockRootPollution: Boolean = true,
-        whitelistedFolders: Set<String> = emptySet()
+        whitelistedFolders: Set<String> = emptySet(),
+        triggerMount: Boolean = true
     ) {
         val cleanWhitelist = whitelistedFolders.map { it.trim() }.filter { it.isNotBlank() }.toSet()
         publish(
@@ -410,7 +411,9 @@ object IsolationRuleManager {
             blockRootPollution = blockRootPollution,
             whitelist = cleanWhitelist.joinToString(",")
         )
-        com.hollow.mount.isolation.mount.RootStorageShield.ensurePackageMountedAsync(packageName)
+        if (triggerMount) {
+            com.hollow.mount.isolation.mount.RootStorageShield.ensurePackageMountedAsync(packageName)
+        }
     }
 
     fun disableRule(
@@ -426,6 +429,7 @@ object IsolationRuleManager {
             blockRootPollution = blockRootPollution,
             whitelist = whitelistedFolders.joinToString(",")
         )
+        com.hollow.mount.isolation.mount.RootStorageShield.invalidatePackage(packageName)
     }
 
     private fun publish(

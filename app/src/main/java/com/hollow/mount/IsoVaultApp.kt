@@ -42,6 +42,7 @@ class IsoVaultApp : Application() {
         super.onCreate()
         instance = this
         IsolationRuleManager.getActiveBaseFolderName(this)
+        com.hollow.mount.isolation.mount.PersistentRootShell.warmUpAsync()
 
         // Re-publish every stored rule so hooked apps see the current state after a reboot or update.
         applicationScope.launch { republishRules() }
@@ -58,7 +59,8 @@ class IsoVaultApp : Application() {
                         packageName = cfg.packageName,
                         mode = cfg.isolationMode,
                         blockRootPollution = cfg.blockRootPollution,
-                        whitelistedFolders = whitelist
+                        whitelistedFolders = whitelist,
+                        triggerMount = false
                     )
                 } else {
                     IsolationRuleManager.disableRule(

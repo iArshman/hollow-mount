@@ -341,7 +341,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val dir = File(albumsRootDir, clean)
             if (!dir.exists()) dir.mkdirs()
             com.hollow.mount.isolation.model.IsolationRuleManager.makeWorldAccessibleInVault(dir)
-            com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+            com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(dir)
             _notice.value = "Created album '$clean'."
             reloadProGallery()
         }
@@ -368,7 +368,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             if (importedCount > 0) {
-                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(destAlbum)
             }
             _notice.value = "Imported $importedCount item(s) into '$targetAlbum'."
             reloadProGallery()
@@ -833,7 +833,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     transformed.compress(Bitmap.CompressFormat.PNG, 95, out)
                 }
                 com.hollow.mount.isolation.model.IsolationRuleManager.makeWorldAccessibleInVault(targetFile)
-                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(targetFile)
                 thumbs.evictAll()
                 _notice.value = "Saved edited photo: ${targetFile.name}"
                 reloadProGallery()
@@ -939,7 +939,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             if (moved > 0) {
-                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(destDir)
             }
             _proState.update { it.copy(selectedIds = emptySet()) }
             _notice.value = "Moved $moved item(s) to '$cleanAlbum'."

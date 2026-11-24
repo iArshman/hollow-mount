@@ -4,6 +4,7 @@ import com.hollow.mount.isolation.model.IsolationRuleManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -17,6 +18,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - Configured with `0711` traversal on `/data/local`, `2777` mode, `media_rw` (`1023:1023`) ownership,
  *    and `u:object_r:media_rw_data_file:s0` SELinux context so both Hollow Mount and all hooked isolated
  *    apps read and write at native filesystem speed.
+ *
+ * Performance architecture:
+ *  - Executes all root commands via [PersistentRootShell] (~5ms vs ~500-1500ms per `su` spawn).
+ *  - Caches one-time base + per-package setup in [fullySetupPackages] so repeated app opens do zero
+ *    redundant `appops`/`pm grant`/recursive `chown`/`chcon` work.
+ *  - Splits heavy first-time initialization from lightweight incremental checks and scoped repairs.
+ *  - Runs MediaProvider index cleanup once asynchronously on a separate background thread.
  */
 object RootStorageShield {
 
@@ -26,13 +34,43 @@ object RootStorageShield {
 
     private const val LOWER_DATA_MEDIA_0 = "/data/media/0"
 
-    private val executor = Executors.newSingleThreadExecutor()
+    private val executor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "HollowMountSync").apply { isDaemon = true }
+    }
+    private val cleanupExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "HollowMediaPurge").apply { isDaemon = true }
+    }
+
     private val mountedPackages = ConcurrentHashMap.newKeySet<String>()
-    private val lastMountMsByPkg = ConcurrentHashMap<String, Long>()
+    private val fullySetupPackages = ConcurrentHashMap.newKeySet<String>()
     private val baseInitialized = AtomicBoolean(false)
+    private val mediaPurgeScheduled = AtomicBoolean(false)
+
+    @Volatile
+    private var initializedVaultPath: String? = null
 
     private val _mountEpoch = MutableStateFlow(0L)
     val mountEpoch: StateFlow<Long> = _mountEpoch.asStateFlow()
+
+    /**
+     * Marks a package as needing fresh setup (called when an app is disabled or its rules reset).
+     */
+    fun invalidatePackage(pkg: String) {
+        val cleanPkg = IsolationRuleManager.sanitizePackageName(pkg)
+        fullySetupPackages.remove(cleanPkg)
+        mountedPackages.remove(cleanPkg)
+    }
+
+    /**
+     * Resets all cached setup state (e.g., after renaming the active vault root folder).
+     */
+    fun invalidateAll() {
+        baseInitialized.set(false)
+        initializedVaultPath = null
+        fullySetupPackages.clear()
+        mountedPackages.clear()
+        mediaPurgeScheduled.set(false)
+    }
 
     /**
      * Asynchronously initializes the active Hollow Mount vault folder and permissions for
@@ -53,14 +91,18 @@ object RootStorageShield {
 
     /**
      * Asynchronously ensures a single package's drive directory and storage appops are ready.
+     * Returns immediately (0ms, no root call) if the base vault and [pkg] are already fully set up.
      */
     fun ensurePackageMountedAsync(pkg: String) {
         val cleanPkg = IsolationRuleManager.sanitizePackageName(pkg)
         if (!IsolationRuleManager.isValidPackageName(cleanPkg)) return
-        val now = System.currentTimeMillis()
-        val prev = lastMountMsByPkg[cleanPkg] ?: 0L
-        if (baseInitialized.get() && (now - prev) < 2500L) return
-        lastMountMsByPkg[cleanPkg] = now
+        val activeVaultPath = "/data/local/${IsolationRuleManager.getActiveBaseFolderName()}"
+        if (baseInitialized.get() &&
+            initializedVaultPath == activeVaultPath &&
+            fullySetupPackages.contains(cleanPkg)
+        ) {
+            return
+        }
         executor.execute {
             try {
                 syncAndMountBlocking(setOf(cleanPkg))
@@ -71,11 +113,29 @@ object RootStorageShield {
 
     /**
      * Synchronously ensures Hollow Mount's vault permissions (and optional [pkg] drive)
-     * are ready before `FileManagerViewModel` reads files on `Dispatchers.IO`.
+     * are ready before reading/writing files. Uses a fast non-blocking cache check when
+     * the vault and package are already initialized and accessible.
      */
     fun ensureMountedBlocking(pkg: String? = null): Boolean {
         val cleanPkg = pkg?.let { IsolationRuleManager.sanitizePackageName(it) }
             ?.takeIf { IsolationRuleManager.isValidPackageName(it) }
+        val activeVaultPath = "/data/local/${IsolationRuleManager.getActiveBaseFolderName()}"
+
+        // Fast O(1) path: if already set up in this session and filesystem is writable, avoid root lock
+        if (baseInitialized.get() &&
+            initializedVaultPath == activeVaultPath &&
+            (cleanPkg == null || fullySetupPackages.contains(cleanPkg))
+        ) {
+            val checkDir = if (cleanPkg != null) {
+                File("$activeVaultPath/Drives/$cleanPkg")
+            } else {
+                File("$activeVaultPath/Hollow_Drive")
+            }
+            if (checkDir.exists() && checkDir.canWrite()) {
+                return true
+            }
+        }
+
         val targetSet = if (cleanPkg != null) setOf(cleanPkg) else emptySet()
         return try {
             syncAndMountBlocking(targetSet)
@@ -108,18 +168,25 @@ object RootStorageShield {
             chcon -R u:object_r:media_rw_data_file:s0 "${'$'}NEW_VAULT" 2>/dev/null || true
         """.trimIndent()
         return try {
-            MountManager.runAsRoot(script, timeoutSeconds = 10L).exitCode == 0
+            val ok = MountManager.runAsRoot(script, timeoutSeconds = 10L).exitCode == 0
+            if (ok) {
+                invalidateAll()
+                baseInitialized.set(true)
+                initializedVaultPath = newPath
+                _mountEpoch.value = System.currentTimeMillis()
+            }
+            ok
         } catch (_: Throwable) {
             false
         }
     }
 
     /**
-     * Fast root mkdir + SELinux MCS category reset for a specific directory inside `/data/local/<vault>`.
-     * Used when a shared directory (e.g., `Hollow_Drive/Android/media`) was previously created by
-     * another isolated app with a private SELinux MCS category (`:cXXX,cYYY`), blocking other apps.
+     * Scoped, fast root mkdir + SELinux MCS category reset for a specific directory inside
+     * `/data/local/<vault>`. Touches ONLY [targetDir] and its parent chain up to the vault root
+     * (never walks unrelated files in the vault).
      */
-    fun ensureVaultDirWritableBlocking(targetDir: java.io.File): Boolean {
+    fun ensureVaultDirWritableBlocking(targetDir: File): Boolean {
         val absPath = targetDir.absolutePath
         if (!IsolationRuleManager.isVaultPath(absPath)) return false
         val folderName = IsolationRuleManager.getActiveBaseFolderName()
@@ -127,12 +194,18 @@ object RootStorageShield {
         val script = """
             VAULT=${shellQuote(activeVaultPath)}
             TARGET=${shellQuote(absPath)}
-            chmod 0711 /data /data/local 2>/dev/null || true
+            chmod 0711 /data /data/local "${'$'}VAULT" 2>/dev/null || true
             mkdir -p "${'$'}TARGET" 2>/dev/null || true
-            chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
-            chmod -R 2777 "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
-            chmod 0711 "${'$'}VAULT" 2>/dev/null || true
-            chcon -R u:object_r:media_rw_data_file:s0 "${'$'}VAULT" 2>/dev/null || true
+            CUR="${'$'}TARGET"
+            while [ "${'$'}CUR" != "${'$'}VAULT" ] && [ "${'$'}CUR" != "/" ] && [ "${'$'}CUR" != "." ]; do
+                chown 1023:1023 "${'$'}CUR" 2>/dev/null || true
+                chmod 2777 "${'$'}CUR" 2>/dev/null || true
+                chcon u:object_r:media_rw_data_file:s0 "${'$'}CUR" 2>/dev/null || true
+                CUR=${'$'}(dirname "${'$'}CUR")
+            done
+            chown -R 1023:1023 "${'$'}TARGET" 2>/dev/null || true
+            chmod -R 2777 "${'$'}TARGET" 2>/dev/null || true
+            chcon -R u:object_r:media_rw_data_file:s0 "${'$'}TARGET" 2>/dev/null || true
         """.trimIndent()
         return try {
             MountManager.runAsRoot(script, timeoutSeconds = 5L).exitCode == 0
@@ -143,16 +216,48 @@ object RootStorageShield {
 
     /**
      * Fast root permission & SELinux context repair on `/data/local/<activeBaseFolderName>`
-     * so Hollow Mount's File Manager, Gallery, and isolated apps can read/write immediately.
+     * (or a scoped [targetPath] inside the vault when provided) so Hollow Mount's File Manager,
+     * Gallery, and isolated apps can read/write immediately without scanning the whole vault.
      */
-    fun repairVaultPermissionsBlocking(): Boolean {
+    fun repairVaultPermissionsBlocking(targetPath: File? = null): Boolean {
         val folderName = IsolationRuleManager.getActiveBaseFolderName()
         val activeVaultPath = "/data/local/$folderName"
-        val script = """
-            VAULT=${shellQuote(activeVaultPath)}
+
+        if (targetPath != null && IsolationRuleManager.isVaultPath(targetPath.absolutePath)) {
+            val absTarget = targetPath.absolutePath
+            val isDirTarget = targetPath.isDirectory
+            val modeCmd = if (isDirTarget) {
+                "chmod -R 2777 \"\$TARGET\" 2>/dev/null || true"
+            } else {
+                "chmod 0666 \"\$TARGET\" 2>/dev/null || true"
+            }
+            val script = """
+                VAULT=${shellQuote(activeVaultPath)}
+                TARGET=${shellQuote(absTarget)}
+                chmod 0711 /data /data/local "${'$'}VAULT" 2>/dev/null || true
+                chown -R 1023:1023 "${'$'}TARGET" 2>/dev/null || true
+                $modeCmd
+                chcon -R u:object_r:media_rw_data_file:s0 "${'$'}TARGET" 2>/dev/null || true
+            """.trimIndent()
+            return try {
+                MountManager.runAsRoot(script, timeoutSeconds = 5L).exitCode == 0
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        val mgrAppOps = if (!baseInitialized.get()) {
+            """
             MGR_PKG='${IsolationRuleManager.MODULE_PKG}'
             appops set "${'$'}MGR_PKG" MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
             appops set "${'$'}MGR_PKG" LEGACY_storage allow 2>/dev/null || true
+            """.trimIndent()
+        } else {
+            ""
+        }
+        val script = """
+            VAULT=${shellQuote(activeVaultPath)}
+            $mgrAppOps
             chmod 0711 /data /data/local 2>/dev/null || true
             mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Hollow_Drive/Android/media" "${'$'}VAULT/Hollow_Drive/DCIM/Camera" "${'$'}VAULT/Hollow_Drive/Pictures" "${'$'}VAULT/Hollow_Drive/Movies" "${'$'}VAULT/Hollow_Drive/Music" "${'$'}VAULT/Hollow_Drive/Download" "${'$'}VAULT/Hollow_Drive/Documents" "${'$'}VAULT/Hollow_Drive/Telegram" "${'$'}VAULT/Drives" 2>/dev/null || true
             touch "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
@@ -162,35 +267,91 @@ object RootStorageShield {
             chcon -R u:object_r:media_rw_data_file:s0 "${'$'}VAULT" 2>/dev/null || true
         """.trimIndent()
         return try {
-            MountManager.runAsRoot(script, timeoutSeconds = 8L).exitCode == 0
+            val ok = MountManager.runAsRoot(script, timeoutSeconds = 8L).exitCode == 0
+            if (ok) {
+                baseInitialized.set(true)
+                initializedVaultPath = activeVaultPath
+            }
+            ok
         } catch (_: Throwable) {
             false
         }
     }
 
+    /**
+     * Runs MediaProvider cleanup once on a separate background thread after mount settles,
+     * so `content delete` never blocks app launch or file browsing.
+     */
+    private fun scheduleMediaPurgeOnce() {
+        if (!mediaPurgeScheduled.compareAndSet(false, true)) return
+        cleanupExecutor.execute {
+            try {
+                Thread.sleep(2000L)
+                MountManager.runAsRoot(
+                    "content delete --uri content://media/external/file --where \"_data LIKE '/data/local/%' OR _data LIKE '%/.HollowMount/%'\" >/dev/null 2>&1 || true",
+                    timeoutSeconds = 10L
+                )
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun buildQuickVerifyScript(packages: Set<String>, vaultPath: String): String {
+        val sb = StringBuilder()
+        sb.appendLine("VAULT=${shellQuote(vaultPath)}")
+        sb.appendLine("[ -d \"\$VAULT/Hollow_Drive\" ] || mkdir -p \"\$VAULT/Hollow_Drive\" \"\$VAULT/Drives\"")
+        for (pkg in packages) {
+            if (!IsolationRuleManager.isValidPackageName(pkg)) continue
+            val qPkg = shellQuote(pkg)
+            sb.appendLine("[ -d \"\$VAULT/Drives/\"$qPkg ] || mkdir -p \"\$VAULT/Drives/\"$qPkg")
+        }
+        return sb.toString().trimIndent()
+    }
+
     @Synchronized
     internal fun syncAndMountBlocking(packages: Set<String>): Boolean {
-        val allPkgs = LinkedHashSet<String>()
-        allPkgs.addAll(mountedPackages)
-        allPkgs.addAll(packages)
-        allPkgs.remove(IsolationRuleManager.MODULE_PKG)
-
         val folderName = IsolationRuleManager.getActiveBaseFolderName()
         val activeVaultPath = "/data/local/$folderName"
 
-        val pkgLoopBuilder = StringBuilder()
-        for (pkg in allPkgs) {
-            if (!IsolationRuleManager.isValidPackageName(pkg)) continue
-            val qPkg = shellQuote(pkg)
-            pkgLoopBuilder.append("prepare_app_sandbox $qPkg\n")
+        val validRequested = packages
+            .filter { IsolationRuleManager.isValidPackageName(it) && it != IsolationRuleManager.MODULE_PKG }
+            .toSet()
+
+        val needBaseSetup = !baseInitialized.get() || initializedVaultPath != activeVaultPath
+        val pendingPkgs = if (needBaseSetup) {
+            LinkedHashSet<String>().apply {
+                addAll(mountedPackages)
+                addAll(validRequested)
+                remove(IsolationRuleManager.MODULE_PKG)
+            }
+        } else {
+            validRequested.filter { it !in fullySetupPackages }.toSet()
         }
 
-        val innerScript = """
-            VAULT=${shellQuote(activeVaultPath)}
-            LOWER='$LOWER_DATA_MEDIA_0'
-            MGR_PKG='${IsolationRuleManager.MODULE_PKG}'
+        // LIGHT PATH: base and all requested packages are already set up
+        if (!needBaseSetup && pendingPkgs.isEmpty()) {
+            val hollowDrive = File("$activeVaultPath/Hollow_Drive")
+            val allExistLocally = hollowDrive.exists() && hollowDrive.canWrite() &&
+                validRequested.all { File("$activeVaultPath/Drives/$it").exists() }
+            if (allExistLocally) {
+                return true
+            }
+            val quickRes = MountManager.runAsRoot(
+                buildQuickVerifyScript(validRequested, activeVaultPath),
+                timeoutSeconds = 5L
+            )
+            return quickRes.exitCode == 0
+        }
 
-            # 1. Grant Hollow Mount full storage access via appops so File Manager never fails
+        val pkgLoopBuilder = StringBuilder()
+        for (pkg in pendingPkgs) {
+            if (!IsolationRuleManager.isValidPackageName(pkg)) continue
+            pkgLoopBuilder.append("prepare_app_sandbox ").append(shellQuote(pkg)).append('\n')
+        }
+
+        val baseSetupBlock = if (needBaseSetup) {
+            """
+            # 1. Grant Hollow Mount full storage access via appops once per session
             appops set "${'$'}MGR_PKG" MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
             appops set "${'$'}MGR_PKG" LEGACY_storage allow 2>/dev/null || true
             pm grant "${'$'}MGR_PKG" android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
@@ -200,6 +361,37 @@ object RootStorageShield {
             chmod 0711 /data /data/local 2>/dev/null || true
             mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Hollow_Drive/Android/media" "${'$'}VAULT/Hollow_Drive/DCIM/Camera" "${'$'}VAULT/Hollow_Drive/Pictures" "${'$'}VAULT/Hollow_Drive/Movies" "${'$'}VAULT/Hollow_Drive/Music" "${'$'}VAULT/Hollow_Drive/Download" "${'$'}VAULT/Hollow_Drive/Documents" "${'$'}VAULT/Hollow_Drive/Telegram" "${'$'}VAULT/Drives" 2>/dev/null || true
             touch "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
+            """.trimIndent()
+        } else {
+            ""
+        }
+
+        val permissionsBlock = if (needBaseSetup) {
+            """
+            # Set media_rw ownership, 2777 on drives, 0711 traverse-only on outer vault container, and media_rw_data_file:s0 label
+            chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
+            chmod -R 2777 "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
+            chmod 0711 "${'$'}VAULT" 2>/dev/null || true
+            chcon -R u:object_r:media_rw_data_file:s0 "${'$'}VAULT" 2>/dev/null || true
+            """.trimIndent()
+        } else {
+            // Incremental package setup: only touch newly added package directories (avoid full-vault recursive walk)
+            val scopedFix = StringBuilder()
+            for (pkg in pendingPkgs) {
+                val qPkg = shellQuote(pkg)
+                scopedFix.appendLine("chown -R 1023:1023 \"\$VAULT/Drives/\"$qPkg \"\$VAULT/Hollow_Drive/Android/media/\"$qPkg 2>/dev/null || true")
+                scopedFix.appendLine("chmod -R 2777 \"\$VAULT/Drives/\"$qPkg \"\$VAULT/Hollow_Drive/Android/media/\"$qPkg 2>/dev/null || true")
+                scopedFix.appendLine("chcon -R u:object_r:media_rw_data_file:s0 \"\$VAULT/Drives/\"$qPkg \"\$VAULT/Hollow_Drive/Android/media/\"$qPkg 2>/dev/null || true")
+            }
+            scopedFix.toString().trimIndent()
+        }
+
+        val innerScript = """
+            VAULT=${shellQuote(activeVaultPath)}
+            LOWER='$LOWER_DATA_MEDIA_0'
+            MGR_PKG='${IsolationRuleManager.MODULE_PKG}'
+
+            $baseSetupBlock
 
             prepare_app_sandbox() {
                 PKG="${'$'}1"
@@ -216,14 +408,7 @@ object RootStorageShield {
 
             $pkgLoopBuilder
 
-            # 3. Set media_rw ownership, 2777 on drives, 0711 traverse-only on outer vault container, and media_rw_data_file:s0 label
-            chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
-            chmod -R 2777 "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
-            chmod 0711 "${'$'}VAULT" 2>/dev/null || true
-            chcon -R u:object_r:media_rw_data_file:s0 "${'$'}VAULT" 2>/dev/null || true
-
-            # 4. Purge any leaked MediaProvider index rows in background so root setup never blocks on app_process boot
-            (content delete --uri content://media/external/file --where "_data LIKE '/data/local/%' OR _data LIKE '%/.HollowMount/%'" >/dev/null 2>&1 &)
+            $permissionsBlock
         """.trimIndent()
 
         val wrappedGlobalScript = """
@@ -237,13 +422,14 @@ object RootStorageShield {
         val res = MountManager.runAsRoot(wrappedGlobalScript, timeoutSeconds = 20L)
         if (res.exitCode == 0) {
             baseInitialized.set(true)
-            mountedPackages.addAll(allPkgs)
-            val now = System.currentTimeMillis()
-            for (p in allPkgs) {
-                lastMountMsByPkg[p] = now
+            initializedVaultPath = activeVaultPath
+            mountedPackages.addAll(pendingPkgs)
+            fullySetupPackages.addAll(pendingPkgs)
+            if (needBaseSetup) {
+                IsolationRuleManager.clearInitializedCache()
+                _mountEpoch.value = System.currentTimeMillis()
+                scheduleMediaPurgeOnce()
             }
-            IsolationRuleManager.clearInitializedCache()
-            _mountEpoch.value = now
             return true
         }
         return false

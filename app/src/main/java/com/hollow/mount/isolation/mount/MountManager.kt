@@ -105,39 +105,7 @@ object MountManager {
     internal data class ShellResult(val exitCode: Int, val output: String, val timedOut: Boolean)
 
     internal fun runAsRoot(script: String, timeoutSeconds: Long = SU_TIMEOUT_SECONDS): ShellResult {
-        // The script is an argument, not stdin, so no command in it can swallow the rest of it.
-        val process = try {
-            ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
-        } catch (e: Exception) {
-            return ShellResult(127, "su is not available: ${e.message}", false)
-        }
-        try {
-            process.outputStream.close()
-        } catch (_: Exception) {
-        }
-
-        val output = StringBuilder()
-        val reader = Thread {
-            try {
-                process.inputStream.bufferedReader().forEachLine { output.appendLine(it) }
-            } catch (_: Exception) {
-            }
-        }.apply { isDaemon = true; start() }
-
-        val deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(timeoutSeconds)
-        var exit: Int? = null
-        while (exit == null && System.currentTimeMillis() < deadline) {
-            exit = try {
-                process.exitValue()
-            } catch (_: IllegalThreadStateException) {
-                Thread.sleep(50)
-                null
-            }
-        }
-        val timedOut = exit == null
-        if (timedOut) process.destroy()
-        reader.join(1000)
-        return ShellResult(exit ?: 124, output.toString().trim(), timedOut)
+        return PersistentRootShell.exec(script, timeoutMs = TimeUnit.SECONDS.toMillis(timeoutSeconds))
     }
 
     fun isRootAvailable(): Boolean {

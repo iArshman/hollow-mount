@@ -726,7 +726,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
             if (processed > 0 && IsolationRuleManager.isVaultPath(destDir.absolutePath)) {
-                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(destDir)
             }
             val verb = if (state.clipboardMode == ClipboardMode.CUT) "Moved" else "Pasted"
             _uiState.update {
@@ -890,22 +890,25 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             if (IsolationRuleManager.isVaultPath(currentDir.absolutePath)) {
-                if (com.hollow.mount.isolation.mount.RootStorageShield.mountEpoch.value == 0L) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(state.activeSeparateDrivePkg)
-                }
                 if (!currentDir.exists()) {
                     try {
                         currentDir.mkdirs()
                         IsolationRuleManager.makeWorldAccessibleInVault(currentDir)
                     } catch (_: Throwable) {}
                 }
-                if (!currentDir.exists() || !currentDir.canRead() || currentDir.listFiles() == null) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
-                    if (!currentDir.exists()) {
-                        try {
-                            currentDir.mkdirs()
-                            IsolationRuleManager.makeWorldAccessibleInVault(currentDir)
-                        } catch (_: Throwable) {}
+                val readableDirectly = currentDir.exists() && currentDir.canRead() && currentDir.listFiles() != null
+                if (!readableDirectly) {
+                    if (com.hollow.mount.isolation.mount.RootStorageShield.mountEpoch.value == 0L) {
+                        com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(state.activeSeparateDrivePkg)
+                    }
+                    if (!currentDir.exists() || !currentDir.canRead() || currentDir.listFiles() == null) {
+                        com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(currentDir)
+                        if (!currentDir.exists()) {
+                            try {
+                                currentDir.mkdirs()
+                                IsolationRuleManager.makeWorldAccessibleInVault(currentDir)
+                            } catch (_: Throwable) {}
+                        }
                     }
                 }
             }
@@ -958,7 +961,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             } else {
                 var listed = currentDir.listFiles()
                 if (listed == null && IsolationRuleManager.isVaultPath(currentDir.absolutePath)) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(currentDir)
                     listed = currentDir.listFiles()
                 }
                 listed?.filter { f ->
@@ -1104,7 +1107,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             if (target.mkdirs()) {
                 IsolationRuleManager.makeWorldAccessibleInVault(target)
                 if (IsolationRuleManager.isVaultPath(target.absolutePath)) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(target)
                 }
                 _notice.value = "Created folder '$clean'."
                 refreshDirectory()
@@ -1124,7 +1127,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 target.writeText(content, Charsets.UTF_8)
                 IsolationRuleManager.makeWorldAccessibleInVault(target)
                 if (IsolationRuleManager.isVaultPath(target.absolutePath)) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(target)
                 }
                 _notice.value = "Saved ${target.name}."
                 refreshDirectory()
@@ -1142,7 +1145,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 file.writeText(newContent, Charsets.UTF_8)
                 IsolationRuleManager.makeWorldAccessibleInVault(file)
                 if (IsolationRuleManager.isVaultPath(file.absolutePath)) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(file)
                 }
                 _notice.value = "Saved changes to ${file.name}."
                 refreshDirectory()
@@ -1184,7 +1187,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             if (src.renameTo(dst)) {
                 IsolationRuleManager.makeWorldAccessibleInVault(dst)
                 if (IsolationRuleManager.isVaultPath(dst.absolutePath)) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(dst)
                 }
                 _notice.value = "Renamed to '$clean'."
                 refreshDirectory()
@@ -1210,7 +1213,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 IsolationRuleManager.makeWorldAccessibleInVault(dst)
                 if (IsolationRuleManager.isVaultPath(dst.absolutePath)) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(dst)
                 }
                 _notice.value = "Duplicated as ${dst.name}."
                 refreshDirectory()
@@ -1293,7 +1296,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             if (count > 0 && IsolationRuleManager.isVaultPath(baseDestDir.absolutePath)) {
-                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(lastFolderUsed)
             }
             _uiState.update { it.copy(isLoading = false) }
             _notice.value = "Imported $count file(s) into ${lastFolderUsed.name}."
@@ -1402,7 +1405,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
                 copyTreeRecursive(treeDocId, targetRootDir, 0)
                 if (IsolationRuleManager.isVaultPath(targetRootDir.absolutePath)) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(targetRootDir)
                 }
                 _uiState.update { it.copy(isLoading = false) }
                 _notice.value = "Imported folder '${targetRootDir.name}' ($copiedFiles file(s), $createdDirs folder(s))."
@@ -1453,7 +1456,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 IsolationRuleManager.makeWorldAccessibleInVault(zipFile)
                 if (IsolationRuleManager.isVaultPath(zipFile.absolutePath)) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(zipFile)
                 }
                 _uiState.update { it.copy(selectedPaths = emptySet(), isLoading = false) }
                 _notice.value = "Created archive ${zipFile.name} (${zipFile.length()} bytes)."
@@ -1521,7 +1524,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                 }
                 if (IsolationRuleManager.isVaultPath(outFolder.absolutePath)) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(outFolder)
                 }
                 _uiState.update { it.copy(isLoading = false) }
                 _notice.value = "Extracted $extractedCount file(s) into ${outFolder.name}/."
