@@ -226,6 +226,30 @@ static int cmd_remove(const char *name) {
     return 0;
 }
 
+static int cmd_verify(const char *dev_path) {
+    int fd = open(dev_path, O_RDWR | O_SYNC | O_CLOEXEC);
+    if (fd < 0) {
+        fprintf(stderr, "hollow_dm: verify open(%s) failed: %s\n", dev_path, strerror(errno));
+        return 1;
+    }
+    unsigned char zeros[4096];
+    memset(zeros, 0, sizeof(zeros));
+    ssize_t n = pwrite(fd, zeros, sizeof(zeros), 0);
+    if (n != (ssize_t)sizeof(zeros)) {
+        int err = (n < 0) ? errno : EIO;
+        fprintf(stderr, "hollow_dm: verify pwrite(%s) failed: %s\n", dev_path, strerror(err));
+        close(fd);
+        return 1;
+    }
+    if (fsync(fd) < 0) {
+        fprintf(stderr, "hollow_dm: verify fsync(%s) failed: %s\n", dev_path, strerror(errno));
+        close(fd);
+        return 1;
+    }
+    close(fd);
+    return 0;
+}
+
 static int cmd_create(int argc, char **argv) {
     if (argc < 6) {
         fprintf(stderr, "usage: hollow_dm create <name> <sectors> <cipher> <backing_dev> [opt_params...]\n");
@@ -364,6 +388,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "wipe-key") == 0) {
         return cmd_wipe_key(argv[2]);
+    }
+    if (strcmp(argv[1], "verify") == 0) {
+        return cmd_verify(argv[2]);
     }
     fprintf(stderr, "hollow_dm: unknown command '%s'\n", argv[1]);
     return 2;

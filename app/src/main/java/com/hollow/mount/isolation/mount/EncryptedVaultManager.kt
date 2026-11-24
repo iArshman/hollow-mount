@@ -2,6 +2,7 @@ package com.hollow.mount.isolation.mount
 
 import android.content.Context
 import android.util.Base64
+import com.hollow.mount.isolation.crypto.DmCryptProfile
 import com.hollow.mount.isolation.crypto.EncryptedVaultHeader
 import com.hollow.mount.isolation.model.EncryptedVaultUnlockMode
 import com.hollow.mount.isolation.model.IsolationRuleManager
@@ -209,12 +210,12 @@ object EncryptedVaultManager {
         _state.value = _state.value.copy(isBusy = true, lastError = null, lastStatus = "Creating ${sizeGb}GB encrypted container...")
         val passChars = passphrase.toCharArray()
         val masterKey = EncryptedVaultHeader.generateMasterKey()
-        var hexKey: String? = null
+        var hexKey64: String? = null
+        var hexKey32: String? = null
 
         return try {
-            val headerBytes = EncryptedVaultHeader.sealRecoveryHeader(masterKey, passChars)
-            val headerB64 = Base64.encodeToString(headerBytes, Base64.NO_WRAP)
-            hexKey = EncryptedVaultHeader.toHex(masterKey)
+            hexKey64 = EncryptedVaultHeader.toHex(masterKey, 64)
+            hexKey32 = EncryptedVaultHeader.toHex(masterKey, 32)
 
             val mnt = activeMountPoint(context)
             val cleanPkgs = isolatedPackages
@@ -232,6 +233,10 @@ object EncryptedVaultManager {
                 TMP_MNT=${shellQuote(TMP_MIGRATE_MNT)}
                 PLAIN_OLD=${shellQuote(TMP_PLAIN_BACKUP)}
                 DM_NAME=${shellQuote(DM_NAME)}
+
+                dmesg_tail() {
+                    dmesg 2>/dev/null | grep -iE 'dm-crypt|device-mapper|crypt|loop|avc:|f2fs|ext4|I/O error' | tail -n 4 | tr '\n' ' '
+                }
 
                 cleanup_on_fail() {
                     nsenter -t 1 -m -- umount -l "${'$'}TMP_MNT" 2>/dev/null || umount -l "${'$'}TMP_MNT" 2>/dev/null || true
@@ -266,13 +271,34 @@ object EncryptedVaultManager {
                 fi
                 chmod 0600 "${'$'}IMG" 2>/dev/null || true
 
-                # 2. Attach loop device and get 512-byte sector count
-                LOOP=${'$'}(losetup -f --show "${'$'}IMG" 2>&1)
-                if [ ! -b "${'$'}LOOP" ]; then
+                # 2. Attach loop device and verify raw synchronous write (handling SELinux file contexts)
+                LOOP=""
+                LOOP_VERIFIED=0
+                LAST_LOOP_ERR=""
+                for CTX in "u:object_r:media_rw_data_file:s0" "u:object_r:system_data_file:s0" "u:object_r:shell_data_file:s0"; do
+                    chcon "${'$'}CTX" "${'$'}IMG" 2>/dev/null || true
+                    LOOP=${'$'}(losetup -f --show "${'$'}IMG" 2>&1)
+                    if [ ! -b "${'$'}LOOP" ]; then
+                        LAST_LOOP_ERR="losetup(${'$'}CTX): ${'$'}LOOP"
+                        continue
+                    fi
+                    blockdev --setrw "${'$'}LOOP" 2>/dev/null || true
+                    VERIFY_OUT=${'$'}("${'$'}DM_BIN" verify "${'$'}LOOP" 2>&1)
+                    if [ ${'$'}? -eq 0 ]; then
+                        LOOP_VERIFIED=1
+                        break
+                    fi
+                    LAST_LOOP_ERR="verify(${'$'}CTX,${'$'}LOOP): ${'$'}VERIFY_OUT"
+                    losetup -d "${'$'}LOOP" 2>/dev/null || true
+                    LOOP=""
+                done
+                if [ "${'$'}LOOP_VERIFIED" != "1" ] || [ ! -b "${'$'}LOOP" ]; then
+                    DM_LOG=${'$'}(dmesg_tail)
                     cleanup_on_fail
-                    echo "ERROR: losetup failed: ${'$'}LOOP"
+                    echo "ERROR: loop device not writable (${'$'}LAST_LOOP_ERR) | dmesg: ${'$'}DM_LOG"
                     exit 12
                 fi
+
                 SECTORS=${'$'}(blockdev --getsz "${'$'}LOOP" 2>&1)
                 if [ -z "${'$'}SECTORS" ] || ! [ "${'$'}SECTORS" -gt 0 ] 2>/dev/null; then
                     cleanup_on_fail
@@ -280,32 +306,60 @@ object EncryptedVaultManager {
                     exit 12
                 fi
 
-                # 3. Create kernel dm-crypt AES-256-XTS device (key fed via stdin — zero argv exposure)
-                DM_ERR=""
-                DM_DEV=${'$'}(printf '%s\n' '${hexKey}' | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" aes-xts-plain64 "${'$'}LOOP" 1 allow_discards 2>/dev/null || true)
-                if [ -z "${'$'}DM_DEV" ] || [ ! -b "${'$'}DM_DEV" ]; then
+                # 3. Auto-probe working kernel dm-crypt profile with real synchronous pwrite+fsync test
+                DM_DEV=""
+                PROFILE_ID=0
+                LAST_DM_ERR=""
+
+                try_profile() {
+                    P_ID="${'$'}1"
+                    P_KEY="${'$'}2"
+                    P_CIPHER="${'$'}3"
+                    shift 3
                     "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || true
-                    DM_OUT=${'$'}(printf '%s\n' '${hexKey}' | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" aes-xts-plain64 "${'$'}LOOP" 2>&1)
-                    DM_RC=${'$'}?
-                    if [ "${'$'}DM_RC" -ne 0 ] || [ ! -b "${'$'}DM_OUT" ]; then
-                        cleanup_on_fail
-                        echo "ERROR: dm-crypt create failed (rc=${'$'}DM_RC): ${'$'}DM_OUT"
-                        exit 13
+                    OUT=${'$'}(printf '%s\n' "${'$'}P_KEY" | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" "${'$'}P_CIPHER" "${'$'}LOOP" "${'$'}@" 2>&1)
+                    RC=${'$'}?
+                    if [ "${'$'}RC" -ne 0 ] || [ ! -b "${'$'}OUT" ]; then
+                        LAST_DM_ERR="p${'$'}P_ID create(rc=${'$'}RC): ${'$'}OUT"
+                        return 1
                     fi
-                    DM_DEV="${'$'}DM_OUT"
+                    VOUT=${'$'}("${'$'}DM_BIN" verify "${'$'}OUT" 2>&1)
+                    if [ ${'$'}? -eq 0 ]; then
+                        DM_DEV="${'$'}OUT"
+                        PROFILE_ID="${'$'}P_ID"
+                        return 0
+                    fi
+                    LAST_DM_ERR="p${'$'}P_ID verify: ${'$'}VOUT"
+                    "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || true
+                    return 1
+                }
+
+                try_profile 1 '${hexKey64}' aes-xts-plain64 2 sector_size:4096 allow_discards || \
+                try_profile 2 '${hexKey64}' aes-xts-plain64 1 sector_size:4096 || \
+                try_profile 3 '${hexKey64}' aes-xts-plain64 1 allow_discards || \
+                try_profile 4 '${hexKey64}' aes-xts-plain64 || \
+                try_profile 5 '${hexKey32}' aes-cbc-essiv:sha256 1 sector_size:4096 || \
+                try_profile 6 '${hexKey32}' aes-cbc-essiv:sha256 || true
+
+                if [ "${'$'}PROFILE_ID" = "0" ] || [ ! -b "${'$'}DM_DEV" ]; then
+                    DM_LOG=${'$'}(dmesg_tail)
+                    cleanup_on_fail
+                    echo "ERROR: All dm-crypt profiles failed (${'$'}LAST_DM_ERR) | dmesg: ${'$'}DM_LOG"
+                    exit 13
                 fi
 
-                # 4. Format ext4 inside encrypted dm-crypt block device (sparse-friendly, fast, never silent on error)
+                # 4. Format ext4 inside verified encrypted dm-crypt block device
                 MKFS_OUT=""
-                if MKFS_OUT=${'$'}(mke2fs -t ext4 -F -m 0 -E nodiscard,lazy_itable_init=1,lazy_journal_init=1 -L HollowVault "${'$'}DM_DEV" 2>&1); then
+                if MKFS_OUT=${'$'}(mke2fs -t ext4 -b 4096 -F -m 0 -E nodiscard,lazy_itable_init=1,lazy_journal_init=1 -L HollowVault "${'$'}DM_DEV" 2>&1); then
+                    :
+                elif MKFS_OUT=${'$'}(mke2fs -t ext4 -b 4096 -F -m 0 -E nodiscard "${'$'}DM_DEV" 2>&1); then
                     :
                 elif MKFS_OUT=${'$'}(mkfs.ext4 -F -m 0 -E nodiscard "${'$'}DM_DEV" 2>&1); then
                     :
-                elif MKFS_OUT=${'$'}(mke2fs -t ext4 -F "${'$'}DM_DEV" 2>&1); then
-                    :
                 else
+                    DM_LOG=${'$'}(dmesg_tail)
                     cleanup_on_fail
-                    echo "ERROR: mkfs.ext4 failed on ${'$'}DM_DEV: ${'$'}MKFS_OUT"
+                    echo "ERROR: mkfs.ext4 failed (p${'$'}PROFILE_ID, ${'$'}DM_DEV): ${'$'}MKFS_OUT | dmesg: ${'$'}DM_LOG"
                     exit 14
                 fi
 
@@ -317,8 +371,9 @@ object EncryptedVaultManager {
                 elif MNT_OUT=${'$'}(mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}TMP_MNT" 2>&1); then
                     :
                 else
+                    DM_LOG=${'$'}(dmesg_tail)
                     cleanup_on_fail
-                    echo "ERROR: temp mount failed on ${'$'}DM_DEV: ${'$'}MNT_OUT"
+                    echo "ERROR: temp mount failed (${'$'}DM_DEV): ${'$'}MNT_OUT | dmesg: ${'$'}DM_LOG"
                     exit 14
                 fi
 
@@ -337,15 +392,7 @@ object EncryptedVaultManager {
                 umount "${'$'}TMP_MNT" 2>/dev/null || umount -l "${'$'}TMP_MNT" 2>/dev/null || true
                 rmdir "${'$'}TMP_MNT" 2>/dev/null || true
 
-                # 6. Write portable HLV1 recovery header
-                if ! (printf '%s' ${shellQuote(headerB64)} | base64 -d > "${'$'}HDR" 2>&1); then
-                    cleanup_on_fail
-                    echo "ERROR: failed writing recovery header ${'$'}HDR"
-                    exit 15
-                fi
-                chmod 0600 "${'$'}HDR" 2>/dev/null || true
-
-                # 7. Stop isolated apps, swap plain directory safely, and mount encrypted container in global PID 1 namespace
+                # 6. Stop isolated apps, swap plain directory safely, and mount encrypted container in global PID 1 namespace
                 $forceStopBlock
                 rm -rf "${'$'}PLAIN_OLD" 2>/dev/null || true
                 if [ -d "${'$'}MNT" ]; then
@@ -362,13 +409,14 @@ object EncryptedVaultManager {
                     chmod 0711 "${'$'}MNT" 2>/dev/null || true
                     chcon u:object_r:media_rw_data_file:s0 "${'$'}MNT" 2>/dev/null || true
                     rm -rf "${'$'}PLAIN_OLD" 2>/dev/null || true
-                    echo "MOUNTED_OK:${'$'}DM_DEV"
+                    echo "MOUNTED_OK:${'$'}DM_DEV:PROFILE:${'$'}PROFILE_ID"
                 else
                     # Rollback so original plaintext files are never lost
+                    DM_LOG=${'$'}(dmesg_tail)
                     rmdir "${'$'}MNT" 2>/dev/null || true
                     [ -d "${'$'}PLAIN_OLD" ] && mv "${'$'}PLAIN_OLD" "${'$'}MNT" || true
                     cleanup_on_fail
-                    echo "ERROR: Global mount failed (${'$'}GMNT_OUT); rolled back safely."
+                    echo "ERROR: Global mount failed (${'$'}GMNT_OUT) | dmesg: ${'$'}DM_LOG"
                     exit 15
                 fi
             """.trimIndent()
@@ -386,7 +434,25 @@ object EncryptedVaultManager {
                 return EncryptedVaultOpResult(false, errMsg)
             }
 
-            EncryptedVaultHeader.saveKeystoreSlot(context, masterKey)
+            val selectedProfileId = Regex("""MOUNTED_OK:[^:\s]+:PROFILE:(\d+)""")
+                .find(res.output)?.groupValues?.get(1)?.toIntOrNull()
+                ?: DmCryptProfile.XTS_4K_DISCARD.id.toInt()
+            val selectedProfile = DmCryptProfile.fromId(selectedProfileId)
+
+            // Seal & write portable HLV2 Recovery Header with the exact verified dm-crypt profile
+            val headerBytes = EncryptedVaultHeader.sealRecoveryHeader(masterKey, passChars, profile = selectedProfile)
+            val headerB64 = Base64.encodeToString(headerBytes, Base64.NO_WRAP)
+            val hdrWrite = MountManager.runAsRoot(
+                "printf '%s' ${shellQuote(headerB64)} | base64 -d > ${shellQuote(CONTAINER_HDR_PATH)} && chmod 0600 ${shellQuote(CONTAINER_HDR_PATH)}",
+                timeoutSeconds = 5L
+            )
+            if (hdrWrite.exitCode != 0) {
+                val err = "Container mounted, but failed writing recovery header: ${hdrWrite.output}"
+                _state.value = _state.value.copy(isBusy = false, lastError = err)
+                return EncryptedVaultOpResult(false, err)
+            }
+
+            EncryptedVaultHeader.saveKeystoreSlot(context, masterKey, profile = selectedProfile)
             val bootId = readCurrentBootId()
             if (bootId.isNotBlank()) {
                 EncryptedVaultHeader.recordBootSessionAuthenticated(context, bootId)
@@ -404,7 +470,7 @@ object EncryptedVaultManager {
             RootStorageShield.syncAndMountAsync(cleanPkgs)
             refreshState(context)
 
-            EncryptedVaultOpResult(true, "Encrypted ${sizeGb}GB Hollow Mount container created & unlocked (AES-256-XTS).")
+            EncryptedVaultOpResult(true, "Encrypted ${sizeGb}GB Hollow Mount container created & unlocked (${selectedProfile.displayCipher}).")
         } catch (t: Throwable) {
             val err = t.message ?: "Failed to create encrypted container"
             _state.value = _state.value.copy(isBusy = false, lastError = err)
@@ -412,7 +478,8 @@ object EncryptedVaultManager {
         } finally {
             passChars.fill('\u0000')
             masterKey.fill(0)
-            hexKey = null
+            hexKey64 = null
+            hexKey32 = null
         }
     }
 
@@ -443,22 +510,23 @@ object EncryptedVaultManager {
                 return EncryptedVaultOpResult(false, msg)
             }
             val headerBytes = Base64.decode(hdrRes.output.trim(), Base64.DEFAULT)
-            masterKey = try {
-                EncryptedVaultHeader.openRecoveryHeader(headerBytes, passChars)
+            val unsealed = try {
+                EncryptedVaultHeader.openRecoveryHeaderWithProfile(headerBytes, passChars)
             } catch (_: GeneralSecurityException) {
                 val msg = "Incorrect Recovery PIN or Passphrase."
                 _state.value = _state.value.copy(isBusy = false, lastError = msg)
                 return EncryptedVaultOpResult(false, msg)
             }
+            masterKey = unsealed.masterKey
 
-            val mountRes = mountContainerWithKeyLocked(context, masterKey, isolatedPackages)
+            val mountRes = mountContainerWithKeyLocked(context, masterKey, unsealed.profile, isolatedPackages)
             if (!mountRes.success) {
                 _state.value = _state.value.copy(isBusy = false, lastError = mountRes.message)
                 return mountRes
             }
 
             // Re-cache Hardware Keystore slot (restores daily fast unlock after reinstall/ROM flash)
-            EncryptedVaultHeader.saveKeystoreSlot(context, masterKey)
+            EncryptedVaultHeader.saveKeystoreSlot(context, masterKey, profile = unsealed.profile)
             val bootId = readCurrentBootId()
             if (bootId.isNotBlank()) {
                 EncryptedVaultHeader.recordBootSessionAuthenticated(context, bootId)
@@ -470,7 +538,7 @@ object EncryptedVaultManager {
             }
 
             refreshState(context)
-            EncryptedVaultOpResult(true, "Encrypted Hollow Mount unlocked (AES-256-XTS).")
+            EncryptedVaultOpResult(true, "Encrypted Hollow Mount unlocked (${unsealed.profile.displayCipher}).")
         } catch (t: Throwable) {
             val msg = t.message ?: "Unlock failed"
             _state.value = _state.value.copy(isBusy = false, lastError = msg)
@@ -506,15 +574,15 @@ object EncryptedVaultManager {
             return EncryptedVaultOpResult(false, "Device rebooted — PIN / manual unlock required.")
         }
 
-        val masterKey = EncryptedVaultHeader.loadKeystoreSlot(context)
+        val unsealed = EncryptedVaultHeader.loadKeystoreSlotWithProfile(context)
             ?: return EncryptedVaultOpResult(false, "Hardware Keystore slot missing — enter Recovery Passphrase.")
 
         return try {
-            val res = mountContainerWithKeyLocked(context, masterKey, isolatedPackages)
+            val res = mountContainerWithKeyLocked(context, unsealed.masterKey, unsealed.profile, isolatedPackages)
             refreshState(context)
             res
         } finally {
-            masterKey.fill(0)
+            unsealed.masterKey.fill(0)
         }
     }
 
@@ -623,13 +691,14 @@ object EncryptedVaultManager {
                 return EncryptedVaultOpResult(false, "Recovery header not found.")
             }
             val oldHdr = Base64.decode(hdrRes.output.trim(), Base64.DEFAULT)
-            masterKey = try {
-                EncryptedVaultHeader.openRecoveryHeader(oldHdr, oldChars)
+            val unsealed = try {
+                EncryptedVaultHeader.openRecoveryHeaderWithProfile(oldHdr, oldChars)
             } catch (_: GeneralSecurityException) {
                 return EncryptedVaultOpResult(false, "Current Recovery PIN / Passphrase is incorrect.")
             }
+            masterKey = unsealed.masterKey
 
-            val newHdr = EncryptedVaultHeader.sealRecoveryHeader(masterKey, newChars)
+            val newHdr = EncryptedVaultHeader.sealRecoveryHeader(masterKey, newChars, profile = unsealed.profile)
             val newB64 = Base64.encodeToString(newHdr, Base64.NO_WRAP)
             val writeRes = MountManager.runAsRoot(
                 "printf '%s' ${shellQuote(newB64)} | base64 -d > ${shellQuote(CONTAINER_HDR_PATH)}.new && " +
@@ -640,7 +709,7 @@ object EncryptedVaultManager {
             if (writeRes.exitCode != 0) {
                 return EncryptedVaultOpResult(false, "Failed to update recovery header: ${writeRes.output}")
             }
-            EncryptedVaultHeader.saveKeystoreSlot(context, masterKey)
+            EncryptedVaultHeader.saveKeystoreSlot(context, masterKey, profile = unsealed.profile)
             EncryptedVaultOpResult(true, "Recovery Passphrase updated successfully.")
         } finally {
             oldChars.fill('\u0000')
@@ -770,6 +839,7 @@ object EncryptedVaultManager {
     private fun mountContainerWithKeyLocked(
         context: Context,
         masterKey: ByteArray,
+        profile: DmCryptProfile,
         isolatedPackages: Collection<String>
     ): EncryptedVaultOpResult {
         val dmBin = resolveDmHelperPath(context)
@@ -777,7 +847,8 @@ object EncryptedVaultManager {
             return EncryptedVaultOpResult(false, "Native dm-crypt helper missing ($dmBin).")
         }
         val mnt = activeMountPoint(context)
-        val hexKey = EncryptedVaultHeader.toHex(masterKey)
+        val hexKey = EncryptedVaultHeader.toHex(masterKey, profile.keyBytes)
+        val extraArgsStr = profile.extraArgs.joinToString(" ") { shellQuote(it) }
 
         val mountScript = """
             DM_BIN=${shellQuote(dmBin)}
@@ -798,7 +869,7 @@ object EncryptedVaultManager {
             chmod 0711 /data /data/local 2>/dev/null || true
             chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true
 
-            # Reuse or create dm-crypt device
+            # Reuse or create dm-crypt device with exact persisted profile (${profile.name})
             DM_DEV=${'$'}("${'$'}DM_BIN" status "${'$'}DM_NAME" 2>/dev/null || true)
             if [ -z "${'$'}DM_DEV" ] || [ ! -b "${'$'}DM_DEV" ]; then
                 LOOP=${'$'}((losetup -j "${'$'}IMG" 2>/dev/null || losetup -a 2>/dev/null | grep -F "${'$'}IMG" || true) | head -n1 | cut -d: -f1)
@@ -809,19 +880,17 @@ object EncryptedVaultManager {
                     echo "ERROR: losetup failed: ${'$'}LOOP"
                     exit 12
                 fi
+                blockdev --setrw "${'$'}LOOP" 2>/dev/null || true
                 SECTORS=${'$'}(blockdev --getsz "${'$'}LOOP" 2>&1)
-                DM_DEV=${'$'}(printf '%s\n' '${hexKey}' | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" aes-xts-plain64 "${'$'}LOOP" 1 allow_discards 2>/dev/null || true)
-                if [ -z "${'$'}DM_DEV" ] || [ ! -b "${'$'}DM_DEV" ]; then
+                DM_OUT=${'$'}(printf '%s\n' '${hexKey}' | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" ${shellQuote(profile.cipherSpec)} "${'$'}LOOP" $extraArgsStr 2>&1)
+                DM_RC=${'$'}?
+                if [ "${'$'}DM_RC" -ne 0 ] || [ ! -b "${'$'}DM_OUT" ]; then
                     "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || true
-                    DM_OUT=${'$'}(printf '%s\n' '${hexKey}' | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" aes-xts-plain64 "${'$'}LOOP" 2>&1)
-                    DM_RC=${'$'}?
-                    if [ "${'$'}DM_RC" -ne 0 ] || [ ! -b "${'$'}DM_OUT" ]; then
-                        losetup -d "${'$'}LOOP" 2>/dev/null || true
-                        echo "ERROR: dm-crypt create failed (rc=${'$'}DM_RC): ${'$'}DM_OUT"
-                        exit 13
-                    fi
-                    DM_DEV="${'$'}DM_OUT"
+                    losetup -d "${'$'}LOOP" 2>/dev/null || true
+                    echo "ERROR: dm-crypt create (${profile.name}) failed (rc=${'$'}DM_RC): ${'$'}DM_OUT"
+                    exit 13
                 fi
+                DM_DEV="${'$'}DM_OUT"
             fi
 
             # Unseal underlying mountpoint just before mounting
@@ -844,7 +913,8 @@ object EncryptedVaultManager {
                 done
                 chmod 0000 "${'$'}MNT" 2>/dev/null || true
                 chattr +i "${'$'}MNT" 2>/dev/null || true
-                echo "ERROR: mount ext4 failed (${'$'}MNT_OUT)"
+                DM_LOG=${'$'}(dmesg 2>/dev/null | grep -iE 'dm-crypt|crypt|loop|avc:|ext4|I/O error' | tail -n 3 | tr '\n' ' ')
+                echo "ERROR: mount ext4 failed (${'$'}MNT_OUT) | dmesg: ${'$'}DM_LOG"
                 exit 14
             fi
         """.trimIndent()

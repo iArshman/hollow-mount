@@ -520,16 +520,28 @@ class ExampleUnitTest {
         val header = EncryptedVaultHeader.sealRecoveryHeader(
             masterKey = masterKey,
             passphrase = passphrase,
+            profile = com.hollow.mount.isolation.crypto.DmCryptProfile.CBC_ESSIV_4K,
             iterations = 20_000
         )
 
-        val recovered = EncryptedVaultHeader.openRecoveryHeader(header, passphrase)
-        assertArrayEquals(masterKey, recovered)
+        val unsealed = EncryptedVaultHeader.openRecoveryHeaderWithProfile(header, passphrase)
+        assertArrayEquals(masterKey, unsealed.masterKey)
+        assertEquals(com.hollow.mount.isolation.crypto.DmCryptProfile.CBC_ESSIV_4K, unsealed.profile)
 
         // Wrong passphrase must throw GeneralSecurityException
         try {
             EncryptedVaultHeader.openRecoveryHeader(header, "WrongPass#2026".toCharArray())
             fail("Wrong passphrase must be rejected")
+        } catch (_: GeneralSecurityException) {
+            // expected
+        }
+
+        // Tampered profile byte (authenticated via GCM AAD) must throw GeneralSecurityException
+        val tamperedProfile = header.copyOf()
+        tamperedProfile[4] = com.hollow.mount.isolation.crypto.DmCryptProfile.XTS_512.id
+        try {
+            EncryptedVaultHeader.openRecoveryHeaderWithProfile(tamperedProfile, passphrase)
+            fail("Tampered profile ID must be rejected")
         } catch (_: GeneralSecurityException) {
             // expected
         }
@@ -547,7 +559,7 @@ class ExampleUnitTest {
 
         // Tampered AAD (salt byte) must throw GeneralSecurityException
         val tamperedSalt = header.copyOf()
-        tamperedSalt[10] = (tamperedSalt[10].toInt() xor 0x01).toByte()
+        tamperedSalt[12] = (tamperedSalt[12].toInt() xor 0x01).toByte()
         try {
             EncryptedVaultHeader.openRecoveryHeader(tamperedSalt, passphrase)
             fail("Tampered salt/AAD must be rejected")
