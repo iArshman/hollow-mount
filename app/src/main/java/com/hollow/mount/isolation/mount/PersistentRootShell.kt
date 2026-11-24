@@ -39,9 +39,23 @@ internal object PersistentRootShell {
     private var lineQueue: LinkedBlockingQueue<String>? = null
     private var readerThread: Thread? = null
 
+    private fun isProcessAlive(p: Process?): Boolean {
+        if (p == null) return false
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            p.isAlive
+        } else {
+            try {
+                p.exitValue()
+                false
+            } catch (_: IllegalThreadStateException) {
+                true
+            }
+        }
+    }
+
     /** Warms up the persistent root shell asynchronously on a background thread (non-blocking). */
     fun warmUpAsync() {
-        if (isAlive.get() && process?.isAlive == true) return
+        if (isAlive.get() && isProcessAlive(process)) return
         if (unavailable.get()) return
         warmupExecutor.execute {
             try {
@@ -52,7 +66,7 @@ internal object PersistentRootShell {
     }
 
     fun start(): Boolean = synchronized(lock) {
-        if (isAlive.get() && process?.isAlive == true && writer != null && lineQueue != null) {
+        if (isAlive.get() && isProcessAlive(process) && writer != null && lineQueue != null) {
             return true
         }
         stopLocked()
@@ -99,7 +113,7 @@ internal object PersistentRootShell {
 
     fun exec(script: String, timeoutMs: Long = 20_000L): MountManager.ShellResult {
         synchronized(lock) {
-            if (!isAlive.get() || process?.isAlive != true || writer == null || lineQueue == null) {
+            if (!isAlive.get() || !isProcessAlive(process) || writer == null || lineQueue == null) {
                 if (!start()) {
                     return MountManager.ShellResult(127, "su is not available", false)
                 }

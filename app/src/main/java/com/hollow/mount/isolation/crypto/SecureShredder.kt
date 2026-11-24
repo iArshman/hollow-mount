@@ -23,14 +23,39 @@ object SecureShredder {
     private const val BUFFER_SIZE = 64 * 1024 // 64 KiB buffer
     private val secureRandom = SecureRandom()
 
+    private fun isSymlink(file: File): Boolean {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            return Files.isSymbolicLink(file.toPath())
+        }
+        try {
+            val stat = android.system.Os.lstat(file.absolutePath)
+            return android.system.OsConstants.S_ISLNK(stat.st_mode)
+        } catch (_: Throwable) {
+            return try {
+                val parent = file.parentFile ?: file.absoluteFile.parentFile ?: return false
+                val canonInParent = File(parent.canonicalFile, file.name)
+                canonInParent.canonicalPath != canonInParent.absolutePath
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    private fun unlinkSymlink(file: File) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            Files.deleteIfExists(file.toPath())
+        } else {
+            file.delete()
+        }
+    }
+
     fun shredFile(
         file: File,
         passes: Int = 2,
         onProgress: ((bytesOverwritten: Long, totalBytes: Long) -> Unit)? = null
     ): HollowResult<Boolean> = runHollowCatching("SecureShredder") {
-        val path = file.toPath()
-        if (Files.isSymbolicLink(path)) {
-            Files.deleteIfExists(path)
+        if (isSymlink(file)) {
+            unlinkSymlink(file)
             return@runHollowCatching true
         }
         if (!file.exists()) return@runHollowCatching false
@@ -95,13 +120,13 @@ object SecureShredder {
     }
 
     private fun shredDirectoryRecursive(dir: File) {
-        if (Files.isSymbolicLink(dir.toPath())) {
-            Files.deleteIfExists(dir.toPath())
+        if (isSymlink(dir)) {
+            unlinkSymlink(dir)
             return
         }
         dir.listFiles()?.forEach { child ->
-            if (Files.isSymbolicLink(child.toPath())) {
-                Files.deleteIfExists(child.toPath())
+            if (isSymlink(child)) {
+                unlinkSymlink(child)
             } else if (child.isDirectory) {
                 shredDirectoryRecursive(child)
             } else {

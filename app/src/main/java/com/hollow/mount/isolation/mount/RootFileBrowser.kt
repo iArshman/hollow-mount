@@ -121,7 +121,13 @@ object RootFileBrowser {
         // A file swapped for a pipe would block forever; the watchdog ends the copy.
         Thread {
             try { Thread.sleep(COPY_DEADLINE_MS) } catch (_: InterruptedException) { return@Thread }
-            if (!finished.get()) process.destroyForcibly()
+            if (!finished.get()) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    process.destroyForcibly()
+                } else {
+                    process.destroy()
+                }
+            }
         }.apply { isDaemon = true; start() }
 
         val err = StringBuilder()
@@ -148,7 +154,11 @@ object RootFileBrowser {
             out.flush()
         } catch (e: Exception) {
             finished.set(true)
-            process.destroyForcibly()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                process.destroyForcibly()
+            } else {
+                process.destroy()
+            }
             drain.join(500)
             return "Copy failed: ${e.message}"
         }

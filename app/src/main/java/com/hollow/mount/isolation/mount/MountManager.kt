@@ -347,7 +347,11 @@ object MountManager {
 
         /** Kills the whole `su` child and collects what it printed. */
         fun abort(): String {
-            process.destroyForcibly()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                process.destroyForcibly()
+            } else {
+                process.destroy()
+            }
             try {
                 process.waitFor()
             } catch (_: InterruptedException) {
