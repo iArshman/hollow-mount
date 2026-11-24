@@ -171,7 +171,7 @@ fun VaultScreen(
                         } else {
                             "Safe Folder is Locked"
                         },
-                        fontSize = 18.sp,
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = JakartaFontFamily,
                         color = scheme.onSurface
@@ -185,10 +185,10 @@ fun VaultScreen(
                         } else {
                             "Enter your PIN to derive your key and access your private files."
                         },
-                        fontSize = 12.sp,
+                        fontSize = 13.5.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily,
-                        lineHeight = 16.sp
+                        lineHeight = 19.sp
                     )
 
                     Spacer(modifier = Modifier.height(20.dp))

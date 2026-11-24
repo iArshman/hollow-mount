@@ -363,7 +363,7 @@ fun <T> M3EConnectedButtonGroup(
                 shape = shape,
                 modifier = Modifier
                     .weight(if (isSelected) 1.12f else 1f)
-                    .height(38.dp)
+                    .height(42.dp)
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
@@ -381,7 +381,7 @@ fun <T> M3EConnectedButtonGroup(
                 ) {
                     Text(
                         text = label,
-                        fontSize = 11.5.sp,
+                        fontSize = 13.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         color = fg,
                         maxLines = 1,
@@ -407,10 +407,10 @@ fun M3ESearchBar(
     val scheme = MaterialTheme.colorScheme
     Surface(
         color = scheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(25.dp),
         modifier = modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .height(50.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -422,7 +422,7 @@ fun M3ESearchBar(
                 imageVector = Icons.Default.Search,
                 contentDescription = null,
                 tint = scheme.onSurfaceVariant,
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(10.dp))
             Box(
@@ -432,7 +432,7 @@ fun M3ESearchBar(
                 if (value.isEmpty()) {
                     Text(
                         text = placeholder,
-                        fontSize = 13.5.sp,
+                        fontSize = 15.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily,
                         maxLines = 1,
@@ -445,7 +445,7 @@ fun M3ESearchBar(
                     singleLine = true,
                     textStyle = TextStyle(
                         color = scheme.onSurface,
-                        fontSize = 13.5.sp,
+                        fontSize = 15.sp,
                         fontFamily = JakartaFontFamily,
                         fontWeight = FontWeight.Normal
                     ),
@@ -518,7 +518,7 @@ fun M3ETopAppBar(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontSize = 18.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.35).sp,
                     color = scheme.onBackground,
@@ -529,7 +529,7 @@ fun M3ETopAppBar(
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
-                        fontSize = 11.5.sp,
+                        fontSize = 13.sp,
                         color = scheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -565,7 +565,7 @@ fun M3ESectionHeader(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = title,
-                fontSize = 13.sp,
+                fontSize = 14.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 0.1.sp,
                 color = scheme.primary,
@@ -579,11 +579,11 @@ fun M3ESectionHeader(
                 ) {
                     Text(
                         text = countBadge,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = scheme.onPrimaryContainer,
                         fontFamily = JakartaFontFamily,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp)
                     )
                 }
             }
@@ -725,7 +725,7 @@ fun M3EExtendedFab(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = text,
-                fontSize = 13.5.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = contentColor,
                 fontFamily = JakartaFontFamily

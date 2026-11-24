@@ -1202,6 +1202,25 @@ object EncryptedVaultManager {
     }
 
     /**
+     * Force-stops a package when isolation is enabled so persistent background apps
+     * (e.g. Telegram / AyuGram) restart cleanly with Xposed hooks attached and inherit
+     * the active dm-crypt mount namespace.
+     */
+    fun onPackageEnabledAsync(
+        context: Context,
+        enabledPkg: String
+    ) {
+        val cleanPkg = IsolationRuleManager.sanitizePackageName(enabledPkg)
+        if (!IsolationRuleManager.isValidPackageName(cleanPkg)) return
+        Thread({
+            try {
+                MountManager.runAsRoot("am force-stop ${shellQuote(cleanPkg)} 2>/dev/null || true", timeoutSeconds = 5L)
+            } catch (_: Throwable) {
+            }
+        }, "HollowForceStopOnEnable").apply { isDaemon = true; start() }
+    }
+
+    /**
      * Force-stops a single package when disabled in Hollow Mount. If no isolated packages remain
      * enabled and the encrypted container is currently unlocked, automatically locks the vault.
      */

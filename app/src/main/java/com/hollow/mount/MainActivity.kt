@@ -160,7 +160,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
                             text = "Hollow Mount Locked",
-                            fontSize = 18.sp,
+                            fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.3).sp,
                             fontFamily = JakartaFontFamily,
@@ -168,7 +168,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         )
                         Text(
                             text = "Enter your PIN or password to continue",
-                            fontSize = 12.5.sp,
+                            fontSize = 14.sp,
                             fontFamily = JakartaFontFamily,
                             color = scheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 4.dp, bottom = 18.dp)
@@ -179,7 +179,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                                 unlockInput = it
                                 unlockError = null
                             },
-                            label = { Text("PIN / Password", fontSize = 12.sp, fontFamily = JakartaFontFamily) },
+                            label = { Text("PIN / Password", fontSize = 13.5.sp, fontFamily = JakartaFontFamily) },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             shape = RoundedCornerShape(16.dp),
@@ -190,7 +190,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         if (unlockError != null) {
                             Text(
                                 text = unlockError!!,
-                                fontSize = 11.5.sp,
+                                fontSize = 13.sp,
                                 color = scheme.error,
                                 fontFamily = JakartaFontFamily,
                                 modifier = Modifier.padding(top = 8.dp)
@@ -214,7 +214,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         ) {
                             Text(
                                 text = "Unlock",
-                                fontSize = 14.sp,
+                                fontSize = 15.sp,
                                 fontFamily = JakartaFontFamily,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -259,7 +259,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = "Hollow Mount",
-                            fontSize = 18.sp,
+                            fontSize = 21.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.35).sp,
                             fontFamily = JakartaFontFamily,
@@ -284,20 +284,20 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                                 },
                                 containerColor = if (isMounted) scheme.primaryContainer else scheme.errorContainer,
                                 contentColor = if (isMounted) scheme.onPrimaryContainer else scheme.onErrorContainer,
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 7.dp),
                                 modifier = Modifier
-                                    .height(36.dp)
+                                    .height(38.dp)
                                     .testTag("btn_top_vault_lock_toggle")
                             ) {
                                 Icon(
                                     imageVector = if (isMounted) Icons.Default.Shield else Icons.Default.Lock,
                                     contentDescription = if (isMounted) "Lock encrypted vault" else "Unlock encrypted vault",
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = if (isMounted) "Lock" else "Unlock",
-                                    fontSize = 12.sp,
+                                    fontSize = 13.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     fontFamily = JakartaFontFamily
                                 )

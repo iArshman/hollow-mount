@@ -83,6 +83,7 @@ import com.hollow.mount.ui.m3e.M3EButton
 import com.hollow.mount.ui.m3e.M3EConnectedButtonGroup
 import com.hollow.mount.ui.m3e.M3EGroupPosition
 import com.hollow.mount.ui.m3e.M3EGroupedCard
+import com.hollow.mount.ui.m3e.M3ELoadingIndicator
 import com.hollow.mount.ui.m3e.M3ESearchBar
 import com.hollow.mount.ui.m3e.M3ESectionHeader
 import com.hollow.mount.ui.m3e.M3ETonalIconButton
@@ -104,6 +105,7 @@ fun AppsScreen(
     val activeFilter by viewModel.filter.collectAsState()
     val selectedApp by viewModel.selectedAppForDetail.collectAsState()
     val configs by viewModel.configs.collectAsState()
+    val isLoadingApps by viewModel.isLoadingApps.collectAsState()
 
     val isSelectAppsMode = activeFilter != AppListFilter.ISOLATED_ONLY
 
@@ -125,8 +127,12 @@ fun AppsScreen(
 
     val detailSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val protectedAppsCount = remember(allInstalledApps) {
-        allInstalledApps.count { it.isIsolated }
+    val protectedAppsCount = remember(allInstalledApps, configs) {
+        if (allInstalledApps.isEmpty() && configs.isNotEmpty()) {
+            configs.count { it.isIsolated }
+        } else {
+            allInstalledApps.count { it.isIsolated }
+        }
     }
 
     Box(
@@ -174,7 +180,7 @@ fun AppsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Files & Vault",
-                                fontSize = 15.5.sp,
+                                fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = (-0.25).sp,
                                 color = scheme.onPrimaryContainer,
@@ -182,7 +188,7 @@ fun AppsScreen(
                             )
                             Text(
                                 text = "Hollow Drive • Browse, import & export",
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 color = scheme.onPrimaryContainer.copy(alpha = 0.78f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -211,24 +217,24 @@ fun AppsScreen(
                 // Expressive Section Row: Isolated Apps + Morphing Pill Add Button
                 M3ESectionHeader(
                     title = "Isolated Apps",
-                    countBadge = "$protectedAppsCount",
+                    countBadge = if (isLoadingApps && protectedAppsCount == 0) null else "$protectedAppsCount",
                     trailing = {
                         M3EButton(
                             onClick = { viewModel.setFilter(AppListFilter.USER_APPS) },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
                             modifier = Modifier
-                                .height(36.dp)
+                                .height(38.dp)
                                 .testTag("btn_add_apps_search_row")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Add,
                                 contentDescription = null,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = "Add App",
-                                fontSize = 12.5.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 fontFamily = JakartaFontFamily
                             )
@@ -252,14 +258,14 @@ fun AppsScreen(
                             },
                             icon = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            size = 38.dp,
-                            iconSize = 18.dp
+                            size = 40.dp,
+                            iconSize = 19.dp
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Select Apps",
-                                fontSize = 16.sp,
+                                fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = (-0.25).sp,
                                 fontFamily = JakartaFontFamily,
@@ -267,7 +273,7 @@ fun AppsScreen(
                             )
                             Text(
                                 text = "Toggle apps to isolate into Hollow Drive",
-                                fontSize = 11.5.sp,
+                                fontSize = 13.sp,
                                 color = scheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -283,18 +289,18 @@ fun AppsScreen(
                         },
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
                         modifier = Modifier
-                            .height(36.dp)
+                            .height(38.dp)
                             .testTag("btn_done_isolate_select")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Check,
                             contentDescription = null,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = "Done",
-                            fontSize = 12.5.sp,
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             fontFamily = JakartaFontFamily
                         )
@@ -330,7 +336,26 @@ fun AppsScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            if (filteredApps.isEmpty()) {
+            if (isLoadingApps && filteredApps.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        M3ELoadingIndicator(size = 52.dp)
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = "Loading apps...",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.onSurfaceVariant,
+                            fontFamily = JakartaFontFamily
+                        )
+                    }
+                }
+            } else if (filteredApps.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -362,15 +387,15 @@ fun AppsScreen(
                             } else {
                                 "No matching apps"
                             },
-                            fontSize = 16.sp,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = JakartaFontFamily,
                             color = scheme.onSurface
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "Add apps to redirect their storage and gallery access into Hollow Drive.",
-                            fontSize = 12.5.sp,
+                            fontSize = 14.sp,
                             color = scheme.onSurfaceVariant,
                             fontFamily = JakartaFontFamily
                         )
@@ -381,11 +406,11 @@ fun AppsScreen(
                                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                                 modifier = Modifier.testTag("btn_add_apps_empty")
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(17.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Add Apps",
-                                    fontSize = 13.sp,
+                                    fontSize = 14.sp,
                                     fontFamily = JakartaFontFamily,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -460,20 +485,20 @@ fun AppItemCard(
                     bitmap = drawable.bitmap.asImageBitmap(),
                     contentDescription = appInfo.appName,
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(11.dp))
                 )
             } else {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(11.dp))
                         .background(scheme.surfaceContainerHigh)
                 ) {
                     Text(
                         text = appInfo.appName.take(1).uppercase(),
-                        fontSize = 15.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = JakartaFontFamily,
                         color = scheme.onSurface
@@ -487,7 +512,7 @@ fun AppItemCard(
                 Text(
                     text = appInfo.appName,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.5.sp,
+                    fontSize = 15.5.sp,
                     letterSpacing = (-0.1).sp,
                     color = scheme.onSurface,
                     maxLines = 1,
@@ -502,7 +527,7 @@ fun AppItemCard(
                 } else {
                     Text(
                         text = "Not isolated • Tap to configure",
-                        fontSize = 11.sp,
+                        fontSize = 12.5.sp,
                         color = scheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

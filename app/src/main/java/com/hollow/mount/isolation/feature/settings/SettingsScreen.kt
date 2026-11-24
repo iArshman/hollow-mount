@@ -196,7 +196,7 @@ fun SettingsScreen(
                                         Spacer(modifier = Modifier.height(10.dp))
                                         Text(
                                             text = "Dark background style",
-                                            fontSize = 12.5.sp,
+                                            fontSize = 14.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = scheme.onSurface,
                                             fontFamily = JakartaFontFamily
@@ -252,7 +252,7 @@ fun SettingsScreen(
                                                             }
                                                             Text(
                                                                 text = preset.title,
-                                                                fontSize = 12.5.sp,
+                                                                fontSize = 14.sp,
                                                                 fontWeight = FontWeight.SemiBold,
                                                                 color = scheme.onSurface,
                                                                 maxLines = 1,
@@ -266,7 +266,7 @@ fun SettingsScreen(
                                                             } else {
                                                                 "Standard #1F1F1F"
                                                             },
-                                                            fontSize = 10.5.sp,
+                                                            fontSize = 12.sp,
                                                             color = scheme.onSurfaceVariant,
                                                             maxLines = 1,
                                                             fontFamily = JakartaFontFamily
@@ -301,20 +301,20 @@ fun SettingsScreen(
                                     Text(
                                         text = "Hollow Mount Folder Name",
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
+                                        fontSize = 15.5.sp,
                                         fontFamily = JakartaFontFamily,
                                         color = scheme.onSurface
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = "Active vault path: /data/local/${settings.customDriveName}",
-                                        fontSize = 11.sp,
+                                        fontSize = 12.5.sp,
                                         color = scheme.primary,
                                         fontFamily = JakartaFontFamily
                                     )
                                     Text(
                                         text = "Hidden from User 0 (/storage/emulated/0) and preserved across app uninstall.",
-                                        fontSize = 11.sp,
+                                        fontSize = 12.5.sp,
                                         color = scheme.onSurfaceVariant,
                                         fontFamily = JakartaFontFamily
                                     )
@@ -343,7 +343,7 @@ fun SettingsScreen(
                                             contentColor = scheme.onSurface,
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Text("Reset Default", fontSize = 12.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.Medium)
+                                            Text("Reset Default", fontSize = 13.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.Medium)
                                         }
                                         M3EButton(
                                             onClick = {
@@ -355,7 +355,7 @@ fun SettingsScreen(
                                                 .weight(1f)
                                                 .testTag("btn_save_folder_name")
                                         ) {
-                                            Text("Rename Folder", fontSize = 12.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                                            Text("Rename Folder", fontSize = 13.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                                         }
                                     }
                                 }
@@ -398,14 +398,14 @@ fun SettingsScreen(
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = "LSPosed Hook Activation",
-                                                    fontSize = 13.sp,
+                                                    fontSize = 15.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = scheme.onSurface,
                                                     fontFamily = JakartaFontFamily
                                                 )
                                                 Text(
                                                     text = if (isLsposedActive) "Module active in LSPosed" else "Module not hooked yet",
-                                                    fontSize = 11.sp,
+                                                    fontSize = 12.5.sp,
                                                     color = if (isLsposedActive) scheme.primary else scheme.onSurfaceVariant,
                                                     fontFamily = JakartaFontFamily
                                                 )
@@ -414,12 +414,12 @@ fun SettingsScreen(
                                         OutlinedButton(
                                             onClick = { showSetupGuideDialog = true },
                                             shape = RoundedCornerShape(50),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                             modifier = Modifier.testTag("btn_open_setup_guide")
                                         ) {
                                             Text(
                                                 text = "Guide",
-                                                fontSize = 12.sp,
+                                                fontSize = 13.5.sp,
                                                 fontFamily = JakartaFontFamily,
                                                 fontWeight = FontWeight.SemiBold
                                             )
@@ -438,14 +438,14 @@ fun SettingsScreen(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = "Superuser (Root) Check",
-                                                fontSize = 13.sp,
+                                                fontSize = 15.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = scheme.onSurface,
                                                 fontFamily = JakartaFontFamily
                                             )
                                             Text(
                                                 text = rootStatus,
-                                                fontSize = 11.sp,
+                                                fontSize = 12.5.sp,
                                                 color = scheme.onSurfaceVariant,
                                                 fontFamily = JakartaFontFamily
                                             )
@@ -453,11 +453,11 @@ fun SettingsScreen(
                                         OutlinedButton(
                                             onClick = { viewModel.checkRoot() },
                                             shape = RoundedCornerShape(50),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                                         ) {
                                             Text(
                                                 text = "Check",
-                                                fontSize = 12.sp,
+                                                fontSize = 13.5.sp,
                                                 fontFamily = JakartaFontFamily,
                                                 fontWeight = FontWeight.SemiBold
                                             )
@@ -482,12 +482,12 @@ fun SettingsScreen(
                                                 imageVector = Icons.Default.Tune,
                                                 contentDescription = null,
                                                 tint = scheme.primary,
-                                                modifier = Modifier.size(18.dp)
+                                                modifier = Modifier.size(19.dp)
                                             )
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Text(
                                                 text = "Mount Terminal & Live Telemetry",
-                                                fontSize = 13.sp,
+                                                fontSize = 15.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = scheme.onSurface,
                                                 fontFamily = JakartaFontFamily
@@ -1042,16 +1042,16 @@ fun ToggleRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                fontSize = 13.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant,
                 fontFamily = JakartaFontFamily
             )
             Text(
                 text = description,
-                fontSize = 11.sp,
+                fontSize = 13.sp,
                 color = scheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 fontFamily = JakartaFontFamily
             )
@@ -1148,7 +1148,7 @@ private fun SettingsCardItem(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontSize = 14.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = (-0.15).sp,
                     fontFamily = JakartaFontFamily,
@@ -1157,7 +1157,7 @@ private fun SettingsCardItem(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
-                    fontSize = 11.5.sp,
+                    fontSize = 13.sp,
                     fontFamily = JakartaFontFamily,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,

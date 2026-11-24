@@ -49,6 +49,7 @@ class AppIsolationViewModel(
     )
 
     val allInstalledApps: StateFlow<List<InstalledAppInfo>> = configRepository.allInstalledApps
+    val isLoadingApps: StateFlow<Boolean> = configRepository.isLoadingApps
 
     val filteredApps: StateFlow<List<InstalledAppInfo>> = combine(
         allInstalledApps,
@@ -106,7 +107,11 @@ class AppIsolationViewModel(
                     FileManagerViewModel.resolveSeparateAppDriveRoot(app, appInfo.packageName)
                 }
                 configRepository.publishEnabledRule(newConfig)
-                settingsRepository.postStatusMessage("Isolated ${appInfo.appName}")
+                com.hollow.mount.isolation.mount.EncryptedVaultManager.onPackageEnabledAsync(
+                    context = app,
+                    enabledPkg = appInfo.packageName
+                )
+                settingsRepository.postStatusMessage("Isolated ${appInfo.appName} (restarted to apply)")
             } else {
                 configRepository.disableRule(newConfig)
                 val remainingIsolated = configRepository.getAllConfigsSync()

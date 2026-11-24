@@ -140,13 +140,13 @@ fun EncryptedVaultManagementCards(
                                 else -> "Vault Locked (Zero Plaintext)"
                             },
                             fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
+                            fontSize = 16.5.sp,
                             fontFamily = JakartaFontFamily,
                             color = scheme.onSurface
                         )
                         Text(
                             text = vaultState.lastStatus,
-                            fontSize = 11.sp,
+                            fontSize = 13.sp,
                             fontFamily = JakartaFontFamily,
                             color = scheme.onSurfaceVariant
                         )
@@ -212,7 +212,7 @@ fun EncryptedVaultManagementCards(
                             text = "Enable 32 GB Encrypted Hollow Mount",
                             fontFamily = JakartaFontFamily,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
+                            fontSize = 14.sp
                         )
                     }
                 }
@@ -233,7 +233,7 @@ fun EncryptedVaultManagementCards(
                         ) {
                             Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Lock Now", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("Lock Now", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         }
                         M3EButton(
                             onClick = { viewModel.lockEncryptedContainer(requirePinNextUnlock = true) },
@@ -244,7 +244,7 @@ fun EncryptedVaultManagementCards(
                                 .weight(1f)
                                 .testTag("btn_lock_vault_require_pin")
                         ) {
-                            Text("Lock + PIN", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("Lock + PIN", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         }
                     }
                 }
@@ -278,7 +278,7 @@ fun EncryptedVaultManagementCards(
                                 else "Unlock Vault",
                                 fontFamily = JakartaFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
+                                fontSize = 14.sp
                             )
                         }
                         M3ETonalIconButton(
@@ -307,7 +307,7 @@ fun EncryptedVaultManagementCards(
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Reboot lock is always enforced: after any device reboot, PIN / manual unlock is required once.",
-                fontSize = 11.sp,
+                fontSize = 12.5.sp,
                 color = scheme.onSurfaceVariant,
                 fontFamily = JakartaFontFamily,
                 modifier = Modifier.padding(top = 2.dp, bottom = 10.dp)
@@ -337,13 +337,13 @@ fun EncryptedVaultManagementCards(
                         Text(
                             text = mode.title,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
+                            fontSize = 14.5.sp,
                             fontFamily = JakartaFontFamily,
                             color = scheme.onSurface
                         )
                         Text(
                             text = mode.subtitle,
-                            fontSize = 11.sp,
+                            fontSize = 12.5.sp,
                             fontFamily = JakartaFontFamily,
                             color = if (selected) scheme.onSurface.copy(alpha = 0.82f) else scheme.onSurfaceVariant
                         )
@@ -393,7 +393,7 @@ fun EncryptedVaultManagementCards(
                         .fillMaxWidth()
                         .testTag("btn_change_recovery_passphrase")
                 ) {
-                    Text("Change Recovery Passphrase", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                    Text("Change Recovery Passphrase", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 M3EButton(
@@ -405,7 +405,7 @@ fun EncryptedVaultManagementCards(
                         .fillMaxWidth()
                         .testTag("btn_disable_encrypted_container")
                 ) {
-                    Text("Disable & Extract to Plain Storage", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                    Text("Disable & Extract to Plain Storage", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 }
             }
         }
@@ -712,8 +712,8 @@ private fun MetricPill(label: String, value: String, modifier: Modifier = Modifi
             .background(scheme.surfaceVariant.copy(alpha = 0.55f))
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
-        Text(label, fontSize = 10.sp, color = scheme.onSurfaceVariant, fontFamily = JakartaFontFamily)
-        Text(value, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = scheme.onSurface, fontFamily = JakartaFontFamily)
+        Text(label, fontSize = 11.5.sp, color = scheme.onSurfaceVariant, fontFamily = JakartaFontFamily)
+        Text(value, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = scheme.onSurface, fontFamily = JakartaFontFamily)
     }
 }
 
@@ -726,13 +726,13 @@ private fun SecurityBullet(text: String) {
             contentDescription = null,
             tint = scheme.primary,
             modifier = Modifier
-                .padding(top = 2.dp)
-                .size(14.dp)
+                .padding(top = 3.dp)
+                .size(15.dp)
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = text,
-            fontSize = 11.5.sp,
+            fontSize = 13.sp,
             color = scheme.onSurfaceVariant,
             fontFamily = JakartaFontFamily
         )

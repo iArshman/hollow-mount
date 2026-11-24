@@ -97,6 +97,9 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
     private val storageHooksAttachedInProcess = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    @Volatile
+    private var isTelegramEngineApp: Boolean = false
+
     override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam?) {
         // Never instantiate XSharedPreferences inside initZygote — spawning disk-loader threads
         // or calling SELinux services during early Zygote / system_server bootstrap can hang boot.
@@ -254,8 +257,19 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             return
         }
 
-        XposedBridge.log("[IsoVault] >>> ACTIVATING FULL ISOLATION FOR: $pkg (Mode: ${rule.mode}) <<<")
-        Log.i(TAG, "[IsoVault] Activating full isolation for $pkg (Mode: ${rule.mode})")
+        isTelegramEngineApp = pkg.contains("telegram", ignoreCase = true) ||
+            pkg.contains("ayugram", ignoreCase = true) ||
+            pkg.contains("nagram", ignoreCase = true) ||
+            pkg.contains("nekogram", ignoreCase = true) ||
+            pkg.contains("exteragram", ignoreCase = true) ||
+            try {
+                XposedHelpers.findClassIfExists("org.telegram.messenger.ApplicationLoader", lpparam.classLoader) != null
+            } catch (_: Throwable) {
+                false
+            }
+
+        XposedBridge.log("[IsoVault] >>> ACTIVATING FULL ISOLATION FOR: $pkg (Mode: ${rule.mode}, telegramEngine=$isTelegramEngineApp) <<<")
+        Log.i(TAG, "[IsoVault] Activating full isolation for $pkg (Mode: ${rule.mode}, telegramEngine=$isTelegramEngineApp)")
 
         try {
             try { android.system.Os.umask(0) } catch (_: Throwable) {}
@@ -1116,7 +1130,8 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         bundleHaving = bundleHaving,
                         cleanSortOrder = cleanSortOrder,
                         limit = limit,
-                        offset = offset
+                        offset = offset,
+                        usePhysicalDataPathInOutput = isTelegramEngineApp
                     )
                 } finally {
                     isHandlingHook.set(false)
@@ -2063,10 +2078,11 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             isHandlingHook.set(false)
                         }
                     }
-                    // If moving from the app's own private /data/user or /data/data into the vault, copy + delete
-                    if ((path.startsWith("/data/user/") || path.startsWith("/data/data/")) &&
-                        !IsolationRuleManager.isVaultPath(path) &&
-                        IsolationRuleManager.isVaultPath(destPath)
+                    // Moving any non-vault file (e.g. /data/user, /data/data, or /storage/emulated/0/Android/data)
+                    // into the ext4 dm-crypt vault crosses filesystems (EXDEV), so copy + delete reliably
+                    if (!IsolationRuleManager.isVaultPath(path) &&
+                        IsolationRuleManager.isVaultPath(destPath) &&
+                        file.exists() && file.isFile
                     ) {
                         isHandlingHook.set(true)
                         try {
@@ -2376,6 +2392,41 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     }
                 }
             )
+        } catch (_: Throwable) {}
+
+        // 8. Media decoders & EXIF readers that pass String paths straight to native C++
+        val mediaPathArgHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (isHandlingHook.get() == true) return
+                val path = param.args.firstOrNull() as? String ?: return
+                if (!isSandboxOrInterceptedPath(pkg, path)) return
+                isHandlingHook.set(true)
+                try {
+                    val rule = resolveRuleForPackage(pkg)
+                    if (!rule.isIsolated || isWhitelisted(path, rule.whitelistedFolders)) return
+                    val sandboxRoot = getOrCreateSandboxRoot(pkg)
+                    val targetFile = resolveSandboxTargetForPath(sandboxRoot, path)
+                    param.args[0] = targetFile.absolutePath
+                } catch (_: Throwable) {
+                } finally {
+                    isHandlingHook.set(false)
+                }
+            }
+        }
+        try {
+            XposedBridge.hookAllMethods(android.graphics.BitmapRegionDecoder::class.java, "newInstance", mediaPathArgHook)
+        } catch (_: Throwable) {}
+        try {
+            XposedBridge.hookAllMethods(android.media.MediaExtractor::class.java, "setDataSource", mediaPathArgHook)
+        } catch (_: Throwable) {}
+        try {
+            XposedBridge.hookAllMethods(android.media.MediaPlayer::class.java, "setDataSource", mediaPathArgHook)
+        } catch (_: Throwable) {}
+        try {
+            XposedBridge.hookAllMethods(android.media.MediaMetadataRetriever::class.java, "setDataSource", mediaPathArgHook)
+        } catch (_: Throwable) {}
+        try {
+            XposedHelpers.findAndHookConstructor(android.media.ExifInterface::class.java, String::class.java, mediaPathArgHook)
         } catch (_: Throwable) {}
     }
 
@@ -2725,9 +2776,9 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         param.args[0] = resolvedOld
                         param.args[1] = resolvedNew
 
-                        // If moving from the app's own private /data/user or /data/data into the vault, copy + delete
-                        if ((resolvedOld.startsWith("/data/user/") || resolvedOld.startsWith("/data/data/")) &&
-                            !IsolationRuleManager.isVaultPath(resolvedOld) &&
+                        // Moving any non-vault file (e.g. /data/user, /data/data, or /storage/emulated/0/Android/data)
+                        // into the ext4 dm-crypt vault crosses filesystems (EXDEV), so copy + delete reliably
+                        if (!IsolationRuleManager.isVaultPath(resolvedOld) &&
                             IsolationRuleManager.isVaultPath(resolvedNew)
                         ) {
                             val srcFile = File(resolvedOld)

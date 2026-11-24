@@ -653,7 +653,7 @@ private fun GoogleFilesCategoryTile(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontSize = 13.5.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
                     maxLines = 1,
@@ -662,7 +662,7 @@ private fun GoogleFilesCategoryTile(
                 )
                 Text(
                     text = subtitle,
-                    fontSize = 11.sp,
+                    fontSize = 12.5.sp,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -712,7 +712,7 @@ private fun GoogleFilesCollectionCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontSize = 14.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
                     maxLines = 1,
@@ -721,7 +721,7 @@ private fun GoogleFilesCollectionCard(
                 )
                 Text(
                     text = subtitle,
-                    fontSize = 11.5.sp,
+                    fontSize = 13.sp,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -775,7 +775,7 @@ private fun GoogleFilesStorageDeviceCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontSize = 14.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
                     maxLines = 1,
@@ -801,7 +801,7 @@ private fun GoogleFilesStorageDeviceCard(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = subtitle,
-                    fontSize = 11.5.sp,
+                    fontSize = 13.sp,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1000,7 +1000,7 @@ private fun CleanFolderExplorerView(
                             val folderTitle = uiState.breadcrumbs.lastOrNull()?.label ?: uiState.activeRoot.title
                             Text(
                                 text = folderTitle,
-                                fontSize = 18.sp,
+                                fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = (-0.35).sp,
                                 color = scheme.onSurface,
@@ -1010,7 +1010,7 @@ private fun CleanFolderExplorerView(
                             )
                             Text(
                                 text = formatItemCount(uiState.entries.size),
-                                fontSize = 11.5.sp,
+                                fontSize = 13.sp,
                                 color = scheme.onSurfaceVariant,
                                 fontFamily = JakartaFontFamily
                             )
@@ -2111,7 +2111,7 @@ private fun CleanFileRowCard(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = entry.name,
-                            fontSize = 13.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = scheme.onSurface,
                             maxLines = 1,
@@ -2120,7 +2120,7 @@ private fun CleanFileRowCard(
                         )
                         Text(
                             text = metaText,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             color = scheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -2217,7 +2217,7 @@ private fun CleanFileRowCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = entry.name,
-                        fontSize = 14.sp,
+                        fontSize = 15.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = scheme.onSurface,
                         maxLines = 1,
@@ -2226,7 +2226,7 @@ private fun CleanFileRowCard(
                     )
                     Text(
                         text = metaText,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         color = scheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

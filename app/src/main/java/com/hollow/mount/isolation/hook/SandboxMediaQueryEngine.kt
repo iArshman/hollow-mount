@@ -182,10 +182,12 @@ internal object SandboxMediaQueryEngine {
         bundleHaving: String?,
         cleanSortOrder: String,
         limit: Int?,
-        offset: Int
+        offset: Int,
+        usePhysicalDataPathInOutput: Boolean = false
     ): MatrixCursor {
         val columnsList = mergedColumns.toList()
         val rowsById = LinkedHashMap<Long, Array<Any?>>()
+        val virtualToPhysicalPath = HashMap<String, String>()
 
         SQLiteDatabase.create(null).use { memDb ->
             val colDefs = LinkedHashSet<String>()
@@ -290,8 +292,15 @@ internal object SandboxMediaQueryEngine {
                         }
                     }
 
+                    if (usePhysicalDataPathInOutput) {
+                        virtualToPhysicalPath[virtualDataPath] = file.absolutePath
+                    }
                     columnsList.forEachIndexed { idx, col ->
-                        row[idx] = cv.get(col)
+                        row[idx] = if (usePhysicalDataPathInOutput && (col == "_data" || col == "data")) {
+                            file.absolutePath
+                        } else {
+                            cv.get(col)
+                        }
                     }
                     rowsById[item.virtualId] = row
                     memDb.insert("media_items", null, cv)
@@ -367,7 +376,16 @@ internal object SandboxMediaQueryEngine {
                                 r[i] = when (c.getType(i)) {
                                     Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
                                     Cursor.FIELD_TYPE_FLOAT -> c.getDouble(i)
-                                    Cursor.FIELD_TYPE_STRING -> c.getString(i)
+                                    Cursor.FIELD_TYPE_STRING -> {
+                                        val s = c.getString(i)
+                                        if (usePhysicalDataPathInOutput && s != null &&
+                                            (outCols[i].equals("_data", ignoreCase = true) || outCols[i].equals("data", ignoreCase = true))
+                                        ) {
+                                            virtualToPhysicalPath[s] ?: s
+                                        } else {
+                                            s
+                                        }
+                                    }
                                     Cursor.FIELD_TYPE_BLOB -> c.getBlob(i)
                                     else -> null
                                 }

@@ -225,7 +225,7 @@ fun StatusBadge(
             Text(
                 text = text,
                 color = color,
-                fontSize = 10.5.sp,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = JakartaFontFamily,
                 softWrap = false,

@@ -7,6 +7,12 @@
         <item>com.snapchat.android</item>
         <item>com.instagram.android</item>
         <item>org.telegram.messenger</item>
+        <item>com.radolyn.ayugram</item>
+        <item>org.telegram.messenger.web</item>
+        <item>tw.nekomimi.nekogram</item>
+        <item>xyz.nextalone.nagram</item>
+        <item>com.exteragram.messenger</item>
+        <item>org.telegram.plus</item>
         <item>com.zhiliaoapp.musically</item>
         <item>com.tencent.mm</item>
     </string-array>

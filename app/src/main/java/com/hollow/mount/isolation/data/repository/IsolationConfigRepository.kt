@@ -38,6 +38,9 @@ class IsolationConfigRepository(
     private val _rawInstalledApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val rawInstalledApps: StateFlow<List<InstalledAppInfo>> = _rawInstalledApps.asStateFlow()
 
+    private val _isLoadingApps = MutableStateFlow(true)
+    val isLoadingApps: StateFlow<Boolean> = _isLoadingApps.asStateFlow()
+
     val allInstalledApps: StateFlow<List<InstalledAppInfo>> = combine(
         _rawInstalledApps,
         configs
@@ -58,9 +61,13 @@ class IsolationConfigRepository(
 
     fun loadInstalledApps() {
         appScope.launch(Dispatchers.IO) {
-            runHollowCatching("IsolationConfigRepository") {
-                val apps = pkgRepo.getInstalledApps(configs.value, includeSystemApps = true)
-                _rawInstalledApps.value = apps
+            try {
+                runHollowCatching("IsolationConfigRepository") {
+                    val apps = pkgRepo.getInstalledApps(configs.value, includeSystemApps = true)
+                    _rawInstalledApps.value = apps
+                }
+            } finally {
+                _isLoadingApps.value = false
             }
         }
     }
