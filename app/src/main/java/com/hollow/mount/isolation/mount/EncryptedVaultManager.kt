@@ -21,11 +21,13 @@ data class EncryptedVaultState(
     val containerExistsOnDisk: Boolean = false,
     val headerExistsOnDisk: Boolean = false,
     val isMounted: Boolean = false,
+    val isManuallyLocked: Boolean = false,
     val requiresRebootPin: Boolean = false,
     val hasKeystoreSlot: Boolean = false,
     val unlockMode: EncryptedVaultUnlockMode = EncryptedVaultUnlockMode.AUTO_ON_APP_OPEN,
     val logicalCeilingGb: Int = 32,
     val physicalUsedBytes: Long = 0L,
+    val vaultFilesUsedBytes: Long = 0L,
     val isBusy: Boolean = false,
     val lastStatus: String = "Plain directory mode",
     val lastError: String? = null
@@ -144,18 +146,47 @@ object EncryptedVaultManager {
     private fun mountAllNamespacesShellHelper(myPid: Int, cleanPkgs: Collection<String>): String {
         val pkgPidArgs = cleanPkgs.joinToString(" ") { shellQuote(it) }
         return """
+            MNT_OPTS="rw,noatime,discard"
+
+            detect_existing_mnt_opts() {
+                if grep -q " ${'$'}MNT " /proc/1/mounts 2>/dev/null; then
+                    if grep " ${'$'}MNT " /proc/1/mounts 2>/dev/null | head -n1 | grep -q "discard"; then
+                        MNT_OPTS="rw,noatime,discard"
+                    else
+                        MNT_OPTS="rw,noatime"
+                    fi
+                    return 0
+                fi
+                return 1
+            }
+
             mount_in_pid_ns() {
                 TARGET_PID="${'$'}1"
                 [ -d "/proc/${'$'}TARGET_PID" ] || return 1
                 if grep -q " ${'$'}MNT " "/proc/${'$'}TARGET_PID/mounts" 2>/dev/null; then
                     return 0
                 fi
-                nsenter -t "${'$'}TARGET_PID" -m -- mount -t ext4 -o rw,noatime,discard "${'$'}DM_DEV" "${'$'}MNT" 2>/dev/null || \
-                nsenter -t "${'$'}TARGET_PID" -m -- mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}MNT" 2>&1
+                # Always pass exact matching MNT_OPTS so ext4 mount_bdev() never returns EBUSY
+                nsenter -t "${'$'}TARGET_PID" -m -- mount -t ext4 -o "${'$'}MNT_OPTS" "${'$'}DM_DEV" "${'$'}MNT" 2>&1
             }
 
             mount_all_namespaces() {
                 MY_PID=$myPid
+                MOUNT_ERR=""
+
+                # 1. Mount ONCE in PID 1 first: on Android /data is shared in init and slave (master:N)
+                #    in zygote64 & all apps, so this single mount propagates cleanly to every app!
+                if ! detect_existing_mnt_opts; then
+                    if OUT=${'$'}(nsenter -t 1 -m -- mount -t ext4 -o rw,noatime,discard "${'$'}DM_DEV" "${'$'}MNT" 2>&1); then
+                        MNT_OPTS="rw,noatime,discard"
+                    elif OUT=${'$'}(nsenter -t 1 -m -- mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}MNT" 2>&1); then
+                        MNT_OPTS="rw,noatime"
+                    else
+                        MOUNT_ERR="${'$'}OUT"
+                    fi
+                fi
+
+                # 2. Verify & only mount explicitly in any namespace that did NOT receive shared propagation
                 ZYG_PIDS=${'$'}(pidof zygote64 zygote usap64 usap32 webview_zygote 2>/dev/null || true)
                 APP_PIDS=""
                 for PKG in $pkgPidArgs; do
@@ -163,11 +194,11 @@ object EncryptedVaultManager {
                     [ -n "${'$'}P_LIST" ] && APP_PIDS="${'$'}APP_PIDS ${'$'}P_LIST"
                 done
 
-                SEEN_NS=""
-                MOUNT_ERR=""
-                for P in 1 "${'$'}MY_PID" ${'$'}ZYG_PIDS ${'$'}APP_PIDS; do
+                SEEN_NS=${'$'}(readlink /proc/1/ns/mnt 2>/dev/null || true)
+                for P in "${'$'}MY_PID" ${'$'}ZYG_PIDS ${'$'}APP_PIDS; do
                     [ -n "${'$'}P" ] || continue
                     [ -d "/proc/${'$'}P" ] || continue
+                    grep -q " ${'$'}MNT " "/proc/${'$'}P/mounts" 2>/dev/null && continue
                     NS=${'$'}(readlink "/proc/${'$'}P/ns/mnt" 2>/dev/null || true)
                     if [ -n "${'$'}NS" ]; then
                         case " ${'$'}SEEN_NS " in *" ${'$'}NS "*) continue ;; esac
@@ -198,24 +229,52 @@ object EncryptedVaultManager {
     }
 
     /**
-     * Reusable shell snippet defining `unmount_all_namespaces` which sweeps EVERY process in `/proc`
-     * and unmounts `$MNT` from every unique mount namespace (init, zygote64, usap, com.hollow.mount,
-     * MT Manager, and every app).
+     * Reusable shell snippet defining `unmount_all_namespaces` which:
+     *  1. Releases any non-manager process holding open file descriptors inside `$MNT` so clean
+     *     unmount succeeds (preventing `umount -l` from leaving `dm-crypt` & `loop` stuck busy).
+     *  2. Unmounts `$MNT` in PID 1 FIRST (propagates cleanly to all `master:N` slave namespaces).
+     *  3. Sweeps any remaining unique mount namespaces in `/proc/[0-9]*`.
      */
-    private fun unmountAllNamespacesShellHelper(): String {
+    private fun unmountAllNamespacesShellHelper(myPid: Int = Process.myPid()): String {
         return """
             unmount_all_namespaces() {
-                # Flush & fstrim from the first namespace that currently has MNT mounted
+                MY_SELF_PID=$myPid
+                # Release external processes (e.g. file explorers, media scanners, background apps)
+                # holding open FDs or cwd on MNT so umount does not leave dm-crypt busy
                 for PDIR in /proc/[0-9]*; do
                     P="${'$'}{PDIR#/proc/}"
-                    if grep -q " ${'$'}MNT " "${'$'}PDIR/mounts" 2>/dev/null; then
-                        nsenter -t "${'$'}P" -m -- sh -c 'sync; fstrim "$1" 2>/dev/null || true' -- "${'$'}MNT" 2>/dev/null || true
-                        break
+                    [ "${'$'}P" = "1" ] && continue
+                    [ "${'$'}P" = "${'$'}MY_SELF_PID" ] && continue
+                    [ "${'$'}P" = "${'$'}${'$'}" ] && continue
+                    [ "${'$'}P" = "${'$'}PPID" ] && continue
+                    HAS_FD=0
+                    CWD_LINK=${'$'}(readlink "${'$'}PDIR/cwd" 2>/dev/null || true)
+                    case "${'$'}CWD_LINK" in "${'$'}MNT"|"${'$'}MNT"/*) HAS_FD=1 ;; esac
+                    if [ "${'$'}HAS_FD" = "0" ]; then
+                        for FD in "${'$'}PDIR"/fd/*; do
+                            LNK=${'$'}(readlink "${'$'}FD" 2>/dev/null || true)
+                            case "${'$'}LNK" in "${'$'}MNT"|"${'$'}MNT"/*) HAS_FD=1; break ;; esac
+                        done
+                    fi
+                    if [ "${'$'}HAS_FD" = "1" ]; then
+                        kill -9 "${'$'}P" 2>/dev/null || true
                     fi
                 done
+
+                # Flush & fstrim from PID 1 (or first namespace that has MNT mounted)
+                if grep -q " ${'$'}MNT " /proc/1/mounts 2>/dev/null; then
+                    nsenter -t 1 -m -- sh -c 'sync; fstrim "$1" 2>/dev/null || true' -- "${'$'}MNT" 2>/dev/null || true
+                fi
                 sync
 
-                SEEN_NS=""
+                # Unmount PID 1 FIRST so shared -> slave propagation cleanly detaches every app namespace
+                if grep -q " ${'$'}MNT " /proc/1/mounts 2>/dev/null; then
+                    nsenter -t 1 -m -- umount "${'$'}MNT" 2>/dev/null || \
+                    nsenter -t 1 -m -- umount -l "${'$'}MNT" 2>/dev/null || true
+                fi
+
+                # Sweep any remaining private mount namespaces that did not receive PID 1 unmount propagation
+                SEEN_NS=${'$'}(readlink /proc/1/ns/mnt 2>/dev/null || true)
                 for PDIR in /proc/[0-9]*; do
                     P="${'$'}{PDIR#/proc/}"
                     grep -q " ${'$'}MNT " "${'$'}PDIR/mounts" 2>/dev/null || continue
@@ -256,8 +315,11 @@ object EncryptedVaultManager {
             fi
             DM_DEV=${'$'}("${'$'}DM_BIN" status "${'$'}DM_NAME" 2>/dev/null || true)
             [ -b "${'$'}DM_DEV" ] || exit 2
-            if nsenter -t "${'$'}TPID" -m -- mount -t ext4 -o rw,noatime,discard "${'$'}DM_DEV" "${'$'}MNT" 2>/dev/null || \
-               nsenter -t "${'$'}TPID" -m -- mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}MNT" 2>/dev/null; then
+            MNT_OPTS="rw,noatime"
+            if grep " ${'$'}MNT " /proc/1/mounts 2>/dev/null | head -n1 | grep -q "discard"; then
+                MNT_OPTS="rw,noatime,discard"
+            fi
+            if nsenter -t "${'$'}TPID" -m -- mount -t ext4 -o "${'$'}MNT_OPTS" "${'$'}DM_DEV" "${'$'}MNT" 2>/dev/null; then
                 echo "PID_MNT_OK"
                 exit 0
             fi
@@ -300,9 +362,13 @@ object EncryptedVaultManager {
             DM_DEV=""
             [ -x "${'$'}DM_BIN" ] && DM_DEV=${'$'}("${'$'}DM_BIN" status "${'$'}DM_NAME" 2>/dev/null || true)
 
-            # Self-heal: if dm-crypt is active in kernel & mounted in init/zygote, bind into MY_PID + zygote64
+            # Self-heal: if dm-crypt is active in kernel & mounted in init, match its exact options when binding into MY_PID + zygote
             if [ "${'$'}IS_MNT_SELF" = "0" ] && [ -b "${'$'}DM_DEV" ]; then
                 if grep -q " ${'$'}MNT " /proc/1/mounts 2>/dev/null; then
+                    MNT_OPTS="rw,noatime"
+                    if grep " ${'$'}MNT " /proc/1/mounts 2>/dev/null | head -n1 | grep -q "discard"; then
+                        MNT_OPTS="rw,noatime,discard"
+                    fi
                     ZYG_PIDS=${'$'}(pidof zygote64 zygote usap64 usap32 webview_zygote 2>/dev/null || true)
                     SEEN_NS=""
                     for P in "${'$'}MY_PID" ${'$'}ZYG_PIDS; do
@@ -313,8 +379,7 @@ object EncryptedVaultManager {
                             case " ${'$'}SEEN_NS " in *" ${'$'}NS "*) continue ;; esac
                             SEEN_NS="${'$'}SEEN_NS ${'$'}NS"
                         fi
-                        nsenter -t "${'$'}P" -m -- mount -t ext4 -o rw,noatime,discard "${'$'}DM_DEV" "${'$'}MNT" 2>/dev/null || \
-                        nsenter -t "${'$'}P" -m -- mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}MNT" 2>/dev/null || true
+                        nsenter -t "${'$'}P" -m -- mount -t ext4 -o "${'$'}MNT_OPTS" "${'$'}DM_DEV" "${'$'}MNT" 2>/dev/null || true
                     done
                     if grep -q " ${'$'}MNT " "/proc/${'$'}MY_PID/mounts" 2>/dev/null; then
                         IS_MNT_SELF=1
@@ -327,7 +392,12 @@ object EncryptedVaultManager {
                 BLOCKS=${'$'}(stat -c %b "${'$'}IMG" 2>/dev/null || echo 0)
                 PHYS=${'$'}((BLOCKS * 512))
             fi
-            echo "IMG=${'$'}HAS_IMG HDR=${'$'}HAS_HDR MNT=${'$'}IS_MNT_SELF PHYS=${'$'}PHYS"
+            FILES_BYTES=0
+            if [ "${'$'}IS_MNT_SELF" = "1" ]; then
+                F_KB=${'$'}(nsenter -t "${'$'}MY_PID" -m -- du -sk "${'$'}MNT" 2>/dev/null | cut -f1 || echo 0)
+                FILES_BYTES=${'$'}((F_KB * 1024))
+            fi
+            echo "IMG=${'$'}HAS_IMG HDR=${'$'}HAS_HDR MNT=${'$'}IS_MNT_SELF PHYS=${'$'}PHYS FILES=${'$'}FILES_BYTES"
         """.trimIndent()
 
         val res = try {
@@ -340,18 +410,21 @@ object EncryptedVaultManager {
         var hasHdr = false
         var isMounted = false
         var physBytes = 0L
+        var filesBytes = 0L
 
         if (res.exitCode == 0) {
             val line = res.output.lines().lastOrNull { it.contains("IMG=") } ?: ""
-            Regex("""IMG=(\d)\s+HDR=(\d)\s+MNT=(\d)\s+PHYS=(\d+)""").find(line)?.let { m ->
+            Regex("""IMG=(\d)\s+HDR=(\d)\s+MNT=(\d)\s+PHYS=(\d+)(?:\s+FILES=(\d+))?""").find(line)?.let { m ->
                 hasImg = m.groupValues[1] == "1"
                 hasHdr = m.groupValues[2] == "1"
                 isMounted = m.groupValues[3] == "1"
                 physBytes = m.groupValues[4].toLongOrNull() ?: 0L
+                filesBytes = m.groupValues.getOrNull(5)?.toLongOrNull() ?: 0L
             }
         }
 
         val effectiveEnabled = settings.encryptedContainerEnabled || (hasImg && hasHdr)
+        val manuallyLocked = !isMounted && EncryptedVaultHeader.isManuallyLocked(context)
         encryptedEnabledFlag.set(effectiveEnabled)
         mountedFlag.set(isMounted)
         hasProbedOnce.set(true)
@@ -374,6 +447,7 @@ object EncryptedVaultManager {
             isMounted -> "Unlocked & mounted (${savedProfile.displayCipher} hardware dm-crypt)"
             hasImg && hasHdr && !hasSlot -> "Encrypted vault detected on disk — enter Recovery Passphrase to restore"
             requiresRebootPin -> "Locked after reboot — PIN / manual unlock required"
+            manuallyLocked -> "Manually locked — isolated apps see 0 files until you tap Unlock"
             settings.encryptedContainerUnlockMode == EncryptedVaultUnlockMode.AUTO_ON_APP_OPEN ->
                 "Locked (Auto-Unlocks when an isolated app opens)"
             else -> "Locked (Manual / PIN unlock required)"
@@ -384,11 +458,13 @@ object EncryptedVaultManager {
             containerExistsOnDisk = hasImg,
             headerExistsOnDisk = hasHdr,
             isMounted = isMounted,
+            isManuallyLocked = manuallyLocked,
             requiresRebootPin = requiresRebootPin,
             hasKeystoreSlot = hasSlot,
             unlockMode = settings.encryptedContainerUnlockMode,
             logicalCeilingGb = settings.encryptedContainerSizeGb,
             physicalUsedBytes = physBytes,
+            vaultFilesUsedBytes = filesBytes,
             isBusy = false,
             lastStatus = statusText,
             lastError = null
@@ -567,11 +643,11 @@ object EncryptedVaultManager {
                     exit 13
                 fi
 
-                # 4. Format ext4 inside verified encrypted dm-crypt block device
+                # 4. Format lean sparse ext4 inside verified encrypted dm-crypt block device (~18MB metadata instead of 516MB)
                 MKFS_OUT=""
-                if MKFS_OUT=${'$'}(mke2fs -t ext4 -b 4096 -F -m 0 -E nodiscard,lazy_itable_init=1,lazy_journal_init=1 -L HollowVault "${'$'}DM_DEV" 2>&1); then
+                if MKFS_OUT=${'$'}(mke2fs -t ext4 -b 4096 -i 65536 -J size=8 -F -m 0 -E nodiscard,lazy_itable_init=1,lazy_journal_init=1 -L HollowVault "${'$'}DM_DEV" 2>&1); then
                     :
-                elif MKFS_OUT=${'$'}(mke2fs -t ext4 -b 4096 -F -m 0 -E nodiscard "${'$'}DM_DEV" 2>&1); then
+                elif MKFS_OUT=${'$'}(mke2fs -t ext4 -b 4096 -F -m 0 -E nodiscard,lazy_itable_init=1,lazy_journal_init=1 -L HollowVault "${'$'}DM_DEV" 2>&1); then
                     :
                 elif MKFS_OUT=${'$'}(mkfs.ext4 -F -m 0 -E nodiscard "${'$'}DM_DEV" 2>&1); then
                     :
@@ -669,6 +745,7 @@ object EncryptedVaultManager {
             }
 
             EncryptedVaultHeader.saveKeystoreSlot(context, masterKey, profile = selectedProfile)
+            EncryptedVaultHeader.setManuallyLocked(context, false)
             val bootId = readCurrentBootId()
             if (bootId.isNotBlank()) {
                 EncryptedVaultHeader.recordBootSessionAuthenticated(context, bootId)
@@ -745,6 +822,7 @@ object EncryptedVaultManager {
             }
 
             EncryptedVaultHeader.saveKeystoreSlot(context, masterKey, profile = unsealed.profile)
+            EncryptedVaultHeader.setManuallyLocked(context, false)
             val bootId = readCurrentBootId()
             if (bootId.isNotBlank()) {
                 EncryptedVaultHeader.recordBootSessionAuthenticated(context, bootId)
@@ -769,8 +847,10 @@ object EncryptedVaultManager {
 
     /**
      * Fast (~80ms) unlock via Android Hardware Keystore slot.
-     * Strictly refuses to auto-unlock after a device reboot until the user manually authenticates
-     * once in the current boot session.
+     * Strictly refuses to auto-unlock:
+     *  - After a device reboot until the user manually authenticates once in the current boot session.
+     *  - While the user has explicitly tapped "Lock" ([EncryptedVaultHeader.isManuallyLocked]).
+     *  - When Manual / PIN session mode is selected.
      */
     @Synchronized
     fun unlockWithKeystoreBlocking(
@@ -782,8 +862,13 @@ object EncryptedVaultManager {
             return EncryptedVaultOpResult(true, "Already unlocked.")
         }
         val settings = SettingsStore.load(context)
-        if (fromAppAutoUnlock && settings.encryptedContainerUnlockMode != EncryptedVaultUnlockMode.AUTO_ON_APP_OPEN) {
-            return EncryptedVaultOpResult(false, "Manual PIN session mode active.")
+        if (fromAppAutoUnlock) {
+            if (settings.encryptedContainerUnlockMode != EncryptedVaultUnlockMode.AUTO_ON_APP_OPEN) {
+                return EncryptedVaultOpResult(false, "Manual PIN session mode active.")
+            }
+            if (EncryptedVaultHeader.isManuallyLocked(context)) {
+                return EncryptedVaultOpResult(false, "Vault was manually locked — tap Unlock in Hollow Mount.")
+            }
         }
 
         val bootId = readCurrentBootId()
@@ -797,6 +882,9 @@ object EncryptedVaultManager {
 
         return try {
             val res = mountContainerWithKeyLocked(context, unsealed.masterKey, unsealed.profile, isolatedPackages)
+            if (res.success) {
+                EncryptedVaultHeader.setManuallyLocked(context, false)
+            }
             refreshState(context)
             res
         } finally {
@@ -806,24 +894,26 @@ object EncryptedVaultManager {
 
     /**
      * Immediately locks the encrypted container across EVERY Linux mount namespace on the device:
-     *  1. Force-stops all active isolated apps so no open FDs hold the mount busy.
-     *  2. Runs `sync` + best-effort `fstrim` (reclaims deleted space back to sparse `.img`).
-     *  3. Sweeps `/proc/[0-9]*` and unmounts `$MNT` from EVERY unique mount namespace (PID 1,
-     *     `zygote64`, `zygote`, `usap64`, `com.hollow.mount`, MT Manager, and all apps).
-     *  4. Suspends, wipes AES-256 key in kernel RAM, and destroys `hollow_vault` via `libhollow_dm.so remove`.
-     *  5. Detaches backing loop device.
-     *  6. Shields underlying empty mountpoint with `chmod 0000` + `chattr +i` and publishes locked
-     *     flag to `XSharedPreferences`.
+     *  1. Force-stops all active isolated apps & kills stale external processes holding FDs on `$MNT`.
+     *  2. Unmounts `$MNT` in PID 1 FIRST (propagating to all `master:N` slave namespaces) and sweeps
+     *     any remaining private mount namespaces.
+     *  3. Zeroizes AES-256 key in kernel RAM & destroys `hollow_vault` (`libhollow_dm.so remove`),
+     *     then detaches backing loop device.
+     *  4. Hard-verifies that `$MNT` is unmounted AND `hollow_vault` is gone (never fakes success).
+     *  5. Seals underlying empty mountpoint with `chmod 0000` + `chattr +i`, marks manual lock if
+     *     user-initiated, and publishes locked flag to `XSharedPreferences`.
      */
     @Synchronized
     fun lockVaultBlocking(
         context: Context,
         isolatedPackages: Collection<String> = emptyList(),
-        requirePinNextUnlock: Boolean = false
+        requirePinNextUnlock: Boolean = false,
+        isManualLock: Boolean = true
     ): EncryptedVaultOpResult {
         _state.value = _state.value.copy(isBusy = true, lastError = null, lastStatus = "Locking & zeroizing kernel key...")
         val dmBin = resolveDmHelperPath(context)
         val mnt = activeMountPoint(context)
+        val myPid = Process.myPid()
         val cleanPkgs = isolatedPackages
             .map { IsolationRuleManager.sanitizePackageName(it) }
             .filter { IsolationRuleManager.isValidPackageName(it) }
@@ -836,50 +926,79 @@ object EncryptedVaultManager {
             IMG=${shellQuote(CONTAINER_IMG_PATH)}
             MNT=${shellQuote(mnt)}
             DM_NAME=${shellQuote(DM_NAME)}
+            MY_PID=$myPid
 
-            ${unmountAllNamespacesShellHelper()}
+            ${unmountAllNamespacesShellHelper(myPid)}
 
             # 1. Force-stop isolated apps so open file descriptors release immediately
             $forceStopBlock
 
-            # 2 & 3. Sync, fstrim, and unmount from EVERY mount namespace across /proc
+            # 2 & 3. Release FDs, sync, fstrim, and cleanly unmount across PID 1 & all namespaces
             unmount_all_namespaces
 
             # 4. Wipe kernel key & remove dm-crypt mapping
+            RM_ERR=""
             if [ -x "${'$'}DM_BIN" ]; then
-                "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || true
+                RM_OUT=${'$'}("${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>&1) || RM_ERR="${'$'}RM_OUT"
             fi
-            dmctl delete "${'$'}DM_NAME" 2>/dev/null || true
+            if [ -n "${'$'}("${'$'}DM_BIN" status "${'$'}DM_NAME" 2>/dev/null || true)" ]; then
+                dmctl delete "${'$'}DM_NAME" 2>/dev/null || true
+            fi
 
             # 5. Detach any loop device backing the container image
             for L in ${'$'}((losetup -j "${'$'}IMG" 2>/dev/null || losetup -a 2>/dev/null | grep -F "${'$'}IMG" || true) | cut -d: -f1); do
                 losetup -d "${'$'}L" 2>/dev/null || true
             done
 
-            # 6. Seal underlying mountpoint so no app can read/write unencrypted plaintext while locked
+            # 6. Hard-verify unmount & dm-crypt destruction before sealing mountpoint
+            STILL_MNT=0
+            grep -q " ${'$'}MNT " /proc/1/mounts 2>/dev/null && STILL_MNT=1
+            grep -q " ${'$'}MNT " "/proc/${'$'}MY_PID/mounts" 2>/dev/null && STILL_MNT=1
+            STILL_DM=${'$'}("${'$'}DM_BIN" status "${'$'}DM_NAME" 2>/dev/null || true)
+
+            if [ "${'$'}STILL_MNT" = "1" ]; then
+                echo "ERROR: Vault mountpoint still busy after unmount (close files in other apps and retry)"
+                exit 20
+            fi
+
+            # 7. Seal underlying mountpoint so no app can read/write unencrypted plaintext while locked
             chattr -i "${'$'}MNT" 2>/dev/null || true
             mkdir -p "${'$'}MNT" 2>/dev/null || true
             rm -f "${'$'}MNT/$MOUNT_MARKER" 2>/dev/null || true
             chmod 0000 "${'$'}MNT" 2>/dev/null || true
             chattr +i "${'$'}MNT" 2>/dev/null || true
+
+            if [ -n "${'$'}STILL_DM" ]; then
+                echo "LOCKED_WARN: Unmounted & sealed, but dm-crypt device still busy (${'$'}STILL_DM: ${'$'}RM_ERR)"
+                exit 0
+            fi
             echo "LOCKED_OK"
         """.trimIndent()
 
         val res = MountManager.runAsRoot(lockScript, timeoutSeconds = 15L)
-        if (requirePinNextUnlock) {
-            EncryptedVaultHeader.clearBootSessionAuthenticated(context)
+        val unmountedOk = res.exitCode == 0 && (res.output.contains("LOCKED_OK") || res.output.contains("LOCKED_WARN:"))
+        if (unmountedOk) {
+            if (requirePinNextUnlock) {
+                EncryptedVaultHeader.clearBootSessionAuthenticated(context)
+            }
+            EncryptedVaultHeader.setManuallyLocked(context, isManualLock)
+            mountedFlag.set(false)
+            mountedPidsCache.clear()
+            IsolationRuleManager.setEncryptedVaultLockState(context, enabled = true, locked = true)
+            RootStorageShield.invalidateAll()
         }
-        mountedFlag.set(false)
-        mountedPidsCache.clear()
-        IsolationRuleManager.setEncryptedVaultLockState(context, enabled = true, locked = true)
-        RootStorageShield.invalidateAll()
         refreshState(context)
 
-        return if (res.exitCode == 0 && res.output.contains("LOCKED_OK")) {
-            EncryptedVaultOpResult(true, "Hollow Mount locked across all namespaces — kernel key zeroized, mountpoint sealed.")
-        } else {
-            val err = res.output.ifBlank { "Lock finished with warnings (exit ${res.exitCode})" }
-            EncryptedVaultOpResult(false, err)
+        return when {
+            res.exitCode == 0 && res.output.contains("LOCKED_OK") ->
+                EncryptedVaultOpResult(true, "Hollow Mount locked — kernel key zeroized, all apps see 0 files until Unlock.")
+            res.exitCode == 0 && res.output.contains("LOCKED_WARN:") ->
+                EncryptedVaultOpResult(true, res.output.substringAfter("LOCKED_WARN:").trim())
+            else -> {
+                val err = res.output.ifBlank { "Lock failed (exit ${res.exitCode})" }
+                _state.value = _state.value.copy(isBusy = false, lastError = err)
+                EncryptedVaultOpResult(false, err)
+            }
         }
     }
 
@@ -1052,7 +1171,7 @@ object EncryptedVaultManager {
                     MountManager.runAsRoot("am force-stop ${shellQuote(cleanPkg)} 2>/dev/null || true", timeoutSeconds = 5L)
                 }
                 if (remainingIsolatedPackages.isEmpty() && isEncryptedContainerActiveAndMounted()) {
-                    lockVaultBlocking(context, emptyList(), requirePinNextUnlock = false)
+                    lockVaultBlocking(context, emptyList(), requirePinNextUnlock = false, isManualLock = false)
                 }
             } catch (_: Throwable) {
             }

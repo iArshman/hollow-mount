@@ -237,7 +237,8 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
         val rule = resolveRuleForPackage(pkg)
         if (!rule.isIsolated) {
-            XposedBridge.log("[IsoVault] Skipping storage hooks for $pkg (not isolated in Hollow Mount)")
+            XposedBridge.log("[IsoVault] Deferring/skipping hooks for $pkg (isolated=false, auth=$cachedRuleAuthoritative)")
+            Log.i(TAG, "[IsoVault] Initial check for $pkg: isolated=false (auth=$cachedRuleAuthoritative)")
             return
         }
 
@@ -402,9 +403,11 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
                 cachedRuleAuthoritative = true
                 return IsolationRuleManager.AppRule(pkg, isolated, mode, pollution, whitelist)
-            } else if (prefs.all.isNotEmpty()) {
-                // Shared preferences reloaded cleanly and app is not configured in Hollow Mount
-                cachedRuleAuthoritative = true
+            } else if (resolveActiveContext() == null) {
+                // Global keys (like encrypted_vault_enabled) can exist in isovault_rules.xml before
+                // a package's own rule is synced or readable. Never mark authoritative=true here when
+                // Context isn't ready yet — let attachBaseContext / Application.onCreate verify via
+                // IsoVaultConfigProvider (Room DB) so WhatsApp/Snapchat are never skipped!
                 return IsolationRuleManager.AppRule(
                     packageName = pkg,
                     isIsolated = false,
@@ -415,7 +418,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             }
         } catch (_: Throwable) {}
 
-        // 2. Fallback: live IPC call to IsoVaultConfigProvider
+        // 2. Fallback: live IPC call to IsoVaultConfigProvider (authoritative Room DB + live lock check)
         try {
             val ctx = resolveActiveContext()
             if (ctx != null) {
@@ -1961,7 +1964,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 sandboxRoot
                             }
                             val relative = relativeToSandbox(sandboxRoot, sandboxDir)
-                            if (rule.mode == IsolationMode.FAKE_EMPTY && isMediaRelativeFolder(relative)) {
+                            if (rule.mode == IsolationMode.FAKE_EMPTY && (isMediaRelativeFolder(relative) || isEncryptedVaultLockedInPrefs())) {
                                 param.result = emptyArray<String>()
                                 return
                             }
@@ -2002,7 +2005,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 sandboxRoot
                             }
                             val relative = relativeToSandbox(sandboxRoot, sandboxDir)
-                            if (rule.mode == IsolationMode.FAKE_EMPTY && isMediaRelativeFolder(relative)) {
+                            if (rule.mode == IsolationMode.FAKE_EMPTY && (isMediaRelativeFolder(relative) || isEncryptedVaultLockedInPrefs())) {
                                 param.result = emptyArray<File>()
                                 return
                             }
@@ -3062,6 +3065,16 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         try {
             XposedBridge.hookAllMethods(android.content.ContextWrapper::class.java, "getExternalMediaDirs", externalMediaDirsHook)
         } catch (_: Throwable) {}
+    }
+
+    private fun isEncryptedVaultLockedInPrefs(): Boolean {
+        return try {
+            val prefs = xSharedPrefs ?: return false
+            prefs.getBoolean(IsolationRuleManager.KEY_ENCRYPTED_VAULT_ENABLED, false) &&
+                prefs.getBoolean(IsolationRuleManager.KEY_ENCRYPTED_VAULT_LOCKED, false)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun isMediaRelativeFolder(rel: String): Boolean {

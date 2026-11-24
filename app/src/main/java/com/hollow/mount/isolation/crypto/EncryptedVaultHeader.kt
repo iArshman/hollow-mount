@@ -248,7 +248,20 @@ object EncryptedVaultHeader {
             .remove(KEY_WRAPPED_SLOT)
             .remove(KEY_PROFILE_ID)
             .remove(KEY_UNLOCKED_BOOT_ID)
+            .remove("manually_locked")
             .commit()
+    }
+
+    fun setManuallyLocked(context: Context, locked: Boolean) {
+        context.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("manually_locked", locked)
+            .commit()
+    }
+
+    fun isManuallyLocked(context: Context): Boolean {
+        return context.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .getBoolean("manually_locked", false)
     }
 
     fun recordBootSessionAuthenticated(context: Context, bootId: String) {

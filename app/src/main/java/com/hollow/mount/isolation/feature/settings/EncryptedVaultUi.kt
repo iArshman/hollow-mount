@@ -171,9 +171,13 @@ fun EncryptedVaultManagementCards(
                         modifier = Modifier.weight(1f)
                     )
                     MetricPill(
-                        label = "Real Disk Used",
-                        value = "${formatCompactBytes(vaultState.physicalUsedBytes)} / ${vaultState.logicalCeilingGb} GB",
-                        modifier = Modifier.weight(1.3f)
+                        label = if (vaultState.isMounted) "Vault Data (Image)" else "Container Image",
+                        value = if (vaultState.isMounted) {
+                            "${formatCompactBytes(vaultState.vaultFilesUsedBytes)} (${formatCompactBytes(vaultState.physicalUsedBytes)})"
+                        } else {
+                            "${formatCompactBytes(vaultState.physicalUsedBytes)} / ${vaultState.logicalCeilingGb} GB"
+                        },
+                        modifier = Modifier.weight(1.4f)
                     )
                 }
             }
