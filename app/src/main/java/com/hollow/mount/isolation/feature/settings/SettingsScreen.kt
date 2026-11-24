@@ -59,6 +59,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.togetherWith
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hollow.mount.isolation.model.DarkThemeSurface
 import com.hollow.mount.isolation.model.HollowIconTheme
@@ -66,7 +68,12 @@ import com.hollow.mount.isolation.ui.components.GroupedList
 import com.hollow.mount.isolation.ui.components.HollowDynamicEmblem
 import com.hollow.mount.isolation.ui.components.SectionRow
 import com.hollow.mount.isolation.ui.components.VercelScreenTopBar
+import com.hollow.mount.isolation.ui.navigation.Motion
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
+import com.hollow.mount.ui.m3e.M3EButton
+import com.hollow.mount.ui.m3e.M3EGroupPosition
+import com.hollow.mount.ui.m3e.M3EGroupedCard
+import com.hollow.mount.ui.m3e.M3ESectionHeader
 import com.hollow.mount.ui.theme.JakartaFontFamily
 
 private enum class SettingsSection(
@@ -128,15 +135,23 @@ fun SettingsScreen(
         }
     }
 
-    if (activeSubSection != null) {
+    AnimatedContent(
+        targetState = activeSubSection,
+        transitionSpec = {
+            val forward = targetState != null
+            Motion.sharedAxisEnter(forward) togetherWith Motion.sharedAxisExit(forward)
+        },
+        label = "settings_sub_transition"
+    ) { currentSub ->
+    if (currentSub != null) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("settings_sub_screen")
         ) {
             VercelScreenTopBar(
-                title = activeSubSection?.title ?: "Settings",
-                subtitle = activeSubSection?.subtitle,
+                title = currentSub.title,
+                subtitle = currentSub.subtitle,
                 onBack = { activeSubSection = null },
                 backTestTag = "btn_settings_back"
             )
@@ -148,7 +163,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
             ) {
-                when (activeSubSection) {
+                when (currentSub) {
                     SettingsSection.ENCRYPTED_VAULT -> {
                         item {
                             EncryptedVaultManagementCards(
@@ -161,84 +176,69 @@ fun SettingsScreen(
 
                     SettingsSection.APPEARANCE -> {
                         item {
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = scheme.surface),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, scheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth()
+                            M3EGroupedCard(
+                                position = M3EGroupPosition.SINGLE,
+                                outerRadius = 24.dp,
+                                containerColor = scheme.surface
                             ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    Text(
-                                        text = "THEME & SURFACE",
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.sp,
-                                        letterSpacing = 0.8.sp,
-                                        fontFamily = JakartaFontFamily,
-                                        color = scheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    M3ESectionHeader(title = "Theme & Surface")
+                                    Spacer(modifier = Modifier.height(8.dp))
                                     ToggleRow(
                                         title = "Dark theme",
-                                        description = "Monochromatic dark interface",
+                                        description = "Enable dark surface interface",
                                         checked = settings.darkTheme,
                                         enabled = true,
                                         onChange = { viewModel.setDarkTheme(it) }
                                     )
 
                                     if (settings.darkTheme) {
-                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Spacer(modifier = Modifier.height(10.dp))
                                         Text(
                                             text = "Dark background style",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
                                             color = scheme.onSurface,
                                             fontFamily = JakartaFontFamily
                                         )
-                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Spacer(modifier = Modifier.height(8.dp))
                                         Row(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             DarkThemeSurface.entries.forEach { preset ->
-                                                val selected = settings.darkThemeSurface == preset && !settings.dynamicColor
+                                                val selected = settings.darkThemeSurface == preset
                                                 val swatchBg = if (preset == DarkThemeSurface.AMOLED) {
                                                     androidx.compose.ui.graphics.Color(0xFF000000)
                                                 } else {
-                                                    androidx.compose.ui.graphics.Color(0xFF121316)
+                                                    androidx.compose.ui.graphics.Color(0xFF1F1F1F)
                                                 }
                                                 val swatchCard = if (preset == DarkThemeSurface.AMOLED) {
-                                                    androidx.compose.ui.graphics.Color(0xFF141417)
+                                                    androidx.compose.ui.graphics.Color(0xFF141416)
                                                 } else {
-                                                    androidx.compose.ui.graphics.Color(0xFF22252B)
+                                                    androidx.compose.ui.graphics.Color(0xFF2B2B2E)
                                                 }
-                                                androidx.compose.material3.Surface(
-                                                    color = if (selected) scheme.surfaceContainerHigh else scheme.surfaceContainerLow,
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    border = BorderStroke(
-                                                        width = if (selected) 1.5.dp else 1.dp,
-                                                        color = if (selected) scheme.primary else scheme.outlineVariant
-                                                    ),
+                                                M3EGroupedCard(
+                                                    position = M3EGroupPosition.SINGLE,
+                                                    outerRadius = 18.dp,
+                                                    containerColor = if (selected) scheme.primaryContainer.copy(alpha = 0.45f) else scheme.surfaceContainerHigh,
+                                                    borderColor = if (selected) scheme.primary else null,
+                                                    onClick = { viewModel.setDarkThemeSurface(preset) },
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .clickable {
-                                                            if (settings.dynamicColor) {
-                                                                viewModel.setDynamicColor(false)
-                                                            }
-                                                            viewModel.setDarkThemeSurface(preset)
-                                                        }
                                                         .testTag("btn_dark_surface_${preset.name.lowercase()}")
                                                 ) {
                                                     Column(
-                                                        modifier = Modifier.padding(10.dp),
+                                                        modifier = Modifier.padding(12.dp),
                                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                                     ) {
                                                         Row(
                                                             verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                         ) {
                                                             Box(
                                                                 modifier = Modifier
-                                                                    .size(18.dp)
+                                                                    .size(20.dp)
                                                                     .clip(CircleShape)
                                                                     .background(swatchBg)
                                                                     .padding(3.dp)
@@ -252,7 +252,7 @@ fun SettingsScreen(
                                                             }
                                                             Text(
                                                                 text = preset.title,
-                                                                fontSize = 12.sp,
+                                                                fontSize = 12.5.sp,
                                                                 fontWeight = FontWeight.SemiBold,
                                                                 color = scheme.onSurface,
                                                                 maxLines = 1,
@@ -264,7 +264,7 @@ fun SettingsScreen(
                                                             text = if (preset == DarkThemeSurface.AMOLED) {
                                                                 "Pure #000000 OLED"
                                                             } else {
-                                                                "Charcoal #121316"
+                                                                "Standard #1F1F1F"
                                                             },
                                                             fontSize = 10.5.sp,
                                                             color = scheme.onSurfaceVariant,
@@ -275,13 +275,14 @@ fun SettingsScreen(
                                                 }
                                             }
                                         }
-                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Spacer(modifier = Modifier.height(12.dp))
                                     }
 
-                                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.6f))
+                                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
+                                    Spacer(modifier = Modifier.height(4.dp))
                                     ToggleRow(
                                         title = "Dynamic wallpaper colors",
-                                        description = "Use Material You palette on Android 12+",
+                                        description = "Material You palette (works with Standard Dark & AMOLED)",
                                         checked = settings.dynamicColor,
                                         enabled = true,
                                         onChange = { viewModel.setDynamicColor(it) }
@@ -291,11 +292,10 @@ fun SettingsScreen(
                         }
 
                         item {
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = scheme.surface),
-                                shape = RoundedCornerShape(20.dp),
-                                border = BorderStroke(1.dp, scheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth()
+                            M3EGroupedCard(
+                                position = M3EGroupPosition.SINGLE,
+                                outerRadius = 24.dp,
+                                containerColor = scheme.surface
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Text(
@@ -334,23 +334,23 @@ fun SettingsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        OutlinedButton(
+                                        M3EButton(
                                             onClick = {
                                                 folderNameInput = ".HollowMount"
                                                 viewModel.renameHollowMountFolder(".HollowMount")
                                             },
-                                            shape = RoundedCornerShape(50),
+                                            containerColor = scheme.surfaceContainerHigh,
+                                            contentColor = scheme.onSurface,
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Text("Reset Default", fontSize = 12.sp, fontFamily = JakartaFontFamily)
+                                            Text("Reset Default", fontSize = 12.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.Medium)
                                         }
-                                        Button(
+                                        M3EButton(
                                             onClick = {
                                                 if (folderNameInput.isNotBlank()) {
                                                     viewModel.renameHollowMountFolder(folderNameInput)
                                                 }
                                             },
-                                            shape = RoundedCornerShape(50),
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .testTag("btn_save_folder_name")
@@ -365,11 +365,10 @@ fun SettingsScreen(
 
                     SettingsSection.SYSTEM_DIAGNOSTICS -> {
                         item {
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = scheme.surface),
-                                shape = RoundedCornerShape(20.dp),
-                                border = BorderStroke(1.dp, scheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth()
+                            M3EGroupedCard(
+                                position = M3EGroupPosition.SINGLE,
+                                outerRadius = 24.dp,
+                                containerColor = scheme.surface
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Row(
@@ -505,7 +504,6 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    null -> {}
                 }
             }
         }
@@ -527,10 +525,17 @@ fun SettingsScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp)
             ) {
-                // 0. Encrypted Hollow Mount (Kernel dm-crypt 32GB Sparse Container)
+                // Group 1: Vault & Security
+                item {
+                    M3ESectionHeader(
+                        title = "Vault & Security",
+                        modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
+                    )
+                }
+
                 item {
                     val encBadge = when {
                         encryptedVaultState.isMounted -> "Unlocked • AES-256-XTS"
@@ -543,6 +548,7 @@ fun SettingsScreen(
                         icon = Icons.Default.Storage,
                         title = "Encrypted Hollow Mount",
                         subtitle = encBadge,
+                        position = M3EGroupPosition.TOP,
                         onClick = { activeSubSection = SettingsSection.ENCRYPTED_VAULT },
                         testTag = "settings_card_encrypted_vault",
                         trailingContent = {
@@ -556,17 +562,62 @@ fun SettingsScreen(
                     )
                 }
 
-                // 1. Appearance & Theme (includes Standard Dark vs AMOLED & folder rename)
+                item {
+                    val appLockLabel = if (isAppLockConfigured) "On" else "Off"
+                    val encPinLabel = if (isEncryptionPinConfigured) "Set" else "Not set"
+                    SettingsCardItem(
+                        icon = Icons.Default.Lock,
+                        title = "Set password / PIN",
+                        subtitle = "App Lock: $appLockLabel • Encryption PIN: $encPinLabel",
+                        position = M3EGroupPosition.MIDDLE,
+                        onClick = { showPinDialog = true },
+                        testTag = "settings_card_set_pin",
+                        trailingContent = {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
+                }
+
+                item {
+                    SettingsCardItem(
+                        icon = Icons.Default.Shield,
+                        title = "Hide Hollow Mount app",
+                        subtitle = "Keep this app hidden from system launcher.",
+                        position = M3EGroupPosition.BOTTOM,
+                        testTag = "settings_card_hide_app",
+                        trailingContent = {
+                            Switch(
+                                checked = settings.hideAppFromLauncher,
+                                onCheckedChange = { viewModel.setHideAppFromLauncher(it) }
+                            )
+                        }
+                    )
+                }
+
+                // Group 2: Personalization
+                item {
+                    M3ESectionHeader(
+                        title = "Personalization",
+                        modifier = Modifier.padding(top = 18.dp, bottom = 8.dp)
+                    )
+                }
+
                 item {
                     val themeMode = when {
-                        !settings.darkTheme -> "Light"
-                        settings.dynamicColor -> "Dark (Dynamic)"
+                        !settings.darkTheme -> if (settings.dynamicColor) "Light (Dynamic)" else "Light"
+                        settings.dynamicColor -> "${settings.darkThemeSurface.title} • Dynamic"
                         else -> settings.darkThemeSurface.title
                     }
                     SettingsCardItem(
                         icon = Icons.Default.Palette,
                         title = "Appearance & Theme",
                         subtitle = "$themeMode • Folder: ${settings.customDriveName}",
+                        position = M3EGroupPosition.SINGLE,
                         onClick = { activeSubSection = SettingsSection.APPEARANCE },
                         testTag = "settings_card_appearance",
                         trailingContent = {
@@ -580,103 +631,77 @@ fun SettingsScreen(
                     )
                 }
 
-            // 2. Hide Hollow Mount app
-            item {
-                SettingsCardItem(
-                    icon = Icons.Default.Shield,
-                    title = "Hide Hollow Mount app",
-                    subtitle = "Keep this app hidden from system UI.",
-                    testTag = "settings_card_hide_app",
-                    trailingContent = {
-                        Switch(
-                            checked = settings.hideAppFromLauncher,
-                            onCheckedChange = {
-                                viewModel.setHideAppFromLauncher(it)
-                            }
-                        )
-                    }
-                )
-            }
+                // Group 3: System & Info
+                item {
+                    M3ESectionHeader(
+                        title = "System & Info",
+                        modifier = Modifier.padding(top = 18.dp, bottom = 8.dp)
+                    )
+                }
 
-            // 3. Set password / PIN (Separate App Lock PIN & Safe Folder Encryption PIN)
-            item {
-                val appLockLabel = if (isAppLockConfigured) "On" else "Off"
-                val encPinLabel = if (isEncryptionPinConfigured) "Set" else "Not set"
-                SettingsCardItem(
-                    icon = Icons.Default.Lock,
-                    title = "Set password / PIN",
-                    subtitle = "App Lock: $appLockLabel • Encryption PIN: $encPinLabel",
-                    onClick = { showPinDialog = true },
-                    testTag = "settings_card_set_pin",
-                    trailingContent = {
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = null,
-                            tint = scheme.onSurfaceVariant.copy(alpha = 0.6f)
-                        )
-                    }
-                )
-            }
+                item {
+                    SettingsCardItem(
+                        icon = Icons.Default.Tune,
+                        title = "System & Diagnostics",
+                        subtitle = "Root: $rootStatus • LSPosed: ${if (isLsposedActive) "Active" else "Inactive"}",
+                        position = M3EGroupPosition.TOP,
+                        onClick = { activeSubSection = SettingsSection.SYSTEM_DIAGNOSTICS },
+                        testTag = "settings_card_diagnostics",
+                        trailingContent = {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
+                }
 
-            // 4. System & Diagnostics
-            item {
-                SettingsCardItem(
-                    icon = Icons.Default.Tune,
-                    title = "System & Diagnostics",
-                    subtitle = "Root: $rootStatus • LSPosed: ${if (isLsposedActive) "Active" else "Inactive"}",
-                    onClick = { activeSubSection = SettingsSection.SYSTEM_DIAGNOSTICS },
-                    testTag = "settings_card_diagnostics",
-                    trailingContent = {
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = null,
-                            tint = scheme.onSurfaceVariant.copy(alpha = 0.6f)
-                        )
-                    }
-                )
-            }
+                item {
+                    SettingsCardItem(
+                        icon = Icons.Default.Refresh,
+                        title = "Check updates",
+                        subtitle = "Check for a new version.",
+                        position = M3EGroupPosition.MIDDLE,
+                        onClick = { showUpdateDialog = true },
+                        testTag = "settings_card_check_updates",
+                        trailingContent = {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
+                }
 
-            // 5. Check updates
-            item {
-                SettingsCardItem(
-                    icon = Icons.Default.Refresh,
-                    title = "Check updates",
-                    subtitle = "Check for a new version.",
-                    onClick = { showUpdateDialog = true },
-                    testTag = "settings_card_check_updates",
-                    trailingContent = {
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = null,
-                            tint = scheme.onSurfaceVariant.copy(alpha = 0.6f)
-                        )
-                    }
-                )
-            }
+                item {
+                    SettingsCardItem(
+                        icon = Icons.Default.Info,
+                        title = "About",
+                        subtitle = "App info, version and credits.",
+                        position = M3EGroupPosition.BOTTOM,
+                        onClick = { showAboutDialog = true },
+                        testTag = "settings_card_about",
+                        trailingContent = {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
+                }
 
-            // 6. About
-            item {
-                SettingsCardItem(
-                    icon = Icons.Default.Info,
-                    title = "About",
-                    subtitle = "App info, version and credits.",
-                    onClick = { showAboutDialog = true },
-                    testTag = "settings_card_about",
-                    trailingContent = {
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = null,
-                            tint = scheme.onSurfaceVariant.copy(alpha = 0.6f)
-                        )
-                    }
-                )
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(12.dp))
+                item {
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
             }
         }
-        }
+    }
     }
 
     if (showPinDialog) {
@@ -1087,56 +1112,49 @@ private fun SettingsCardItem(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    position: M3EGroupPosition = M3EGroupPosition.SINGLE,
     onClick: (() -> Unit)? = null,
     testTag: String = "",
     trailingContent: @Composable (() -> Unit)? = null
 ) {
     val scheme = MaterialTheme.colorScheme
-    Card(
-        colors = CardDefaults.cardColors(containerColor = scheme.surface),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, scheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (onClick != null) {
-                    Modifier.clickable { onClick() }
-                } else Modifier
-            )
-            .testTag(testTag)
+    M3EGroupedCard(
+        position = position,
+        onClick = onClick,
+        containerColor = scheme.surface,
+        modifier = Modifier.testTag(testTag)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 13.dp, vertical = 11.dp)
+                .padding(horizontal = 14.dp, vertical = 13.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .background(scheme.primaryContainer)
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = scheme.onPrimaryContainer,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontSize = 13.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.1).sp,
+                    letterSpacing = (-0.15).sp,
                     fontFamily = JakartaFontFamily,
                     color = scheme.onSurface
                 )
-                Spacer(modifier = Modifier.height(1.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     fontSize = 11.5.sp,

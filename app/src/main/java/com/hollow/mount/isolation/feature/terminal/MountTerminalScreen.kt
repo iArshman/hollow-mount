@@ -81,17 +81,15 @@ fun MountTerminalScreen(
             .fillMaxSize()
             .testTag("mount_terminal_screen")
     ) {
-        VercelScreenTopBar(
+        com.hollow.mount.ui.m3e.M3ETopAppBar(
             title = "Mount Terminal",
             subtitle = "Diagnostics, boot script & active mounts",
             onBack = onBack,
             actions = {
-                Box(modifier = Modifier.padding(end = 8.dp)) {
-                    StatusBadge(
-                        text = if (isLsposedActive) "Hooked" else "Standby",
-                        color = if (isLsposedActive) scheme.primary else scheme.tertiary
-                    )
-                }
+                StatusBadge(
+                    text = if (isLsposedActive) "Hooked" else "Standby",
+                    color = if (isLsposedActive) scheme.primary else scheme.tertiary
+                )
             }
         )
 
@@ -101,7 +99,7 @@ fun MountTerminalScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
         ) {
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         ProSegmentedTabRow(
             options = listOf(

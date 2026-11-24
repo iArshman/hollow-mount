@@ -107,6 +107,12 @@ import com.hollow.mount.isolation.mount.FileKind
 import com.hollow.mount.isolation.ui.components.VercelSearchBar
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
 import com.hollow.mount.isolation.util.formatBytes
+import com.hollow.mount.ui.m3e.M3EConnectedButtonGroup
+import com.hollow.mount.ui.m3e.M3EExtendedFab
+import com.hollow.mount.ui.m3e.M3EGroupPosition
+import com.hollow.mount.ui.m3e.M3EGroupedCard
+import com.hollow.mount.ui.m3e.M3ELoadingIndicator
+import com.hollow.mount.ui.m3e.M3ETonalIconButton
 import com.hollow.mount.ui.theme.JakartaFontFamily
 import kotlinx.coroutines.delay
 
@@ -220,7 +226,7 @@ fun GalleryScreen(
             if (proState.selectedIds.isNotEmpty()) {
                 Surface(
                     color = scheme.primaryContainer,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(22.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 6.dp)
@@ -295,11 +301,11 @@ fun GalleryScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .padding(vertical = 8.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         if (onBack != null || proState.activeAlbum != null) {
-                            IconButton(
+                            M3ETonalIconButton(
                                 onClick = {
                                     if (proState.activeAlbum != null) {
                                         gallery.selectAlbum(null)
@@ -309,23 +315,19 @@ fun GalleryScreen(
                                         onBack?.invoke()
                                     }
                                 },
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = scheme.onSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
+                                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                size = 40.dp,
+                                iconSize = 19.dp
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
                         }
                         Column {
                             Text(
                                 text = proState.activeAlbum ?: defaultTitle,
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = (-0.2).sp,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.35).sp,
                                 fontFamily = JakartaFontFamily,
                                 color = scheme.onSurface,
                                 maxLines = 1,
@@ -333,29 +335,32 @@ fun GalleryScreen(
                             )
                             Text(
                                 text = if (proState.items.size == 1) "1 item" else "${proState.items.size} items",
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 color = scheme.onSurfaceVariant,
                                 fontFamily = JakartaFontFamily
                             )
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { showSearchBar = !showSearchBar }) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = "Search",
-                                tint = scheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(onClick = { showCreateAlbumDialog = true }) {
-                            Icon(
-                                imageVector = Icons.Default.CreateNewFolder,
-                                contentDescription = "New Album",
-                                tint = scheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        M3ETonalIconButton(
+                            onClick = { showSearchBar = !showSearchBar },
+                            icon = Icons.Default.Search,
+                            contentDescription = "Search",
+                            size = 38.dp,
+                            iconSize = 18.dp,
+                            containerColor = if (showSearchBar) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                            contentColor = if (showSearchBar) scheme.onPrimaryContainer else scheme.onSurface
+                        )
+                        M3ETonalIconButton(
+                            onClick = { showCreateAlbumDialog = true },
+                            icon = Icons.Default.CreateNewFolder,
+                            contentDescription = "New Album",
+                            size = 38.dp,
+                            iconSize = 18.dp
+                        )
                     }
                 }
             }
@@ -371,67 +376,45 @@ fun GalleryScreen(
                 )
             }
 
-            // Simple Google Photos / Google Files Filter Pills
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp)
-            ) {
-                val pills = listOf(
-                    Triple("PHOTOS", "All Photos", Icons.Default.Image),
-                    Triple("ALBUMS", "Albums", Icons.Default.PhotoAlbum),
-                    Triple("STARRED", "Starred", Icons.Default.Star),
-                    Triple("SAFE", "Safe Folder", Icons.Default.Lock),
-                    Triple("DEVICE", "Phone Gallery", Icons.Default.Folder)
-                )
-                items(pills.size) { index ->
-                    val (key, label, icon) = pills[index]
-                    val selected = activePill == key
-                    FilterChip(
-                        selected = selected,
-                        onClick = {
-                            activePill = key
-                            when (key) {
-                                "PHOTOS" -> {
-                                    gallery.setSourceTab(GallerySourceTab.WORKSPACE_ALBUMS)
-                                    gallery.selectAlbum(null)
-                                    gallery.setLayoutMode(GalleryLayoutMode.TIMELINE)
-                                    gallery.setMediaFilter(MediaFilterKind.ALL)
-                                }
-                                "ALBUMS" -> {
-                                    gallery.setSourceTab(GallerySourceTab.WORKSPACE_ALBUMS)
-                                    gallery.selectAlbum(null)
-                                    gallery.setLayoutMode(GalleryLayoutMode.ALBUMS)
-                                }
-                                "STARRED" -> {
-                                    gallery.setSourceTab(GallerySourceTab.WORKSPACE_ALBUMS)
-                                    gallery.selectAlbum(null)
-                                    gallery.setLayoutMode(GalleryLayoutMode.FAVORITES)
-                                }
-                                "SAFE" -> {
-                                    gallery.setSourceTab(GallerySourceTab.ENCRYPTED_LOCKER)
-                                }
-                                "DEVICE" -> {
-                                    gallery.setSourceTab(GallerySourceTab.DEVICE_MEDIA)
-                                }
-                            }
-                        },
-                        label = { Text(label, fontFamily = JakartaFontFamily, fontSize = 12.sp) },
-                        leadingIcon = {
-                            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        shape = RoundedCornerShape(50),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = scheme.primaryContainer,
-                            selectedLabelColor = scheme.onPrimaryContainer,
-                            selectedLeadingIconColor = scheme.onPrimaryContainer,
-                            containerColor = scheme.surface,
-                            labelColor = scheme.onSurfaceVariant
-                        )
-                    )
-                }
-            }
+            // Material 3 Expressive Connected Filter Group
+            M3EConnectedButtonGroup(
+                items = listOf(
+                    "PHOTOS" to "All",
+                    "ALBUMS" to "Albums",
+                    "STARRED" to "Starred",
+                    "SAFE" to "Safe",
+                    "DEVICE" to "Phone"
+                ),
+                selected = activePill,
+                onSelect = { key ->
+                    activePill = key
+                    when (key) {
+                        "PHOTOS" -> {
+                            gallery.setSourceTab(GallerySourceTab.WORKSPACE_ALBUMS)
+                            gallery.selectAlbum(null)
+                            gallery.setLayoutMode(GalleryLayoutMode.TIMELINE)
+                            gallery.setMediaFilter(MediaFilterKind.ALL)
+                        }
+                        "ALBUMS" -> {
+                            gallery.setSourceTab(GallerySourceTab.WORKSPACE_ALBUMS)
+                            gallery.selectAlbum(null)
+                            gallery.setLayoutMode(GalleryLayoutMode.ALBUMS)
+                        }
+                        "STARRED" -> {
+                            gallery.setSourceTab(GallerySourceTab.WORKSPACE_ALBUMS)
+                            gallery.selectAlbum(null)
+                            gallery.setLayoutMode(GalleryLayoutMode.FAVORITES)
+                        }
+                        "SAFE" -> {
+                            gallery.setSourceTab(GallerySourceTab.ENCRYPTED_LOCKER)
+                        }
+                        "DEVICE" -> {
+                            gallery.setSourceTab(GallerySourceTab.DEVICE_MEDIA)
+                        }
+                    }
+                },
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
 
             notice?.let { msg ->
                 Surface(
@@ -460,7 +443,7 @@ fun GalleryScreen(
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator()
+                    M3ELoadingIndicator()
                 }
             } else if (activePill == "ALBUMS" && proState.activeAlbum == null) {
                 LazyVerticalGrid(
@@ -553,13 +536,12 @@ fun GalleryScreen(
             }
         }
 
-        ExtendedFloatingActionButton(
+        M3EExtendedFab(
+            text = "Add Photos",
+            icon = Icons.Default.AddPhotoAlternate,
             onClick = { importMediaLauncher.launch(arrayOf("image/*", "video/*")) },
             containerColor = scheme.primary,
             contentColor = scheme.onPrimary,
-            shape = RoundedCornerShape(16.dp),
-            icon = { Icon(Icons.Default.AddPhotoAlternate, contentDescription = null) },
-            text = { Text("Add Photos", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold) },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
@@ -645,14 +627,11 @@ private fun CleanAlbumCard(
         value = album.coverItem?.let { gallery.loadMediaBitmap(it, fullRes = false)?.asImageBitmap() }
     }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = scheme.surface),
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, scheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
+    M3EGroupedCard(
+        position = M3EGroupPosition.SINGLE,
+        outerRadius = 20.dp,
+        containerColor = scheme.surface,
+        onClick = onClick
     ) {
         Column {
             Box(
@@ -897,7 +876,10 @@ private fun CleanPhotoLightbox(
                         }
                     }
                 } else {
-                    CircularProgressIndicator(color = Color.White)
+                    M3ELoadingIndicator(
+                        color = Color.White,
+                        containerColor = Color.White.copy(alpha = 0.14f)
+                    )
                 }
             }
 

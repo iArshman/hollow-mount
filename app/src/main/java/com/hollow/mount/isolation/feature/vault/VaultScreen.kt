@@ -72,11 +72,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.foundation.lazy.itemsIndexed
 import com.hollow.mount.isolation.data.entity.VaultFileItem
 import com.hollow.mount.isolation.ui.components.DecryptedPreviewDialog
 import com.hollow.mount.isolation.ui.components.VercelScreenTopBar
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
 import com.hollow.mount.isolation.util.formatBytes
+import com.hollow.mount.ui.m3e.M3EButton
+import com.hollow.mount.ui.m3e.M3EConnectedButtonGroup
+import com.hollow.mount.ui.m3e.M3EExtendedFab
+import com.hollow.mount.ui.m3e.M3EGroupPosition
+import com.hollow.mount.ui.m3e.M3EGroupedCard
+import com.hollow.mount.ui.m3e.M3ETonalIconButton
+import com.hollow.mount.ui.m3e.m3eGroupPosition
 import com.hollow.mount.ui.theme.JakartaFontFamily
 
 @Composable
@@ -131,11 +139,10 @@ fun VaultScreen(
         ) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = scheme.surface),
-                shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, scheme.outlineVariant),
+                shape = RoundedCornerShape(28.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
+                    .padding(horizontal = 6.dp)
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -223,24 +230,27 @@ fun VaultScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (onBack != null) {
-                            TextButton(
+                            M3EButton(
                                 onClick = onBack,
+                                containerColor = scheme.surfaceContainerHigh,
+                                contentColor = scheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Back", fontFamily = JakartaFontFamily)
+                                Text("Back", fontFamily = JakartaFontFamily, fontWeight = FontWeight.Medium)
                             }
                         }
 
-                        Button(
+                        M3EButton(
                             onClick = {
                                 if (!isPinSetup) {
                                     if (!isConfirmingPinStep) {
                                         if (enteredPin.length < 4) {
                                             pinError = "PIN must be at least 4 digits."
-                                            return@Button
+                                            return@M3EButton
                                         }
                                         isConfirmingPinStep = true
                                     } else {
@@ -248,7 +258,7 @@ fun VaultScreen(
                                             pinError = "PINs do not match. Try again."
                                             isConfirmingPinStep = false
                                             confirmPin = ""
-                                            return@Button
+                                            return@M3EButton
                                         }
                                         viewModel.setupNewPin(enteredPin)
                                     }
@@ -259,7 +269,6 @@ fun VaultScreen(
                                     }
                                 }
                             },
-                            shape = RoundedCornerShape(50),
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
@@ -344,35 +353,18 @@ fun VaultScreen(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Simple Filter Chips
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                listOf(
+            // Material 3 Expressive Connected Filter Group
+            M3EConnectedButtonGroup(
+                items = listOf(
                     "ALL" to "All (${vaultFiles.size})",
                     "IMAGES" to "Photos",
                     "TEXT" to "Notes & Docs"
-                ).forEach { (key, label) ->
-                    val isSelected = selectedTypeFilter == key
-                    item {
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { selectedTypeFilter = key },
-                            label = { Text(label, fontFamily = JakartaFontFamily, fontSize = 12.sp) },
-                            shape = RoundedCornerShape(50),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = scheme.primaryContainer,
-                                selectedLabelColor = scheme.onPrimaryContainer,
-                                containerColor = scheme.surface,
-                                labelColor = scheme.onSurfaceVariant
-                            )
-                        )
-                    }
-                }
-            }
+                ),
+                selected = selectedTypeFilter,
+                onSelect = { selectedTypeFilter = it }
+            )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             if (filteredFiles.isEmpty()) {
                 Box(
@@ -418,20 +410,22 @@ fun VaultScreen(
                 }
             } else {
                 LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                     contentPadding = PaddingValues(bottom = 96.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    items(filteredFiles, key = { it.id }) { fileItem ->
+                    itemsIndexed(filteredFiles, key = { _, item -> item.id }) { index, fileItem ->
                         VaultFileCard(
                             fileItem = fileItem,
+                            position = m3eGroupPosition(index, filteredFiles.size),
                             onPreview = { viewModel.decryptAndPreviewFile(fileItem) },
                             onDecryptToWorkspace = { viewModel.decryptVaultFileToWorkspace(fileItem) },
                             onExport = {
                                 exportTarget = fileItem
                                 exportLauncher.launch(fileItem.relativePath.substringAfterLast('/'))
                             },
-                            onDelete = { viewModel.deleteVaultFile(fileItem) }
+                            onDelete = { viewModel.deleteVaultFile(fileItem) },
+                            modifier = Modifier.animateItem()
                         )
                     }
                 }
@@ -439,7 +433,7 @@ fun VaultScreen(
             }
         }
 
-        // Clean Google Files Floating Action Buttons
+        // Material 3 Expressive Floating Action Buttons
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -447,23 +441,23 @@ fun VaultScreen(
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
         ) {
-            FloatingActionButton(
+            M3ETonalIconButton(
                 onClick = { showCreateDialog = true },
+                icon = Icons.Default.NoteAdd,
+                contentDescription = "New Note",
+                size = 52.dp,
+                iconSize = 22.dp,
                 containerColor = scheme.secondaryContainer,
                 contentColor = scheme.onSecondaryContainer,
-                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.testTag("fab_add_vault_file")
-            ) {
-                Icon(imageVector = Icons.Default.NoteAdd, contentDescription = "New Note")
-            }
+            )
 
-            ExtendedFloatingActionButton(
+            M3EExtendedFab(
+                text = "Add File",
+                icon = Icons.Default.Add,
                 onClick = { importLauncher.launch(arrayOf("*/*")) },
                 containerColor = scheme.primary,
                 contentColor = scheme.onPrimary,
-                shape = RoundedCornerShape(16.dp),
-                icon = { Icon(imageVector = Icons.Default.Add, contentDescription = null) },
-                text = { Text("Add File", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold) },
                 modifier = Modifier.testTag("fab_import_vault_file")
             )
         }
@@ -529,10 +523,12 @@ fun VaultScreen(
 @Composable
 fun VaultFileCard(
     fileItem: VaultFileItem,
+    position: M3EGroupPosition = M3EGroupPosition.SINGLE,
     onPreview: () -> Unit,
     onDecryptToWorkspace: () -> Unit,
     onExport: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
     var showMenu by remember { mutableStateOf(false) }
@@ -548,19 +544,15 @@ fun VaultFileCard(
 
     val fileName = fileItem.relativePath.substringAfterLast('/')
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = scheme.surface),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, scheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onPreview() }
-            .testTag("vault_item_${fileItem.id}")
+    M3EGroupedCard(
+        position = position,
+        onClick = onPreview,
+        containerColor = scheme.surface,
+        modifier = modifier.testTag("vault_item_${fileItem.id}")
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(14.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,

@@ -207,17 +207,17 @@ fun StatusBadge(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = color.copy(alpha = 0.12f),
-        shape = RoundedCornerShape(6.dp),
+        color = color.copy(alpha = 0.14f),
+        shape = CircleShape,
         modifier = modifier
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(5.dp)
+                    .size(5.5.dp)
                     .clip(CircleShape)
                     .background(color)
             )
@@ -226,7 +226,7 @@ fun StatusBadge(
                 text = text,
                 color = color,
                 fontSize = 10.5.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 fontFamily = JakartaFontFamily,
                 softWrap = false,
                 maxLines = 1
@@ -254,59 +254,12 @@ fun ProSegmentedTabRow(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        color = scheme.surface,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, scheme.outlineVariant),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            options.forEachIndexed { index, (label, icon) ->
-                val selected = selectedIndex == index
-                val bgColor = if (selected) scheme.primary else Color.Transparent
-                val contentColor = if (selected) scheme.onPrimary else scheme.onSurfaceVariant
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(bgColor)
-                        .clickable { onSelect(index) }
-                        .padding(vertical = 9.dp, horizontal = 8.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        if (icon != null) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = contentColor,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                        }
-                        Text(
-                            text = label,
-                            color = contentColor,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontFamily = JakartaFontFamily
-                        )
-                    }
-                }
-            }
-        }
-    }
+    com.hollow.mount.ui.m3e.M3EConnectedButtonGroup(
+        items = options.mapIndexed { idx, pair -> idx to pair.first },
+        selected = selectedIndex,
+        onSelect = onSelect,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -320,8 +273,8 @@ fun DecryptedPreviewDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(22.dp),
-        containerColor = scheme.surface,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = scheme.surfaceContainerHigh,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -330,7 +283,7 @@ fun DecryptedPreviewDialog(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(scheme.primaryContainer)
                 ) {
@@ -338,21 +291,21 @@ fun DecryptedPreviewDialog(
                         imageVector = Icons.Default.Lock,
                         contentDescription = null,
                         tint = scheme.onPrimaryContainer,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Column {
                     Text(
                         text = title.substringAfterLast('/'),
-                        fontSize = 15.sp,
+                        fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = JakartaFontFamily,
                         color = scheme.onSurface
                     )
                     Text(
                         text = "Safe Folder note",
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
@@ -368,7 +321,7 @@ fun DecryptedPreviewDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .background(scheme.surfaceContainerLow)
                         .padding(14.dp)
                 ) {
@@ -383,20 +336,15 @@ fun DecryptedPreviewDialog(
             }
         },
         confirmButton = {
-            Button(
+            com.hollow.mount.ui.m3e.M3EButton(
                 onClick = {
                     clipboard.setText(AnnotatedString(content))
                     onDismiss()
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = scheme.primary,
-                    contentColor = scheme.onPrimary
-                ),
-                shape = RoundedCornerShape(50)
+                }
             ) {
                 Icon(imageVector = Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Copy", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                Text("Copy", fontSize = 13.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
@@ -407,9 +355,7 @@ fun DecryptedPreviewDialog(
     )
 }
 
-/**
- * Compact 40dp Vercel-style monochrome search field replacing bulky 56dp Material OutlinedTextField.
- */
+/** Material 3 Expressive Full-Pill Search Bar delegate. */
 @Composable
 fun VercelSearchBar(
     value: String,
@@ -417,79 +363,15 @@ fun VercelSearchBar(
     placeholder: String,
     modifier: Modifier = Modifier
 ) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        color = scheme.surfaceContainerLow,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, scheme.outlineVariant),
-        modifier = modifier.height(40.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Search,
-                contentDescription = null,
-                tint = scheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Box(
-                contentAlignment = Alignment.CenterStart,
-                modifier = Modifier.weight(1f)
-            ) {
-                if (value.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        fontSize = 13.sp,
-                        color = scheme.onSurfaceVariant,
-                        fontFamily = JakartaFontFamily,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        color = scheme.onSurface,
-                        fontSize = 13.sp,
-                        fontFamily = JakartaFontFamily,
-                        fontWeight = FontWeight.Normal
-                    ),
-                    cursorBrush = SolidColor(scheme.primary),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            if (value.isNotEmpty()) {
-                Spacer(modifier = Modifier.width(4.dp))
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .clickable { onValueChange("") }
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Clear",
-                        tint = scheme.onSurfaceVariant,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-            }
-        }
-    }
+    com.hollow.mount.ui.m3e.M3ESearchBar(
+        value = value,
+        onValueChange = onValueChange,
+        placeholder = placeholder,
+        modifier = modifier
+    )
 }
 
-/**
- * Single dedicated Vercel-grade top app bar for standalone screens (Files, Settings, Terminal)
- * with status-bar inset support and crisp 0.5dp hairline divider — prevents double headers.
- */
+/** Material 3 Expressive standalone top bar delegate (zero double headers). */
 @Composable
 fun VercelScreenTopBar(
     title: String,
@@ -498,74 +380,12 @@ fun VercelScreenTopBar(
     backTestTag: String? = null,
     actions: @Composable () -> Unit = {}
 ) {
-    val scheme = MaterialTheme.colorScheme
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(scheme.background)
-            .statusBarsPadding()
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = 8.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
-            ) {
-                if (onBack != null) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .then(if (backTestTag != null) Modifier.testTag(backTestTag) else Modifier)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = scheme.onBackground,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                } else {
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.25).sp,
-                        color = scheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontFamily = JakartaFontFamily
-                    )
-                    if (!subtitle.isNullOrBlank()) {
-                        Text(
-                            text = subtitle,
-                            fontSize = 11.sp,
-                            color = scheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontFamily = JakartaFontFamily
-                        )
-                    }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                actions()
-            }
-        }
-        HorizontalDivider(
-            thickness = 0.5.dp,
-            color = scheme.outlineVariant.copy(alpha = 0.7f)
-        )
-    }
+    com.hollow.mount.ui.m3e.M3ETopAppBar(
+        title = title,
+        subtitle = subtitle,
+        onBack = onBack,
+        backTestTag = backTestTag,
+        actions = { actions() }
+    )
 }
 

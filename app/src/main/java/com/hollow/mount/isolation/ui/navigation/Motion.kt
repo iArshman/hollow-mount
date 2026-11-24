@@ -2,52 +2,73 @@ package com.hollow.mount.isolation.ui.navigation
 
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.ui.unit.IntOffset
 
-/** All screen transitions used in the app (Material "emphasized" easing, 400ms in / 200ms out). */
+/**
+ * Material 3 Expressive (M3E) Spring-Driven Screen Transitions.
+ * Replaces rigid duration curves with natural, responsive 120Hz spring physics.
+ */
 object Motion {
-    private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
-    private val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
-    private const val ENTER_MS = 400
-    private const val EXIT_MS = 200
+    private val spatialSlideSpec = spring<IntOffset>(
+        dampingRatio = 0.84f,
+        stiffness = 420f
+    )
+    private val spatialScaleSpec = spring<Float>(
+        dampingRatio = 0.78f,
+        stiffness = 380f
+    )
+    private val effectsFadeInSpec = spring<Float>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 700f
+    )
+    private val effectsFadeOutSpec = spring<Float>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 1100f
+    )
 
-    // Push/pop inside a flow (shared-axis X, 1/4 width slide)
+    // Push/pop inside a flow (expressive spring shared-axis X)
     fun sharedAxisEnter(forward: Boolean): EnterTransition =
-        slideInHorizontally(tween(ENTER_MS, easing = EmphasizedDecelerate)) { w -> if (forward) w / 4 else -w / 4 } +
-                fadeIn(tween(ENTER_MS / 2, delayMillis = ENTER_MS / 8))
+        slideInHorizontally(spatialSlideSpec) { w -> if (forward) w / 5 else -w / 5 } +
+            fadeIn(effectsFadeInSpec) +
+            scaleIn(initialScale = 0.97f, animationSpec = spatialScaleSpec)
 
     fun sharedAxisExit(forward: Boolean): ExitTransition =
-        slideOutHorizontally(tween(EXIT_MS, easing = EmphasizedAccelerate)) { w -> if (forward) -w / 4 else w / 4 } +
-                fadeOut(tween(EXIT_MS))
+        slideOutHorizontally(spatialSlideSpec) { w -> if (forward) -w / 6 else w / 6 } +
+            fadeOut(effectsFadeOutSpec) +
+            scaleOut(targetScale = 0.97f, animationSpec = spatialScaleSpec)
 
-    // Fade-through (scale 0.94)
+    // Fade-through (expressive spring scale 0.94 -> 1.0)
     fun fadeThroughEnter(): EnterTransition =
-        fadeIn(tween(ENTER_MS / 2, delayMillis = EXIT_MS / 2)) +
-                scaleIn(initialScale = 0.94f, animationSpec = tween(ENTER_MS, easing = EmphasizedDecelerate))
+        fadeIn(effectsFadeInSpec) +
+            scaleIn(initialScale = 0.94f, animationSpec = spatialScaleSpec)
 
     fun fadeThroughExit(): ExitTransition =
-        fadeOut(tween(EXIT_MS / 2))
+        fadeOut(effectsFadeOutSpec) +
+            scaleOut(targetScale = 0.96f, animationSpec = spatialScaleSpec)
 
-    // Bottom-tab peer switch (full-width slide + fade)
+    // Tab peer switch
     fun tabEnter(forward: Boolean): EnterTransition =
-        slideInHorizontally(tween(ENTER_MS, easing = EmphasizedDecelerate)) { w -> if (forward) w else -w } +
-                fadeIn(tween(ENTER_MS / 2))
+        slideInHorizontally(spatialSlideSpec) { w -> if (forward) w / 3 else -w / 3 } +
+            fadeIn(effectsFadeInSpec)
 
     fun tabExit(forward: Boolean): ExitTransition =
-        slideOutHorizontally(tween(ENTER_MS, easing = EmphasizedDecelerate)) { w -> if (forward) -w else w } +
-                fadeOut(tween(ENTER_MS / 2))
+        slideOutHorizontally(spatialSlideSpec) { w -> if (forward) -w / 3 else w / 3 } +
+            fadeOut(effectsFadeOutSpec)
 
-    // Preview / viewer (scale from 0.86)
+    // Preview / viewer (expressive spring bloom)
     fun previewEnter(): EnterTransition =
-        fadeIn(tween(ENTER_MS / 2)) + scaleIn(initialScale = 0.86f, animationSpec = tween(ENTER_MS, easing = EmphasizedDecelerate))
+        fadeIn(effectsFadeInSpec) +
+            scaleIn(initialScale = 0.88f, animationSpec = spatialScaleSpec)
 
     fun previewExit(): ExitTransition =
-        fadeOut(tween(EXIT_MS)) + scaleOut(targetScale = 0.92f, animationSpec = tween(EXIT_MS, easing = EmphasizedAccelerate))
+        fadeOut(effectsFadeOutSpec) +
+            scaleOut(targetScale = 0.92f, animationSpec = spatialScaleSpec)
 }

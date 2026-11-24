@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,8 +78,15 @@ import com.hollow.mount.isolation.model.IsolationMode
 import com.hollow.mount.isolation.pkg.InstalledAppInfo
 import com.hollow.mount.isolation.ui.components.ModeBadge
 import com.hollow.mount.isolation.ui.components.StatusBadge
-import com.hollow.mount.isolation.ui.components.VercelSearchBar
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
+import com.hollow.mount.ui.m3e.M3EButton
+import com.hollow.mount.ui.m3e.M3EConnectedButtonGroup
+import com.hollow.mount.ui.m3e.M3EGroupPosition
+import com.hollow.mount.ui.m3e.M3EGroupedCard
+import com.hollow.mount.ui.m3e.M3ESearchBar
+import com.hollow.mount.ui.m3e.M3ESectionHeader
+import com.hollow.mount.ui.m3e.M3ETonalIconButton
+import com.hollow.mount.ui.m3e.m3eGroupPosition
 import com.hollow.mount.ui.theme.JakartaFontFamily
 import com.hollow.mount.ui.theme.JetBrainsMonoFontFamily
 
@@ -131,125 +139,102 @@ fun AppsScreen(
                 .fillMaxSize()
                 .padding(horizontal = 16.dp)
         ) {
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // 1. Prominent Files & Vault Entry Card (on main Dashboard) OR Select Apps Header
+            // 1. Material 3 Expressive Hero Files & Vault Card OR Select Apps Header
             if (!isSelectAppsMode) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = scheme.surface),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, scheme.outlineVariant),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onNavigateToFiles?.invoke() }
-                        .testTag("btn_files_header")
+                M3EGroupedCard(
+                    position = M3EGroupPosition.SINGLE,
+                    onClick = { onNavigateToFiles?.invoke() },
+                    containerColor = scheme.primaryContainer,
+                    outerRadius = 24.dp,
+                    modifier = Modifier.testTag("btn_files_header")
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(scheme.primaryContainer)
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(scheme.primary)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Folder,
                                 contentDescription = null,
-                                tint = scheme.onPrimaryContainer,
-                                modifier = Modifier.size(19.dp)
+                                tint = scheme.onPrimary,
+                                modifier = Modifier.size(21.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Files & Vault",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = (-0.2).sp,
-                                color = scheme.onSurface,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.25).sp,
+                                color = scheme.onPrimaryContainer,
                                 fontFamily = JakartaFontFamily
                             )
                             Text(
                                 text = "Hollow Drive • Browse, import & export",
-                                fontSize = 11.5.sp,
-                                color = scheme.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                color = scheme.onPrimaryContainer.copy(alpha = 0.78f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 fontFamily = JakartaFontFamily
                             )
                         }
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = "Open Files",
-                            tint = scheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Compact Section Row: ISOLATED APPS + Add App action
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "ISOLATED APPS",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.8.sp,
-                            color = scheme.onSurfaceVariant,
-                            fontFamily = JakartaFontFamily
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(scheme.surfaceContainerHigh)
-                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(scheme.onPrimaryContainer.copy(alpha = 0.12f))
                         ) {
-                            Text(
-                                text = "$protectedAppsCount",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = scheme.onSurface,
-                                fontFamily = JetBrainsMonoFontFamily
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = "Open Files",
+                                tint = scheme.onPrimaryContainer,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-
-                    Button(
-                        onClick = { viewModel.setFilter(AppListFilter.USER_APPS) },
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .height(32.dp)
-                            .testTag("btn_add_apps_search_row")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Add App",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = JakartaFontFamily
-                        )
-                    }
                 }
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                // Expressive Section Row: Isolated Apps + Morphing Pill Add Button
+                M3ESectionHeader(
+                    title = "Isolated Apps",
+                    countBadge = "$protectedAppsCount",
+                    trailing = {
+                        M3EButton(
+                            onClick = { viewModel.setFilter(AppListFilter.USER_APPS) },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .testTag("btn_add_apps_search_row")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Add App",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = JakartaFontFamily
+                            )
+                        }
+                    }
+                )
             } else {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -260,33 +245,29 @@ fun AppsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f)
                     ) {
-                        IconButton(
+                        M3ETonalIconButton(
                             onClick = {
                                 viewModel.setFilter(AppListFilter.ISOLATED_ONLY)
                                 viewModel.setSearchQuery("")
                             },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back",
-                                tint = scheme.onBackground,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(4.dp))
+                            icon = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            size = 38.dp,
+                            iconSize = 18.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Select Apps",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = (-0.2).sp,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.25).sp,
                                 fontFamily = JakartaFontFamily,
                                 color = scheme.onBackground
                             )
                             Text(
-                                text = "Toggle apps to redirect storage into Hollow Drive",
-                                fontSize = 11.sp,
+                                text = "Toggle apps to isolate into Hollow Drive",
+                                fontSize = 11.5.sp,
                                 color = scheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -295,26 +276,25 @@ fun AppsScreen(
                         }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    Button(
+                    M3EButton(
                         onClick = {
                             viewModel.setFilter(AppListFilter.ISOLATED_ONLY)
                             viewModel.setSearchQuery("")
                         },
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
                         modifier = Modifier
-                            .height(32.dp)
+                            .height(36.dp)
                             .testTag("btn_done_isolate_select")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Check,
                             contentDescription = null,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "Done",
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             fontFamily = JakartaFontFamily
                         )
@@ -322,10 +302,10 @@ fun AppsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // 2. Compact 40dp Vercel Search Bar
-            VercelSearchBar(
+            // 2. Material 3 Expressive Full-Pill Search Bar
+            M3ESearchBar(
                 value = searchQuery,
                 onValueChange = { viewModel.setSearchQuery(it) },
                 placeholder = if (isSelectAppsMode) "Search installed apps..." else "Filter isolated apps...",
@@ -336,47 +316,19 @@ fun AppsScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 3. Compact Monochrome Filter Pills
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                val tabs = listOf(
-                    AppListFilter.ISOLATED_ONLY to "Isolated ($protectedAppsCount)",
-                    AppListFilter.USER_APPS to "Downloaded",
+            // 3. Material 3 Expressive Connected Button Group
+            M3EConnectedButtonGroup(
+                items = listOf(
+                    AppListFilter.ISOLATED_ONLY to "Isolated",
+                    AppListFilter.USER_APPS to "Apps",
                     AppListFilter.SYSTEM_APPS to "System",
-                    AppListFilter.ALL to "All (${allInstalledApps.size})"
-                )
-                items(tabs) { (filterType, label) ->
-                    val selected = activeFilter == filterType
-                    androidx.compose.material3.Surface(
-                        color = if (selected) scheme.primary else scheme.surface,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) scheme.primary else scheme.outlineVariant
-                        ),
-                        modifier = Modifier
-                            .height(30.dp)
-                            .clickable { viewModel.setFilter(filterType) }
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 11.dp)
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,
-                                fontFamily = JakartaFontFamily
-                            )
-                        }
-                    }
-                }
-            }
+                    AppListFilter.ALL to "All"
+                ),
+                selected = activeFilter,
+                onSelect = { viewModel.setFilter(it) }
+            )
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             if (filteredApps.isEmpty()) {
                 Box(
@@ -392,49 +344,48 @@ fun AppsScreen(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(scheme.surfaceContainerHigh)
+                                .size(60.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.primaryContainer)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Shield,
                                 contentDescription = null,
-                                tint = scheme.onSurface,
-                                modifier = Modifier.size(24.dp)
+                                tint = scheme.onPrimaryContainer,
+                                modifier = Modifier.size(28.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
                         Text(
                             text = if (activeFilter == AppListFilter.ISOLATED_ONLY) {
                                 "No isolated apps yet"
                             } else {
                                 "No matching apps"
                             },
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
                             fontFamily = JakartaFontFamily,
                             color = scheme.onSurface
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "Add apps to redirect their storage and gallery access into Hollow Drive.",
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             color = scheme.onSurfaceVariant,
                             fontFamily = JakartaFontFamily
                         )
                         if (!isSelectAppsMode) {
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Button(
+                            Spacer(modifier = Modifier.height(16.dp))
+                            M3EButton(
                                 onClick = { viewModel.setFilter(AppListFilter.USER_APPS) },
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                                 modifier = Modifier.testTag("btn_add_apps_empty")
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Add Apps",
-                                    fontSize = 12.5.sp,
+                                    fontSize = 13.sp,
                                     fontFamily = JakartaFontFamily,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -444,15 +395,20 @@ fun AppsScreen(
                 }
             } else {
                 LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                     contentPadding = PaddingValues(bottom = 24.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    items(filteredApps, key = { it.packageName }) { appInfo ->
+                    itemsIndexed(
+                        items = filteredApps,
+                        key = { _, app -> app.packageName }
+                    ) { index, appInfo ->
                         AppItemCard(
                             appInfo = appInfo,
+                            position = m3eGroupPosition(index, filteredApps.size),
                             onToggleIsolation = { enable -> viewModel.toggleAppIsolation(appInfo, enable) },
-                            onClick = { viewModel.selectAppForDetail(appInfo) }
+                            onClick = { viewModel.selectAppForDetail(appInfo) },
+                            modifier = Modifier.animateItem()
                         )
                     }
                 }
@@ -466,8 +422,8 @@ fun AppsScreen(
         ModalBottomSheet(
             onDismissRequest = { viewModel.selectAppForDetail(null) },
             sheetState = detailSheetState,
-            containerColor = scheme.surface,
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            containerColor = scheme.surfaceContainer,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
             AppIsolationDetailContent(
                 appInfo = appInfo,
@@ -482,24 +438,17 @@ fun AppsScreen(
 @Composable
 fun AppItemCard(
     appInfo: InstalledAppInfo,
+    position: M3EGroupPosition = M3EGroupPosition.SINGLE,
     onToggleIsolation: (Boolean) -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = if (appInfo.isIsolated) scheme.surfaceContainer else scheme.surface
-        ),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(
-            1.dp,
-            if (appInfo.isIsolated) scheme.outline.copy(alpha = 0.65f) else scheme.outlineVariant
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
-            .testTag("app_item_${appInfo.packageName.replace('.', '_')}")
+    M3EGroupedCard(
+        position = position,
+        onClick = onClick,
+        containerColor = if (appInfo.isIsolated) scheme.surfaceContainerHigh else scheme.surface,
+        modifier = modifier.testTag("app_item_${appInfo.packageName.replace('.', '_')}")
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

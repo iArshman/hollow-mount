@@ -11,7 +11,9 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import android.graphics.drawable.ColorDrawable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -143,15 +145,15 @@ private val IsoVaultAmoledDarkScheme = darkColorScheme(
 )
 
 // ============================================================================
-// Vercel-Inspired Sharp-Modern Shapes: 6 · 8 · 12 · 16 · 24 dp
+// Material 3 Expressive Shapes: 8 · 12 · 20 · 24 · 28 dp
 // ============================================================================
 
 val IsoVaultProShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(12.dp),
-    large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(24.dp)
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
@@ -164,7 +166,26 @@ fun IsoVaultTheme(
     val context = LocalContext.current
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            if (darkTheme) {
+                val baseDynamic = dynamicDarkColorScheme(context)
+                if (darkSurface == DarkThemeSurface.AMOLED) {
+                    // Dynamic Material You accents on pure #000000 AMOLED screen background
+                    baseDynamic.copy(
+                        background = Color(0xFF000000),
+                        surfaceContainerLowest = Color(0xFF000000),
+                        surface = Color(0xFF121215),
+                        surfaceContainerLow = Color(0xFF101013),
+                        surfaceContainer = Color(0xFF18181C),
+                        surfaceContainerHigh = Color(0xFF212126),
+                        surfaceContainerHighest = Color(0xFF2B2B31)
+                    )
+                } else {
+                    // Dynamic Material You on Standard non-AMOLED Play Store dark surface
+                    baseDynamic
+                }
+            } else {
+                dynamicLightColorScheme(context)
+            }
         }
         darkTheme && darkSurface == DarkThemeSurface.AMOLED -> IsoVaultAmoledDarkScheme
         darkTheme -> IsoVaultNormalDarkScheme
@@ -179,6 +200,7 @@ fun IsoVaultTheme(
                 val controller = WindowCompat.getInsetsController(window, view)
                 controller.isAppearanceLightStatusBars = !darkTheme
                 controller.isAppearanceLightNavigationBars = !darkTheme
+                window.setBackgroundDrawable(ColorDrawable(colorScheme.background.toArgb()))
                 window.statusBarColor = android.graphics.Color.TRANSPARENT
                 window.navigationBarColor = android.graphics.Color.TRANSPARENT
             }

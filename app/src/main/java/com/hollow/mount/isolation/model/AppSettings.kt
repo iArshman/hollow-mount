@@ -4,7 +4,7 @@ import android.content.Context
 
 /** Monochromatic dark background surface preset: Standard Play-Store charcoal vs true AMOLED black. */
 enum class DarkThemeSurface(val title: String, val subtitle: String) {
-    NORMAL_DARK("Standard Dark", "Neutral charcoal (#121316) for LCD & everyday clarity"),
+    NORMAL_DARK("Standard Dark", "Play Store neutral grey (#1F1F1F) for LCD & everyday clarity"),
     AMOLED("AMOLED Black", "True pitch black (#000000) for OLED displays");
 
     companion object {

@@ -66,6 +66,8 @@ import com.hollow.mount.isolation.feature.terminal.MountTerminalScreen
 import com.hollow.mount.isolation.ui.components.HollowDynamicEmblem
 import com.hollow.mount.isolation.ui.navigation.Motion
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
+import com.hollow.mount.ui.m3e.M3EButton
+import com.hollow.mount.ui.m3e.M3ETonalIconButton
 import com.hollow.mount.ui.theme.IsoVaultTheme
 import com.hollow.mount.ui.theme.JakartaFontFamily
 
@@ -140,9 +142,8 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                     .padding(horizontal = 24.dp)
             ) {
                 Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = scheme.surface),
-                    border = BorderStroke(1.dp, scheme.outlineVariant),
+                    shape = RoundedCornerShape(28.dp),
+                    colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainer),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -154,20 +155,20 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                     ) {
                         HollowDynamicEmblem(
                             iconTheme = com.hollow.mount.isolation.model.HollowIconTheme.OBSIDIAN_MINIMAL,
-                            size = 44.dp
+                            size = 48.dp
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
                             text = "Hollow Mount Locked",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.25).sp,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.3).sp,
                             fontFamily = JakartaFontFamily,
                             color = scheme.onSurface
                         )
                         Text(
                             text = "Enter your PIN or password to continue",
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             fontFamily = JakartaFontFamily,
                             color = scheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 4.dp, bottom = 18.dp)
@@ -181,7 +182,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                             label = { Text("PIN / Password", fontSize = 12.sp, fontFamily = JakartaFontFamily) },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("input_app_unlock_pin")
@@ -195,8 +196,8 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                                 modifier = Modifier.padding(top = 8.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Button(
+                        Spacer(modifier = Modifier.height(18.dp))
+                        M3EButton(
                             onClick = {
                                 if (com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.verifyAndUnlockApp(context, unlockInput)) {
                                     isUnlocked = true
@@ -206,15 +207,14 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                                     unlockError = "Incorrect App Lock PIN or password"
                                 }
                             },
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(44.dp)
+                                .height(48.dp)
                                 .testTag("btn_app_unlock")
                         ) {
                             Text(
                                 text = "Unlock",
-                                fontSize = 13.sp,
+                                fontSize = 14.sp,
                                 fontFamily = JakartaFontFamily,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -240,100 +240,78 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
         contentWindowInsets = WindowInsets.navigationBars,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            // Dedicated single header ONLY on Dashboard; Files, Settings & Mount Terminal render their own headers
+            // Dedicated Material 3 Expressive header ONLY on Dashboard; Files, Settings & Terminal render their own M3ETopAppBar
             if (currentScreen == NavDestination.APPS) {
-                Column(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(scheme.background)
                         .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        HollowDynamicEmblem(
+                            iconTheme = com.hollow.mount.isolation.model.HollowIconTheme.OBSIDIAN_MINIMAL,
+                            size = 30.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Hollow Mount",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.35).sp,
+                            fontFamily = JakartaFontFamily,
+                            color = scheme.onBackground
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .padding(horizontal = 16.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            HollowDynamicEmblem(
-                                iconTheme = com.hollow.mount.isolation.model.HollowIconTheme.OBSIDIAN_MINIMAL,
-                                size = 26.dp
-                            )
-                            Spacer(modifier = Modifier.width(9.dp))
-                            Text(
-                                text = "Hollow Mount",
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = (-0.3).sp,
-                                fontFamily = JakartaFontFamily,
-                                color = scheme.onBackground
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (encryptedVaultState.hasValidVault) {
-                                val isMounted = encryptedVaultState.isMounted
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (isMounted) scheme.primaryContainer else scheme.errorContainer,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isMounted) scheme.outlineVariant else scheme.error.copy(alpha = 0.45f)
-                                    ),
-                                    modifier = Modifier
-                                        .padding(end = 4.dp)
-                                        .clickable {
-                                            if (isMounted) {
-                                                viewModel.lockEncryptedContainer(requirePinNextUnlock = false)
-                                            } else {
-                                                viewModel.unlockEncryptedContainerQuick(
-                                                    onNeedsPassphrase = { showVaultUnlockDialog = true }
-                                                )
-                                            }
-                                        }
-                                        .testTag("btn_top_vault_lock_toggle")
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isMounted) Icons.Default.Shield else Icons.Default.Lock,
-                                            contentDescription = if (isMounted) "Lock encrypted vault" else "Unlock encrypted vault",
-                                            tint = if (isMounted) scheme.onPrimaryContainer else scheme.onErrorContainer,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Text(
-                                            text = if (isMounted) "Lock" else "Unlock",
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            fontFamily = JakartaFontFamily,
-                                            color = if (isMounted) scheme.onPrimaryContainer else scheme.onErrorContainer
+                        if (encryptedVaultState.hasValidVault) {
+                            val isMounted = encryptedVaultState.isMounted
+                            M3EButton(
+                                onClick = {
+                                    if (isMounted) {
+                                        viewModel.lockEncryptedContainer(requirePinNextUnlock = false)
+                                    } else {
+                                        viewModel.unlockEncryptedContainerQuick(
+                                            onNeedsPassphrase = { showVaultUnlockDialog = true }
                                         )
                                     }
-                                }
-                            }
-                            IconButton(
-                                onClick = { currentScreen = NavDestination.SETTINGS },
+                                },
+                                containerColor = if (isMounted) scheme.primaryContainer else scheme.errorContainer,
+                                contentColor = if (isMounted) scheme.onPrimaryContainer else scheme.onErrorContainer,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 7.dp),
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .testTag("btn_top_settings")
+                                    .height(36.dp)
+                                    .testTag("btn_top_vault_lock_toggle")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Settings,
-                                    contentDescription = "Settings",
-                                    tint = scheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
+                                    imageVector = if (isMounted) Icons.Default.Shield else Icons.Default.Lock,
+                                    contentDescription = if (isMounted) "Lock encrypted vault" else "Unlock encrypted vault",
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = if (isMounted) "Lock" else "Unlock",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = JakartaFontFamily
                                 )
                             }
                         }
+                        M3ETonalIconButton(
+                            onClick = { currentScreen = NavDestination.SETTINGS },
+                            icon = Icons.Default.Settings,
+                            contentDescription = "Settings",
+                            size = 40.dp,
+                            iconSize = 19.dp,
+                            modifier = Modifier.testTag("btn_top_settings")
+                        )
                     }
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = scheme.outlineVariant.copy(alpha = 0.7f)
-                    )
                 }
             }
         }
@@ -341,12 +319,14 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(scheme.background)
                 .padding(innerPadding)
         ) {
             AnimatedContent(
                 targetState = currentScreen,
                 transitionSpec = {
-                    Motion.fadeThroughEnter().togetherWith(Motion.fadeThroughExit())
+                    val forward = targetState.ordinal >= initialState.ordinal
+                    Motion.sharedAxisEnter(forward).togetherWith(Motion.sharedAxisExit(forward))
                 },
                 label = "nav_animated_content"
             ) { screen ->

@@ -56,6 +56,12 @@ import com.hollow.mount.isolation.model.AppSettings
 import com.hollow.mount.isolation.model.EncryptedVaultUnlockMode
 import com.hollow.mount.isolation.mount.EncryptedVaultManager
 import com.hollow.mount.isolation.mount.EncryptedVaultState
+import com.hollow.mount.ui.m3e.M3EButton
+import com.hollow.mount.ui.m3e.M3EGroupPosition
+import com.hollow.mount.ui.m3e.M3EGroupedCard
+import com.hollow.mount.ui.m3e.M3ELoadingIndicator
+import com.hollow.mount.ui.m3e.M3ESectionHeader
+import com.hollow.mount.ui.m3e.M3ETonalIconButton
 import com.hollow.mount.ui.theme.JakartaFontFamily
 import java.util.Locale
 
@@ -85,22 +91,18 @@ fun EncryptedVaultManagementCards(
     }
 
     // 1. Live Status & Primary Lock/Unlock Hero Card
-    Card(
-        colors = CardDefaults.cardColors(containerColor = scheme.surface),
-        shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(
-            width = 1.dp,
-            color = when {
-                vaultState.isMounted -> scheme.primary.copy(alpha = 0.55f)
-                vaultState.isEnabledInSettings -> scheme.tertiary.copy(alpha = 0.55f)
-                else -> scheme.outlineVariant
-            }
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("card_encrypted_vault_status")
+    M3EGroupedCard(
+        position = M3EGroupPosition.SINGLE,
+        outerRadius = 24.dp,
+        containerColor = scheme.surface,
+        borderColor = when {
+            vaultState.isMounted -> scheme.primary.copy(alpha = 0.55f)
+            vaultState.isEnabledInSettings -> scheme.tertiary.copy(alpha = 0.55f)
+            else -> scheme.outlineVariant.copy(alpha = 0.5f)
+        },
+        modifier = Modifier.testTag("card_encrypted_vault_status")
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(18.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -152,9 +154,9 @@ fun EncryptedVaultManagementCards(
                 }
 
                 if (vaultState.isBusy) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(22.dp)
+                    M3ELoadingIndicator(
+                        size = 34.dp,
+                        contained = true
                     )
                 }
             }
@@ -196,10 +198,10 @@ fun EncryptedVaultManagementCards(
 
             when {
                 !vaultState.hasValidVault -> {
-                    Button(
+                    M3EButton(
                         onClick = { showCreateDialog = true },
                         enabled = !vaultState.isBusy,
-                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("btn_enable_dmcrypt_vault")
@@ -220,14 +222,11 @@ fun EncryptedVaultManagementCards(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Button(
+                        M3EButton(
                             onClick = { viewModel.lockEncryptedContainer(requirePinNextUnlock = false) },
                             enabled = !vaultState.isBusy,
-                            shape = RoundedCornerShape(50),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = scheme.errorContainer,
-                                contentColor = scheme.onErrorContainer
-                            ),
+                            containerColor = scheme.errorContainer,
+                            contentColor = scheme.onErrorContainer,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("btn_lock_vault_now")
@@ -236,10 +235,11 @@ fun EncryptedVaultManagementCards(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Lock Now", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                         }
-                        OutlinedButton(
+                        M3EButton(
                             onClick = { viewModel.lockEncryptedContainer(requirePinNextUnlock = true) },
                             enabled = !vaultState.isBusy,
-                            shape = RoundedCornerShape(50),
+                            containerColor = scheme.surfaceContainerHigh,
+                            contentColor = scheme.onSurface,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("btn_lock_vault_require_pin")
@@ -252,9 +252,10 @@ fun EncryptedVaultManagementCards(
                 else -> {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Button(
+                        M3EButton(
                             onClick = {
                                 if (vaultState.requiresRebootPin || vaultState.isRecoveryAvailable ||
                                     vaultState.unlockMode == EncryptedVaultUnlockMode.MANUAL_PIN_SESSION
@@ -265,7 +266,6 @@ fun EncryptedVaultManagementCards(
                                 }
                             },
                             enabled = !vaultState.isBusy,
-                            shape = RoundedCornerShape(50),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("btn_unlock_vault_now")
@@ -281,14 +281,13 @@ fun EncryptedVaultManagementCards(
                                 fontSize = 13.sp
                             )
                         }
-                        OutlinedButton(
-                            onClick = { viewModel.refreshEncryptedVaultState() },
-                            enabled = !vaultState.isBusy,
-                            shape = RoundedCornerShape(50),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh status", modifier = Modifier.size(16.dp))
-                        }
+                        M3ETonalIconButton(
+                            onClick = { if (!vaultState.isBusy) viewModel.refreshEncryptedVaultState() },
+                            icon = Icons.Default.Refresh,
+                            contentDescription = "Refresh status",
+                            size = 42.dp,
+                            iconSize = 18.dp
+                        )
                     }
                 }
             }
@@ -298,20 +297,14 @@ fun EncryptedVaultManagementCards(
     Spacer(modifier = Modifier.height(12.dp))
 
     // 2. Unlock Mode Selector (Mode C: Auto-Unlock on App Open vs Manual / PIN Session)
-    Card(
-        colors = CardDefaults.cardColors(containerColor = scheme.surface),
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, scheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+    M3EGroupedCard(
+        position = M3EGroupPosition.SINGLE,
+        outerRadius = 24.dp,
+        containerColor = scheme.surface
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = "Unlock Policy",
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                fontFamily = JakartaFontFamily,
-                color = scheme.onSurface
-            )
+            M3ESectionHeader(title = "Unlock Policy")
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Reboot lock is always enforced: after any device reboot, PIN / manual unlock is required once.",
                 fontSize = 11.sp,
@@ -364,23 +357,16 @@ fun EncryptedVaultManagementCards(
     Spacer(modifier = Modifier.height(12.dp))
 
     // 3. Architecture & Recovery Guarantees Card
-    Card(
-        colors = CardDefaults.cardColors(containerColor = scheme.surface),
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, scheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+    M3EGroupedCard(
+        position = M3EGroupPosition.SINGLE,
+        outerRadius = 24.dp,
+        containerColor = scheme.surface
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(16.dp)
         ) {
-            Text(
-                text = "Security Guarantees",
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                fontFamily = JakartaFontFamily,
-                color = scheme.onSurface
-            )
+            M3ESectionHeader(title = "Security Guarantees")
             SecurityBullet("Whole /data/local/${settings.customDriveName} (Hollow Drive + Separate Drives) lives inside a single 32 GB sparse AES-256-XTS kernel dm-crypt image.")
             SecurityBullet("Zero plaintext ever touches flash — no file shred or delete-rewrite required; locking wipes the key from kernel RAM and seals the mountpoint (chmod 0000).")
             SecurityBullet("Auto-locks automatically when all isolated apps are disabled, and always locks across reboots or crashes.")
@@ -390,43 +376,36 @@ fun EncryptedVaultManagementCards(
 
     if (vaultState.hasValidVault) {
         Spacer(modifier = Modifier.height(12.dp))
-        Card(
-            colors = CardDefaults.cardColors(containerColor = scheme.surface),
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, scheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth()
+        M3EGroupedCard(
+            position = M3EGroupPosition.SINGLE,
+            outerRadius = 24.dp,
+            containerColor = scheme.surface
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "Container Maintenance",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    fontFamily = JakartaFontFamily,
-                    color = scheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
+                M3ESectionHeader(title = "Container Maintenance")
+                Spacer(modifier = Modifier.height(12.dp))
+                M3EButton(
                     onClick = { showRotateDialog = true },
                     enabled = !vaultState.isBusy,
-                    shape = RoundedCornerShape(50),
+                    containerColor = scheme.surfaceContainerHigh,
+                    contentColor = scheme.onSurface,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("btn_change_recovery_passphrase")
                 ) {
-                    Text("Change Recovery Passphrase", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    Text("Change Recovery Passphrase", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
+                M3EButton(
                     onClick = { showDisableDialog = true },
                     enabled = !vaultState.isBusy,
-                    shape = RoundedCornerShape(50),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
-                    border = BorderStroke(1.dp, scheme.error.copy(alpha = 0.5f)),
+                    containerColor = scheme.errorContainer,
+                    contentColor = scheme.onErrorContainer,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("btn_disable_encrypted_container")
                 ) {
-                    Text("Disable & Extract to Plain Storage", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    Text("Disable & Extract to Plain Storage", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                 }
             }
         }
