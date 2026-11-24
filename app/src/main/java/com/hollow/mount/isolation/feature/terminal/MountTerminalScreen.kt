@@ -50,15 +50,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hollow.mount.isolation.ui.components.ProSegmentedTabRow
 import com.hollow.mount.isolation.ui.components.StatusBadge
+import com.hollow.mount.isolation.ui.components.VercelScreenTopBar
 import com.hollow.mount.isolation.feature.settings.SettingsViewModel
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
-import com.hollow.mount.ui.theme.FrauncesFontFamily
 import com.hollow.mount.ui.theme.JakartaFontFamily
 import com.hollow.mount.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
 fun MountTerminalScreen(
-    viewModel: SettingsViewModel = viewModel(factory = AppViewModelProvider.Factory)
+    viewModel: SettingsViewModel = viewModel(factory = AppViewModelProvider.Factory),
+    onBack: () -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
     val terminalLogs by viewModel.terminalLogs.collectAsState()
@@ -78,37 +79,28 @@ fun MountTerminalScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp)
             .testTag("mount_terminal_screen")
     ) {
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column {
-                Text(
-                    text = "System & Mount Terminal",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp,
-                    fontFamily = FrauncesFontFamily,
-                    color = scheme.onBackground
-                )
-                Text(
-                    text = "Namespace diagnostics, Magisk/KSU boot script & active mounts",
-                    fontSize = 12.sp,
-                    color = scheme.onSurfaceVariant,
-                    fontFamily = JakartaFontFamily
-                )
+        VercelScreenTopBar(
+            title = "Mount Terminal",
+            subtitle = "Diagnostics, boot script & active mounts",
+            onBack = onBack,
+            actions = {
+                Box(modifier = Modifier.padding(end = 8.dp)) {
+                    StatusBadge(
+                        text = if (isLsposedActive) "Hooked" else "Standby",
+                        color = if (isLsposedActive) scheme.primary else scheme.tertiary
+                    )
+                }
             }
-            StatusBadge(
-                text = if (isLsposedActive) "Hooked" else "Standby",
-                color = if (isLsposedActive) scheme.primary else scheme.tertiary
-            )
-        }
+        )
 
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+        ) {
         Spacer(modifier = Modifier.height(12.dp))
 
         ProSegmentedTabRow(
@@ -267,5 +259,6 @@ fun MountTerminalScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+        }
     }
 }

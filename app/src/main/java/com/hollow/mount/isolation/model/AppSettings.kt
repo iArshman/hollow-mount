@@ -2,6 +2,18 @@ package com.hollow.mount.isolation.model
 
 import android.content.Context
 
+/** Monochromatic dark background surface preset: Standard Play-Store charcoal vs true AMOLED black. */
+enum class DarkThemeSurface(val title: String, val subtitle: String) {
+    NORMAL_DARK("Standard Dark", "Neutral charcoal (#121316) for LCD & everyday clarity"),
+    AMOLED("AMOLED Black", "True pitch black (#000000) for OLED displays");
+
+    companion object {
+        fun fromStoredName(raw: String?): DarkThemeSurface {
+            return entries.firstOrNull { it.name == raw } ?: NORMAL_DARK
+        }
+    }
+}
+
 /** Manager-wide switches shown in Settings and TopAppBar. */
 data class AppSettings(
     /** Master switch for the root-only volume features (attach, detach, seal). */
@@ -10,6 +22,8 @@ data class AppSettings(
     val encryptVolumesAtRest: Boolean = true,
     /** Material 3 Pro Dark Theme toggle (enabled by default). */
     val darkTheme: Boolean = true,
+    /** Monochromatic dark surface variant (Standard Dark charcoal vs AMOLED pitch black). */
+    val darkThemeSurface: DarkThemeSurface = DarkThemeSurface.NORMAL_DARK,
     /** Material You Dynamic Color on Android 12+. */
     val dynamicColor: Boolean = false,
     /** Selected Hollow Mount launcher icon style (kept minimal on main). */
@@ -31,6 +45,7 @@ object SettingsStore {
     private const val K_ROOT = "root_volumes_enabled"
     private const val K_ENCRYPT = "encrypt_volumes_at_rest"
     private const val K_DARK = "dark_theme_v2"
+    private const val K_DARK_SURFACE = "dark_theme_surface_v1"
     private const val K_DYNAMIC = "dynamic_color"
     private const val K_HOLLOW_ICON_THEME = "hollow_icon_theme"
     private const val K_CUSTOM_DRIVE_NAME = "custom_drive_name"
@@ -52,6 +67,7 @@ object SettingsStore {
             rootVolumesEnabled = p.getBoolean(K_ROOT, false),
             encryptVolumesAtRest = p.getBoolean(K_ENCRYPT, true),
             darkTheme = p.getBoolean(K_DARK, true),
+            darkThemeSurface = DarkThemeSurface.fromStoredName(p.getString(K_DARK_SURFACE, null)),
             dynamicColor = p.getBoolean(K_DYNAMIC, false),
             hollowIconTheme = HollowIconTheme.OBSIDIAN_MINIMAL,
             customDriveName = storedDriveName,
@@ -69,6 +85,7 @@ object SettingsStore {
             .putBoolean(K_ROOT, settings.rootVolumesEnabled)
             .putBoolean(K_ENCRYPT, settings.encryptVolumesAtRest)
             .putBoolean(K_DARK, settings.darkTheme)
+            .putString(K_DARK_SURFACE, settings.darkThemeSurface.name)
             .putBoolean(K_DYNAMIC, settings.dynamicColor)
             .putString(K_HOLLOW_ICON_THEME, settings.hollowIconTheme.name)
             .putString(K_CUSTOM_DRIVE_NAME, settings.customDriveName)

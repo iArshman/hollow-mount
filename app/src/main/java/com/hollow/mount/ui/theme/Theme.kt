@@ -16,9 +16,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import com.hollow.mount.isolation.model.DarkThemeSurface
 
 // ============================================================================
-// Monochrome Material 3 Schemes
+// Monochrome Material 3 Schemes (Light · Standard Dark · AMOLED Black)
 // ============================================================================
 
 private val IsoVaultLightScheme = lightColorScheme(
@@ -61,7 +62,47 @@ private val IsoVaultLightScheme = lightColorScheme(
     onErrorContainer = MonoOnErrorContainerLight
 )
 
-private val IsoVaultDarkScheme = darkColorScheme(
+private val IsoVaultNormalDarkScheme = darkColorScheme(
+    primary = NormalPrimaryDark,
+    onPrimary = NormalOnPrimaryDark,
+    primaryContainer = NormalPrimaryContainerDark,
+    onPrimaryContainer = NormalOnPrimaryContainerDark,
+
+    secondary = NormalSecondaryDark,
+    onSecondary = NormalOnPrimaryDark,
+    secondaryContainer = NormalSecondaryContainerDark,
+    onSecondaryContainer = NormalOnSurfaceDark,
+
+    tertiary = NormalTertiaryDark,
+    onTertiary = NormalOnPrimaryDark,
+    tertiaryContainer = NormalTertiaryContainerDark,
+    onTertiaryContainer = NormalOnSurfaceDark,
+
+    background = NormalBackgroundDark,
+    onBackground = NormalOnBackgroundDark,
+    surface = NormalSurfaceDark,
+    onSurface = NormalOnSurfaceDark,
+    surfaceVariant = NormalSurfaceVariantDark,
+    onSurfaceVariant = NormalOnSurfaceVariantDark,
+
+    surfaceContainerLowest = NormalSurfaceContainerLowestDark,
+    surfaceContainerLow = NormalSurfaceContainerLowDark,
+    surfaceContainer = NormalSurfaceContainerDark,
+    surfaceContainerHigh = NormalSurfaceContainerHighDark,
+    surfaceContainerHighest = NormalSurfaceContainerHighestDark,
+
+    outline = NormalOutlineDark,
+    outlineVariant = NormalOutlineVariantDark,
+    inverseSurface = NormalInverseSurfaceDark,
+    inverseOnSurface = NormalOnPrimaryDark,
+
+    error = NormalErrorDark,
+    onError = Color.White,
+    errorContainer = NormalErrorContainerDark,
+    onErrorContainer = NormalOnErrorContainerDark
+)
+
+private val IsoVaultAmoledDarkScheme = darkColorScheme(
     primary = MonoPrimaryDark,
     onPrimary = MonoOnPrimaryDark,
     primaryContainer = MonoPrimaryContainerDark,
@@ -102,20 +143,21 @@ private val IsoVaultDarkScheme = darkColorScheme(
 )
 
 // ============================================================================
-// Shapes: 4 · 8 · 12 · 16 · 28 dp
+// Vercel-Inspired Sharp-Modern Shapes: 6 · 8 · 12 · 16 · 24 dp
 // ============================================================================
 
 val IsoVaultProShapes = Shapes(
-    extraSmall = RoundedCornerShape(4.dp),
+    extraSmall = RoundedCornerShape(6.dp),
     small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(12.dp),
     large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    extraLarge = RoundedCornerShape(24.dp)
 )
 
 @Composable
 fun IsoVaultTheme(
     darkTheme: Boolean = true,
+    darkSurface: DarkThemeSurface = DarkThemeSurface.NORMAL_DARK,
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
@@ -124,7 +166,8 @@ fun IsoVaultTheme(
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> IsoVaultDarkScheme
+        darkTheme && darkSurface == DarkThemeSurface.AMOLED -> IsoVaultAmoledDarkScheme
+        darkTheme -> IsoVaultNormalDarkScheme
         else -> IsoVaultLightScheme
     }
 

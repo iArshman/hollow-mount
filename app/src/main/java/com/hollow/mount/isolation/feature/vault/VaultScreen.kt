@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -73,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hollow.mount.isolation.data.entity.VaultFileItem
 import com.hollow.mount.isolation.ui.components.DecryptedPreviewDialog
+import com.hollow.mount.isolation.ui.components.VercelScreenTopBar
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
 import com.hollow.mount.isolation.util.formatBytes
 import com.hollow.mount.ui.theme.JakartaFontFamily
@@ -123,6 +125,7 @@ fun VaultScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
                 .padding(24.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -278,58 +281,18 @@ fun VaultScreen(
             .testTag("vault_screen")
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp)
+            modifier = Modifier.fillMaxSize()
         ) {
-            // Clean Google Files Safe Folder Header
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            VercelScreenTopBar(
+                title = "Safe Folder",
+                subtitle = "${vaultFiles.size} locked items • ${formatBytes(totalBytes)}",
+                onBack = onBack
+            )
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 6.dp)
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
             ) {
-                if (onBack != null) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = scheme.onSurface
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(scheme.primaryContainer)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Lock,
-                        contentDescription = null,
-                        tint = scheme.onPrimaryContainer,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Safe Folder",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        fontFamily = JakartaFontFamily,
-                        color = scheme.onSurface
-                    )
-                    Text(
-                        text = "${vaultFiles.size} locked items • ${formatBytes(totalBytes)}",
-                        fontSize = 12.sp,
-                        color = scheme.onSurfaceVariant,
-                        fontFamily = JakartaFontFamily
-                    )
-                }
-            }
 
             // Real-time streaming encryption/decryption progress bar
             operationProgress?.let { prog ->
@@ -472,6 +435,7 @@ fun VaultScreen(
                         )
                     }
                 }
+            }
             }
         }
 

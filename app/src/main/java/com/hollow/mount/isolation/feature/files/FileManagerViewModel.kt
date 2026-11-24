@@ -100,7 +100,13 @@ data class StorageBreakdown(
     val docsAndCodeBytes: Long = 0L,
     val apksBytes: Long = 0L,
     val archivesBytes: Long = 0L,
-    val encryptedVaultBytes: Long = 0L
+    val encryptedVaultBytes: Long = 0L,
+    val imagesCount: Int = 0,
+    val videosCount: Int = 0,
+    val audioCount: Int = 0,
+    val docsAndCodeCount: Int = 0,
+    val apksCount: Int = 0,
+    val archivesCount: Int = 0
 )
 
 data class FilePropertiesDetail(
@@ -1030,6 +1036,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 var apk = 0L
                 var arc = 0L
                 var vlt = 0L
+                var imgCount = 0
+                var vidCount = 0
+                var audCount = 0
+                var docCount = 0
+                var apkCount = 0
+                var arcCount = 0
 
                 val scanRoots = linkedSetOf<File>().apply {
                     add(activeDrive)
@@ -1045,14 +1057,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         if (f.isFile && !f.name.startsWith(".") && seenPaths.add(f.absolutePath)) {
                             val len = f.length()
                             when (categorizeFile(f)) {
-                                FileCategory.IMAGE -> img += len
-                                FileCategory.VIDEO -> vid += len
-                                FileCategory.AUDIO -> aud += len
-                                FileCategory.APK -> apk += len
-                                FileCategory.ARCHIVE -> arc += len
-                                FileCategory.CODE_OR_TEXT, FileCategory.PDF_OR_DOC -> doc += len
+                                FileCategory.IMAGE -> { img += len; imgCount++ }
+                                FileCategory.VIDEO -> { vid += len; vidCount++ }
+                                FileCategory.AUDIO -> { aud += len; audCount++ }
+                                FileCategory.APK -> { apk += len; apkCount++ }
+                                FileCategory.ARCHIVE -> { arc += len; arcCount++ }
+                                FileCategory.CODE_OR_TEXT, FileCategory.PDF_OR_DOC -> { doc += len; docCount++ }
                                 FileCategory.ENCRYPTED_VAULT -> vlt += len
-                                else -> doc += len
+                                else -> {}
                             }
                         }
                     }
@@ -1070,7 +1082,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             docsAndCodeBytes = doc,
                             apksBytes = apk,
                             archivesBytes = arc,
-                            encryptedVaultBytes = vlt
+                            encryptedVaultBytes = vlt,
+                            imagesCount = imgCount,
+                            videosCount = vidCount,
+                            audioCount = audCount,
+                            docsAndCodeCount = docCount,
+                            apksCount = apkCount,
+                            archivesCount = arcCount
                         )
                     )
                 }
@@ -1460,6 +1478,73 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 _notice.value = "Exported ${src.name}."
             } catch (e: Exception) {
+                _notice.value = "Export failed: ${e.message}"
+            }
+        }
+    }
+
+    /**
+     * Recursively exports one or more folders and/or files to a user-selected SAF directory tree.
+     */
+    fun exportEntriesToTreeUri(paths: List<String>, destinationTreeUri: Uri) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isLoading = true) }
+            try {
+                val resolver = ctx.contentResolver
+                val treeDocId = DocumentsContract.getTreeDocumentId(destinationTreeUri)
+                val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(destinationTreeUri, treeDocId)
+
+                var exportedFiles = 0
+                var exportedFolders = 0
+
+                fun exportRecursively(src: File, parentDocUri: Uri) {
+                    if (!src.exists()) return
+                    if (src.isDirectory) {
+                        val dirUri = DocumentsContract.createDocument(
+                            resolver,
+                            parentDocUri,
+                            DocumentsContract.Document.MIME_TYPE_DIR,
+                            src.name
+                        ) ?: return
+                        exportedFolders++
+                        src.listFiles()?.forEach { child ->
+                            if (!child.name.startsWith(".")) {
+                                exportRecursively(child, dirUri)
+                            }
+                        }
+                    } else if (src.isFile && src.canRead()) {
+                        val fileUri = DocumentsContract.createDocument(
+                            resolver,
+                            parentDocUri,
+                            inferMime(src.name),
+                            src.name
+                        ) ?: return
+                        resolver.openOutputStream(fileUri, "w")?.use { out ->
+                            FileInputStream(src).use { input ->
+                                input.copyTo(out)
+                            }
+                        }
+                        exportedFiles++
+                    }
+                }
+
+                val sources = paths.map { File(it) }.filter { it.exists() }
+                for (src in sources) {
+                    exportRecursively(src, rootDocUri)
+                }
+
+                _uiState.update { it.copy(selectedPaths = emptySet(), isLoading = false) }
+                _notice.value = when {
+                    sources.size == 1 && sources.first().isDirectory ->
+                        "Exported '${sources.first().name}' ($exportedFiles file(s))."
+                    exportedFolders > 0 ->
+                        "Exported $exportedFolders folder(s) & $exportedFiles file(s)."
+                    else ->
+                        "Exported $exportedFiles file(s)."
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isLoading = false) }
                 _notice.value = "Export failed: ${e.message}"
             }
         }

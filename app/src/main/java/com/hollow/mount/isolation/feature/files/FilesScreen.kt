@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -117,13 +118,18 @@ import com.hollow.mount.isolation.feature.gallery.GalleryScreen
 import com.hollow.mount.isolation.feature.vault.VaultScreen
 import com.hollow.mount.isolation.feature.vault.VaultViewModel
 import com.hollow.mount.isolation.model.IsolationMode
+import com.hollow.mount.isolation.ui.components.VercelScreenTopBar
+import com.hollow.mount.isolation.ui.components.VercelSearchBar
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
 import com.hollow.mount.isolation.util.formatBytes
 import com.hollow.mount.ui.theme.JakartaFontFamily
 import com.hollow.mount.ui.theme.JetBrainsMonoFontFamily as MonoFontFamily
+import kotlinx.coroutines.delay
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+
+private fun formatItemCount(count: Int): String = if (count == 1) "1 item" else "$count items"
 
 private enum class GoogleFilesSubView {
     BROWSE_HOME,
@@ -161,6 +167,12 @@ fun FilesScreen(
             }
             2 -> GoogleFilesSubView.SAFE_FOLDER
             else -> GoogleFilesSubView.BROWSE_HOME
+        }
+    }
+
+    LaunchedEffect(subView) {
+        if (subView == GoogleFilesSubView.BROWSE_HOME) {
+            fmViewModel.refreshStorageBreakdown()
         }
     }
 
@@ -205,6 +217,7 @@ fun FilesScreen(
                     fmViewModel = fmViewModel,
                     onBackToBrowseHome = {
                         fmViewModel.setSearchQuery("")
+                        fmViewModel.refreshStorageBreakdown()
                         subView = GoogleFilesSubView.BROWSE_HOME
                     }
                 )
@@ -212,13 +225,20 @@ fun FilesScreen(
             GoogleFilesSubView.GALLERY -> {
                 GalleryScreen(
                     initialMode = galleryInitialMode,
-                    onBack = { subView = GoogleFilesSubView.BROWSE_HOME }
+                    onMediaChanged = { fmViewModel.refreshStorageBreakdown() },
+                    onBack = {
+                        fmViewModel.refreshStorageBreakdown()
+                        subView = GoogleFilesSubView.BROWSE_HOME
+                    }
                 )
             }
             GoogleFilesSubView.SAFE_FOLDER -> {
                 VaultScreen(
                     viewModel = viewModel,
-                    onBack = { subView = GoogleFilesSubView.BROWSE_HOME }
+                    onBack = {
+                        fmViewModel.refreshStorageBreakdown()
+                        subView = GoogleFilesSubView.BROWSE_HOME
+                    }
                 )
             }
         }
@@ -247,6 +267,17 @@ private fun GoogleFilesBrowseHome(
     var searchQuery by remember { mutableStateOf("") }
     var showHomeNewMenu by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        fmViewModel.refreshStorageBreakdown()
+    }
+
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(2800L)
+            fmViewModel.clearNotice()
+        }
+    }
+
     val homeImportFilesLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -266,175 +297,168 @@ private fun GoogleFilesBrowseHome(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(top = 6.dp, bottom = 88.dp)
-        ) {
-            if (notice != null) {
-                item {
-                    Surface(
-                        color = scheme.primaryContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { fmViewModel.clearNotice() }
-                    ) {
-                        Text(
-                            text = notice ?: "",
-                            fontSize = 12.sp,
-                            color = scheme.onPrimaryContainer,
-                            fontFamily = JakartaFontFamily,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-            }
-        // 1. Google Files Pill Search Bar
-        item {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { query ->
-                    searchQuery = query
-                    if (query.isNotBlank()) {
-                        fmViewModel.switchStorageRoot(StorageRootType.WORKSPACE)
-                        fmViewModel.setSearchQuery(query)
-                        onOpenFolder(StorageRootType.WORKSPACE, null)
-                    }
-                },
-                placeholder = {
-                    Text(
-                        text = "Search files and folders",
-                        fontSize = 14.sp,
-                        color = scheme.onSurfaceVariant,
-                        fontFamily = JakartaFontFamily
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "Search",
-                        tint = scheme.onSurfaceVariant
-                    )
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.fillMaxWidth()
+        Column(modifier = Modifier.fillMaxSize()) {
+            VercelScreenTopBar(
+                title = "Files",
+                subtitle = "Hollow Drive & Storage",
+                onBack = onOpenApps
             )
-        }
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 88.dp)
+            ) {
+                if (notice != null) {
+                    item {
+                        Surface(
+                            color = scheme.primaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { fmViewModel.clearNotice() }
+                        ) {
+                            Text(
+                                text = notice ?: "",
+                                fontSize = 12.sp,
+                                color = scheme.onPrimaryContainer,
+                                fontFamily = JakartaFontFamily,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
 
-        // 2. Categories Section
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Categories",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = scheme.onSurface,
-                    fontFamily = JakartaFontFamily
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    GoogleFilesCategoryTile(
-                        title = "Images",
-                        subtitle = formatBytes(breakdown.imagesBytes),
-                        icon = Icons.Default.Image,
-                        iconTint = Color(0xFFD93025),
-                        onClick = { onOpenCategoryGallery("PHOTOS") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    GoogleFilesCategoryTile(
-                        title = "Videos",
-                        subtitle = formatBytes(breakdown.videosBytes),
-                        icon = Icons.Default.VideoFile,
-                        iconTint = Color(0xFF188038),
-                        onClick = { onOpenCategoryGallery("VIDEOS") },
-                        modifier = Modifier.weight(1f)
+                // 1. Compact Vercel Search Bar
+                item {
+                    VercelSearchBar(
+                        value = searchQuery,
+                        onValueChange = { query ->
+                            searchQuery = query
+                            if (query.isNotBlank()) {
+                                fmViewModel.switchStorageRoot(StorageRootType.WORKSPACE)
+                                fmViewModel.setSearchQuery(query)
+                                onOpenFolder(StorageRootType.WORKSPACE, null)
+                            }
+                        },
+                        placeholder = "Search files and folders..."
                     )
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    GoogleFilesCategoryTile(
-                        title = "Audio",
-                        subtitle = formatBytes(breakdown.audioBytes),
-                        icon = Icons.Default.AudioFile,
-                        iconTint = Color(0xFFE37400),
-                        onClick = { onOpenCategoryGallery("AUDIO") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    GoogleFilesCategoryTile(
-                        title = "Documents",
-                        subtitle = formatBytes(breakdown.docsAndCodeBytes),
-                        icon = Icons.Default.Description,
-                        iconTint = Color(0xFF7627BB),
-                        onClick = {
-                            onOpenCategoryFiles(
-                                setOf(FileCategory.PDF_OR_DOC, FileCategory.CODE_OR_TEXT),
-                                "Documents"
-                            )
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                // 2. Categories Section (Item Counts)
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "CATEGORIES",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.7.sp,
+                            color = scheme.onSurfaceVariant,
+                            fontFamily = JakartaFontFamily
+                        )
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    GoogleFilesCategoryTile(
-                        title = "Archives (ZIP)",
-                        subtitle = formatBytes(breakdown.archivesBytes),
-                        icon = Icons.Default.FolderZip,
-                        iconTint = Color(0xFF0B57D0),
-                        onClick = {
-                            onOpenCategoryFiles(
-                                setOf(FileCategory.ARCHIVE),
-                                "Archives (ZIP)"
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            GoogleFilesCategoryTile(
+                                title = "Images",
+                                subtitle = formatItemCount(breakdown.imagesCount),
+                                icon = Icons.Default.Image,
+                                iconTint = scheme.onSurface,
+                                onClick = { onOpenCategoryGallery("PHOTOS") },
+                                modifier = Modifier.weight(1f)
                             )
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    GoogleFilesCategoryTile(
-                        title = "Apps (APKs)",
-                        subtitle = formatBytes(breakdown.apksBytes),
-                        icon = Icons.Default.Apps,
-                        iconTint = scheme.primary,
-                        onClick = {
-                            onOpenCategoryFiles(
-                                setOf(FileCategory.APK),
-                                "Apps (APKs)"
+                            GoogleFilesCategoryTile(
+                                title = "Videos",
+                                subtitle = formatItemCount(breakdown.videosCount),
+                                icon = Icons.Default.VideoFile,
+                                iconTint = scheme.onSurface,
+                                onClick = { onOpenCategoryGallery("VIDEOS") },
+                                modifier = Modifier.weight(1f)
                             )
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            GoogleFilesCategoryTile(
+                                title = "Audio",
+                                subtitle = formatItemCount(breakdown.audioCount),
+                                icon = Icons.Default.AudioFile,
+                                iconTint = scheme.onSurface,
+                                onClick = { onOpenCategoryGallery("AUDIO") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GoogleFilesCategoryTile(
+                                title = "Documents",
+                                subtitle = formatItemCount(breakdown.docsAndCodeCount),
+                                icon = Icons.Default.Description,
+                                iconTint = scheme.onSurface,
+                                onClick = {
+                                    onOpenCategoryFiles(
+                                        setOf(FileCategory.PDF_OR_DOC, FileCategory.CODE_OR_TEXT),
+                                        "Documents"
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            GoogleFilesCategoryTile(
+                                title = "Archives",
+                                subtitle = formatItemCount(breakdown.archivesCount),
+                                icon = Icons.Default.FolderZip,
+                                iconTint = scheme.onSurface,
+                                onClick = {
+                                    onOpenCategoryFiles(
+                                        setOf(FileCategory.ARCHIVE),
+                                        "Archives (ZIP)"
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GoogleFilesCategoryTile(
+                                title = "APKs",
+                                subtitle = formatItemCount(breakdown.apksCount),
+                                icon = Icons.Default.Apps,
+                                iconTint = scheme.onSurface,
+                                onClick = {
+                                    onOpenCategoryFiles(
+                                        setOf(FileCategory.APK),
+                                        "Apps (APKs)"
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
-            }
-        }
 
         // 3. Collections Section (Safe Folder)
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Collections",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = scheme.onSurface,
+                    text = "COLLECTIONS",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.7.sp,
+                    color = scheme.onSurfaceVariant,
                     fontFamily = JakartaFontFamily
                 )
 
                 GoogleFilesCollectionCard(
-                    title = "Safe folder",
-                    subtitle = "${vaultFiles.size} items • ${formatBytes(totalEncryptedBytes)}",
+                    title = "Safe Folder",
+                    subtitle = "${formatItemCount(vaultFiles.size)} • ${formatBytes(totalEncryptedBytes)}",
                     icon = Icons.Default.Lock,
-                    accent = scheme.primary,
+                    accent = scheme.onSurface,
                     onClick = onOpenSafeFolder,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -446,12 +470,13 @@ private fun GoogleFilesBrowseHome(
             val allApps by isoViewModel.allInstalledApps.collectAsState()
             val isolatedApps = allApps.filter { it.isIsolated }
 
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Storage devices",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = scheme.onSurface,
+                    text = "STORAGE DEVICES",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.7.sp,
+                    color = scheme.onSurfaceVariant,
                     fontFamily = JakartaFontFamily
                 )
 
@@ -486,9 +511,10 @@ private fun GoogleFilesBrowseHome(
                 if (isolatedApps.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Protected app storage",
-                        fontSize = 14.sp,
+                        text = "PROTECTED APP STORAGE",
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.7.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
@@ -528,6 +554,7 @@ private fun GoogleFilesBrowseHome(
                     }
                 }
             }
+        }
         }
         }
 
@@ -591,35 +618,35 @@ private fun GoogleFilesCategoryTile(
     val scheme = MaterialTheme.colorScheme
     Card(
         colors = CardDefaults.cardColors(containerColor = scheme.surface),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, scheme.outlineVariant),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.75.dp, scheme.outlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = modifier.clickable { onClick() }
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(iconTint.copy(alpha = 0.12f))
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(scheme.surfaceContainerHigh)
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = iconTint,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
                     color = scheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -649,36 +676,36 @@ private fun GoogleFilesCollectionCard(
 ) {
     val scheme = MaterialTheme.colorScheme
     Card(
-        colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainerLow),
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, scheme.outlineVariant),
+        colors = CardDefaults.cardColors(containerColor = scheme.surface),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.75.dp, scheme.outlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = modifier.clickable { onClick() }
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(14.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.14f))
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(scheme.primaryContainer)
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(20.dp)
+                    tint = scheme.onPrimaryContainer,
+                    modifier = Modifier.size(18.dp)
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
                     color = scheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -686,13 +713,19 @@ private fun GoogleFilesCollectionCard(
                 )
                 Text(
                     text = subtitle,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     fontFamily = JakartaFontFamily
                 )
             }
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = scheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -708,8 +741,8 @@ private fun GoogleFilesStorageDeviceCard(
     val scheme = MaterialTheme.colorScheme
     Card(
         colors = CardDefaults.cardColors(containerColor = scheme.surface),
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, scheme.outlineVariant),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.75.dp, scheme.outlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -717,36 +750,38 @@ private fun GoogleFilesStorageDeviceCard(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(16.dp)
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 12.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(9.dp))
                     .background(scheme.primaryContainer)
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = scheme.onPrimaryContainer,
-                    modifier = Modifier.size(21.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
                     color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     fontFamily = JakartaFontFamily
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(5.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(6.dp)
+                        .height(4.dp)
                         .clip(RoundedCornerShape(50))
                         .background(scheme.surfaceContainerHigh)
                 ) {
@@ -761,8 +796,10 @@ private fun GoogleFilesStorageDeviceCard(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = subtitle,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     fontFamily = JakartaFontFamily
                 )
             }
@@ -770,7 +807,8 @@ private fun GoogleFilesStorageDeviceCard(
             Icon(
                 imageVector = Icons.Default.ChevronRight,
                 contentDescription = null,
-                tint = scheme.onSurfaceVariant
+                tint = scheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
             )
         }
     }
@@ -799,6 +837,14 @@ private fun CleanFolderExplorerView(
     var imagePreviewTarget by remember { mutableStateOf<FileEntryItem?>(null) }
     var propertiesTarget by remember { mutableStateOf<FileEntryItem?>(null) }
     var exportTargetPath by remember { mutableStateOf<String?>(null) }
+    var exportTreeTargets by remember { mutableStateOf<List<String>?>(null) }
+
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(2800L)
+            fmViewModel.clearNotice()
+        }
+    }
 
     val importFilesLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -826,6 +872,16 @@ private fun CleanFolderExplorerView(
         exportTargetPath = null
     }
 
+    val exportTreeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        val targets = exportTreeTargets
+        if (treeUri != null && !targets.isNullOrEmpty()) {
+            fmViewModel.exportEntriesToTreeUri(targets, treeUri)
+        }
+        exportTreeTargets = null
+    }
+
     val isInSubfolder = uiState.currentPath != uiState.rootPath
     BackHandler {
         when {
@@ -839,32 +895,34 @@ private fun CleanFolderExplorerView(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
                 .padding(horizontal = 16.dp)
         ) {
             // Top Header or Multi-Select Action Bar
             if (uiState.selectedPaths.isNotEmpty()) {
                 Surface(
                     color = scheme.primaryContainer,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp)
+                        .padding(vertical = 6.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { fmViewModel.clearSelection() }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear")
+                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = scheme.onPrimaryContainer)
                             }
                             Text(
                                 text = "${uiState.selectedPaths.size} selected",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.5.sp,
+                                color = scheme.onPrimaryContainer,
                                 fontFamily = JakartaFontFamily
                             )
                         }
@@ -873,8 +931,14 @@ private fun CleanFolderExplorerView(
                                 IconButton(onClick = {
                                     fmViewModel.copyEntriesToHollowDrive(uiState.selectedPaths.toList(), move = false)
                                 }) {
-                                    Icon(Icons.Default.DriveFileMove, contentDescription = "Copy to Hollow Drive", tint = scheme.primary)
+                                    Icon(Icons.Default.DriveFileMove, contentDescription = "Copy to Hollow Drive", tint = scheme.onPrimaryContainer)
                                 }
+                            }
+                            IconButton(onClick = {
+                                exportTreeTargets = uiState.selectedPaths.toList()
+                                exportTreeLauncher.launch(null)
+                            }) {
+                                Icon(Icons.Default.Download, contentDescription = "Export selected", tint = scheme.onPrimaryContainer)
                             }
                             IconButton(onClick = {
                                 val selectedFiles = uiState.selectedPaths
@@ -884,23 +948,18 @@ private fun CleanFolderExplorerView(
                                     ShareHelper.shareMultipleFiles(context, selectedFiles)
                                 }
                             }) {
-                                Icon(Icons.Default.Share, contentDescription = "Share", tint = scheme.primary)
+                                Icon(Icons.Default.Share, contentDescription = "Share", tint = scheme.onPrimaryContainer)
                             }
                             IconButton(onClick = { fmViewModel.copySelectedToClipboard() }) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy")
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = scheme.onPrimaryContainer)
                             }
                             IconButton(onClick = { fmViewModel.cutSelectedToClipboard() }) {
-                                Icon(Icons.Default.ContentCut, contentDescription = "Move")
-                            }
-                            IconButton(onClick = {
-                                fmViewModel.encryptEntriesToLocker(uiState.selectedPaths.toList(), shredOriginals = false)
-                            }) {
-                                Icon(Icons.Default.Lock, contentDescription = "Move to Safe Folder")
+                                Icon(Icons.Default.ContentCut, contentDescription = "Move", tint = scheme.onPrimaryContainer)
                             }
                             IconButton(onClick = {
                                 showZipDialogForPaths = uiState.selectedPaths.toList()
                             }) {
-                                Icon(Icons.Default.FolderZip, contentDescription = "Compress to ZIP")
+                                Icon(Icons.Default.FolderZip, contentDescription = "Compress to ZIP", tint = scheme.onPrimaryContainer)
                             }
                             IconButton(onClick = {
                                 deleteTargets = uiState.selectedPaths.toList()
@@ -916,7 +975,7 @@ private fun CleanFolderExplorerView(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp)
+                        .height(52.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -925,27 +984,32 @@ private fun CleanFolderExplorerView(
                         IconButton(
                             onClick = {
                                 if (isInSubfolder) fmViewModel.navigateUp() else onBackToBrowseHome()
-                            }
+                            },
+                            modifier = Modifier.size(38.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back"
+                                contentDescription = "Back",
+                                tint = scheme.onSurface,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
+                        Spacer(modifier = Modifier.width(6.dp))
                         Column {
                             val folderTitle = uiState.breadcrumbs.lastOrNull()?.label ?: uiState.activeRoot.title
                             Text(
                                 text = folderTitle,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.2).sp,
                                 color = scheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 fontFamily = JakartaFontFamily
                             )
                             Text(
-                                text = "${uiState.entries.size} items",
-                                fontSize = 12.sp,
+                                text = formatItemCount(uiState.entries.size),
+                                fontSize = 11.sp,
                                 color = scheme.onSurfaceVariant,
                                 fontFamily = JakartaFontFamily
                             )
@@ -954,17 +1018,18 @@ private fun CleanFolderExplorerView(
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { showSearchBar = !showSearchBar }) {
-                            Icon(Icons.Default.Search, contentDescription = "Search")
+                            Icon(Icons.Default.Search, contentDescription = "Search", modifier = Modifier.size(20.dp))
                         }
                         IconButton(onClick = { fmViewModel.toggleGridView() }) {
                             Icon(
                                 imageVector = if (uiState.isGridView) Icons.Default.ViewList else Icons.Default.GridView,
-                                contentDescription = "View mode"
+                                contentDescription = "View mode",
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                         Box {
                             IconButton(onClick = { showSortMenu = true }) {
-                                Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort")
+                                Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort", modifier = Modifier.size(20.dp))
                             }
                             DropdownMenu(
                                 expanded = showSortMenu,
@@ -1000,12 +1065,12 @@ private fun CleanFolderExplorerView(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = crumb.label,
-                                fontSize = 12.sp,
-                                fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isLast) scheme.primary else scheme.onSurfaceVariant,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isLast) scheme.onSurface else scheme.onSurfaceVariant,
                                 fontFamily = JakartaFontFamily,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(6.dp))
                                     .clickable { fmViewModel.navigateToPath(crumb.absolutePath) }
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
@@ -1014,7 +1079,7 @@ private fun CleanFolderExplorerView(
                                     imageVector = Icons.Default.ChevronRight,
                                     contentDescription = null,
                                     tint = scheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
                             }
                         }
@@ -1023,20 +1088,10 @@ private fun CleanFolderExplorerView(
             }
 
             if (showSearchBar) {
-                OutlinedTextField(
+                VercelSearchBar(
                     value = uiState.searchQuery,
                     onValueChange = { fmViewModel.setSearchQuery(it) },
-                    placeholder = { Text("Search in folder...", fontSize = 13.sp, fontFamily = JakartaFontFamily) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (uiState.searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { fmViewModel.setSearchQuery("") }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear")
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(50),
+                    placeholder = "Search in folder...",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 8.dp)
@@ -1207,8 +1262,13 @@ private fun CleanFolderExplorerView(
                                 fmViewModel.encryptEntriesToLocker(listOf(entry.path), shredOriginals = false)
                             },
                             onExport = {
-                                exportTargetPath = entry.path
-                                exportFileLauncher.launch(entry.name)
+                                if (entry.isDirectory) {
+                                    exportTreeTargets = listOf(entry.path)
+                                    exportTreeLauncher.launch(null)
+                                } else {
+                                    exportTargetPath = entry.path
+                                    exportFileLauncher.launch(entry.name)
+                                }
                             },
                             onDelete = { deleteTargets = listOf(entry.path) }
                         )
@@ -1267,8 +1327,13 @@ private fun CleanFolderExplorerView(
                                 fmViewModel.encryptEntriesToLocker(listOf(entry.path), shredOriginals = false)
                             },
                             onExport = {
-                                exportTargetPath = entry.path
-                                exportFileLauncher.launch(entry.name)
+                                if (entry.isDirectory) {
+                                    exportTreeTargets = listOf(entry.path)
+                                    exportTreeLauncher.launch(null)
+                                } else {
+                                    exportTargetPath = entry.path
+                                    exportFileLauncher.launch(entry.name)
+                                }
                             },
                             onDelete = { deleteTargets = listOf(entry.path) }
                         )
@@ -2297,7 +2362,16 @@ private fun FileItemOverflowMenu(
                 }
             )
             DropdownMenuItem(
-                text = { Text("Save to Storage", fontFamily = JakartaFontFamily) },
+                text = { Text("Export file", fontFamily = JakartaFontFamily) },
+                leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                onClick = {
+                    onDismiss()
+                    onExport()
+                }
+            )
+        } else {
+            DropdownMenuItem(
+                text = { Text("Export folder", fontFamily = JakartaFontFamily) },
                 leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
                 onClick = {
                     onDismiss()

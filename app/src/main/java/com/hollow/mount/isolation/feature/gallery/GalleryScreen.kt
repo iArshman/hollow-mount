@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
@@ -103,15 +104,18 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hollow.mount.isolation.mount.FileKind
+import com.hollow.mount.isolation.ui.components.VercelSearchBar
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
 import com.hollow.mount.isolation.util.formatBytes
 import com.hollow.mount.ui.theme.JakartaFontFamily
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GalleryScreen(
     gallery: GalleryViewModel = viewModel(factory = AppViewModelProvider.Factory),
     initialMode: String = "PHOTOS", // "PHOTOS", "VIDEOS", "AUDIO", "STARRED", "ALBUMS"
+    onMediaChanged: () -> Unit = {},
     onBack: (() -> Unit)? = null
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -124,6 +128,17 @@ fun GalleryScreen(
     var showCreateAlbumDialog by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
     var exportTargetMedia by remember { mutableStateOf<GalleryMediaItem?>(null) }
+
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(2800L)
+            gallery.clearNotice()
+        }
+    }
+
+    LaunchedEffect(proState.items.size) {
+        onMediaChanged()
+    }
 
     LaunchedEffect(initialMode) {
         activePill = initialMode
@@ -160,8 +175,11 @@ fun GalleryScreen(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
-            val targetAlbum = proState.activeAlbum ?: "Camera Roll"
-            gallery.importUrisToGallery(uris, targetAlbum)
+            gallery.importUrisToGallery(
+                uris = uris,
+                targetAlbum = proState.activeAlbum,
+                onCompleted = onMediaChanged
+            )
         }
     }
 
@@ -195,32 +213,34 @@ fun GalleryScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
                 .padding(horizontal = 16.dp)
         ) {
             // Clean Header Row (or Selection Bar when items are selected)
             if (proState.selectedIds.isNotEmpty()) {
                 Surface(
                     color = scheme.primaryContainer,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp)
+                        .padding(vertical = 6.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { gallery.clearSelection() }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear")
+                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = scheme.onPrimaryContainer)
                             }
                             Text(
                                 text = "${proState.selectedIds.size} selected",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.5.sp,
+                                color = scheme.onPrimaryContainer,
                                 fontFamily = JakartaFontFamily
                             )
                         }
@@ -236,17 +256,23 @@ fun GalleryScreen(
                                 Icon(
                                     imageVector = Icons.Default.Share,
                                     contentDescription = "Share",
-                                    tint = scheme.primary
+                                    tint = scheme.onPrimaryContainer
                                 )
                             }
-                            IconButton(onClick = { gallery.batchLockSelectedToVault() }) {
+                            IconButton(onClick = {
+                                gallery.batchLockSelectedToVault()
+                                onMediaChanged()
+                            }) {
                                 Icon(
                                     imageVector = Icons.Default.Lock,
                                     contentDescription = "Move to Safe Folder",
-                                    tint = scheme.primary
+                                    tint = scheme.onPrimaryContainer
                                 )
                             }
-                            IconButton(onClick = { gallery.batchDeleteSelected() }) {
+                            IconButton(onClick = {
+                                gallery.batchDeleteSelected()
+                                onMediaChanged()
+                            }) {
                                 Icon(
                                     imageVector = Icons.Default.Delete,
                                     contentDescription = "Delete",
@@ -257,14 +283,21 @@ fun GalleryScreen(
                     }
                 }
             } else {
+                val defaultTitle = when (initialMode) {
+                    "VIDEOS" -> "Videos"
+                    "AUDIO" -> "Audio"
+                    "STARRED" -> "Starred"
+                    "ALBUMS" -> "Albums"
+                    else -> "Images & Media"
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp)
+                        .height(52.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         if (onBack != null || proState.activeAlbum != null) {
                             IconButton(
                                 onClick = {
@@ -275,25 +308,32 @@ fun GalleryScreen(
                                     } else {
                                         onBack?.invoke()
                                     }
-                                }
+                                },
+                                modifier = Modifier.size(38.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back"
+                                    contentDescription = "Back",
+                                    tint = scheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
+                            Spacer(modifier = Modifier.width(6.dp))
                         }
                         Column {
                             Text(
-                                text = proState.activeAlbum ?: "Photos & Media",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
+                                text = proState.activeAlbum ?: defaultTitle,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.2).sp,
                                 fontFamily = JakartaFontFamily,
-                                color = scheme.onSurface
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${proState.items.size} items",
-                                fontSize = 12.sp,
+                                text = if (proState.items.size == 1) "1 item" else "${proState.items.size} items",
+                                fontSize = 11.sp,
                                 color = scheme.onSurfaceVariant,
                                 fontFamily = JakartaFontFamily
                             )
@@ -304,14 +344,16 @@ fun GalleryScreen(
                             Icon(
                                 imageVector = Icons.Default.Search,
                                 contentDescription = "Search",
-                                tint = scheme.onSurfaceVariant
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                         IconButton(onClick = { showCreateAlbumDialog = true }) {
                             Icon(
                                 imageVector = Icons.Default.CreateNewFolder,
                                 contentDescription = "New Album",
-                                tint = scheme.onSurfaceVariant
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -319,20 +361,10 @@ fun GalleryScreen(
             }
 
             if (showSearchBar) {
-                OutlinedTextField(
+                VercelSearchBar(
                     value = proState.searchQuery,
                     onValueChange = { gallery.setSearchQuery(it) },
-                    placeholder = { Text("Search photos...", fontSize = 13.sp, fontFamily = JakartaFontFamily) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (proState.searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { gallery.setSearchQuery("") }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear")
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(50),
+                    placeholder = "Search media...",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 8.dp)

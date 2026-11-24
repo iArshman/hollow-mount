@@ -3,6 +3,7 @@ package com.hollow.mount.isolation.feature.settings
 import android.app.Application
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hollow.mount.IsoVaultApp
 import com.hollow.mount.isolation.data.repository.IsolationConfigRepository
 import com.hollow.mount.isolation.data.repository.SettingsRepository
 import com.hollow.mount.isolation.model.AppSettings
@@ -47,6 +48,10 @@ class SettingsViewModel(
 
     fun setDarkTheme(dark: Boolean) {
         settingsRepository.updateSettings { it.copy(darkTheme = dark) }
+    }
+
+    fun setDarkThemeSurface(surface: com.hollow.mount.isolation.model.DarkThemeSurface) {
+        settingsRepository.updateSettings { it.copy(darkThemeSurface = surface) }
     }
 
     fun setDynamicColor(dynamic: Boolean) {
@@ -122,13 +127,16 @@ class SettingsViewModel(
         settingsRepository.postStatusMessage("Unlock mode: ${mode.title}")
     }
 
+    private val vaultScope
+        get() = (app as? IsoVaultApp)?.applicationScope ?: viewModelScope
+
     fun createEncryptedContainer(
         passphrase: String,
         sizeGb: Int = EncryptedVaultManager.DEFAULT_SIZE_GB,
         migrateExisting: Boolean = true,
         onComplete: (Boolean, String) -> Unit = { _, _ -> }
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
+        vaultScope.launch(Dispatchers.IO) {
             val isolatedPkgs = configRepository.configs.value.filter { it.isIsolated }.map { it.packageName }
             val res = EncryptedVaultManager.createAndEnableVaultBlocking(
                 context = app,
@@ -137,11 +145,7 @@ class SettingsViewModel(
                 migrateExisting = migrateExisting,
                 isolatedPackages = isolatedPkgs
             )
-            if (res.success) {
-                settingsRepository.updateSettings {
-                    it.copy(encryptedContainerEnabled = true, encryptedContainerSizeGb = sizeGb)
-                }
-            }
+            settingsRepository.syncFromStore()
             settingsRepository.postStatusMessage(res.message)
             settingsRepository.appendTerminalLog("[dm-crypt] ${res.message}")
             settingsRepository.refreshDiagnostics()
@@ -153,16 +157,14 @@ class SettingsViewModel(
         passphrase: String,
         onComplete: (Boolean, String) -> Unit = { _, _ -> }
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
+        vaultScope.launch(Dispatchers.IO) {
             val isolatedPkgs = configRepository.configs.value.filter { it.isIsolated }.map { it.packageName }
             val res = EncryptedVaultManager.unlockWithPassphraseBlocking(
                 context = app,
                 passphrase = passphrase,
                 isolatedPackages = isolatedPkgs
             )
-            if (res.success) {
-                settingsRepository.updateSettings { it.copy(encryptedContainerEnabled = true) }
-            }
+            settingsRepository.syncFromStore()
             settingsRepository.postStatusMessage(res.message)
             settingsRepository.appendTerminalLog("[dm-crypt] ${res.message}")
             settingsRepository.refreshDiagnostics()
@@ -173,7 +175,7 @@ class SettingsViewModel(
     fun unlockEncryptedContainerQuick(
         onNeedsPassphrase: () -> Unit = {}
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
+        vaultScope.launch(Dispatchers.IO) {
             val st = EncryptedVaultManager.refreshState(app)
             if (st.requiresRebootPin || !st.hasKeystoreSlot || st.unlockMode == EncryptedVaultUnlockMode.MANUAL_PIN_SESSION) {
                 onNeedsPassphrase()
@@ -188,6 +190,7 @@ class SettingsViewModel(
             if (!res.success) {
                 onNeedsPassphrase()
             } else {
+                settingsRepository.syncFromStore()
                 settingsRepository.postStatusMessage(res.message)
                 settingsRepository.refreshDiagnostics()
             }
@@ -195,13 +198,14 @@ class SettingsViewModel(
     }
 
     fun lockEncryptedContainer(requirePinNextUnlock: Boolean = false) {
-        viewModelScope.launch(Dispatchers.IO) {
+        vaultScope.launch(Dispatchers.IO) {
             val isolatedPkgs = configRepository.configs.value.filter { it.isIsolated }.map { it.packageName }
             val res = EncryptedVaultManager.lockVaultBlocking(
                 context = app,
                 isolatedPackages = isolatedPkgs,
                 requirePinNextUnlock = requirePinNextUnlock
             )
+            settingsRepository.syncFromStore()
             settingsRepository.postStatusMessage(res.message)
             settingsRepository.appendTerminalLog("[dm-crypt] ${res.message}")
             settingsRepository.refreshDiagnostics()
@@ -213,7 +217,7 @@ class SettingsViewModel(
         newPassphrase: String,
         onComplete: (Boolean, String) -> Unit = { _, _ -> }
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
+        vaultScope.launch(Dispatchers.IO) {
             val res = EncryptedVaultManager.changeRecoveryPassphraseBlocking(
                 context = app,
                 currentPassphrase = currentPassphrase,
@@ -228,16 +232,14 @@ class SettingsViewModel(
         passphrase: String,
         onComplete: (Boolean, String) -> Unit = { _, _ -> }
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
+        vaultScope.launch(Dispatchers.IO) {
             val isolatedPkgs = configRepository.configs.value.filter { it.isIsolated }.map { it.packageName }
             val res = EncryptedVaultManager.disableAndExtractVaultBlocking(
                 context = app,
                 passphrase = passphrase,
                 isolatedPackages = isolatedPkgs
             )
-            if (res.success) {
-                settingsRepository.updateSettings { it.copy(encryptedContainerEnabled = false) }
-            }
+            settingsRepository.syncFromStore()
             settingsRepository.postStatusMessage(res.message)
             settingsRepository.appendTerminalLog("[dm-crypt] ${res.message}")
             settingsRepository.refreshDiagnostics()

@@ -89,8 +89,17 @@ class SettingsRepository(
         _terminalLogs.update { (it + "[$stamp] $log").takeLast(150) }
     }
 
+    fun syncFromStore() {
+        _settings.value = SettingsStore.load(context)
+    }
+
     fun updateSettings(transform: (AppSettings) -> AppSettings): AppSettings {
-        val next = transform(_settings.value)
+        val currentOnDisk = SettingsStore.load(context)
+        val mergedBase = _settings.value.copy(
+            encryptedContainerEnabled = currentOnDisk.encryptedContainerEnabled,
+            encryptedContainerSizeGb = currentOnDisk.encryptedContainerSizeGb
+        )
+        val next = transform(mergedBase)
         _settings.value = next
         appScope.launch(Dispatchers.IO) {
             runHollowCatching("SettingsRepository") {

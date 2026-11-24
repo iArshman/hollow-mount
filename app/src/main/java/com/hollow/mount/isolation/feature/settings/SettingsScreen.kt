@@ -60,10 +60,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.hollow.mount.isolation.model.DarkThemeSurface
 import com.hollow.mount.isolation.model.HollowIconTheme
 import com.hollow.mount.isolation.ui.components.GroupedList
 import com.hollow.mount.isolation.ui.components.HollowDynamicEmblem
 import com.hollow.mount.isolation.ui.components.SectionRow
+import com.hollow.mount.isolation.ui.components.VercelScreenTopBar
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
 import com.hollow.mount.ui.theme.JakartaFontFamily
 
@@ -130,52 +132,21 @@ fun SettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp)
                 .testTag("settings_sub_screen")
         ) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp)
-            ) {
-                IconButton(
-                    onClick = { activeSubSection = null },
-                    modifier = Modifier.size(38.dp).testTag("btn_settings_back")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = scheme.onBackground
-                    )
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = activeSubSection?.title ?: "Settings",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        fontFamily = JakartaFontFamily,
-                        color = scheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = activeSubSection?.subtitle ?: "",
-                        fontSize = 11.sp,
-                        color = scheme.onSurfaceVariant,
-                        fontFamily = JakartaFontFamily,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+            VercelScreenTopBar(
+                title = activeSubSection?.title ?: "Settings",
+                subtitle = activeSubSection?.subtitle,
+                onBack = { activeSubSection = null },
+                backTestTag = "btn_settings_back"
+            )
 
             LazyColumn(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)
+                contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
             ) {
                 when (activeSubSection) {
                     SettingsSection.ENCRYPTED_VAULT -> {
@@ -192,27 +163,122 @@ fun SettingsScreen(
                         item {
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = scheme.surface),
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(1.dp, scheme.outlineVariant),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
+                                Column(modifier = Modifier.padding(14.dp)) {
                                     Text(
-                                        text = "Theme & Appearance",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
+                                        text = "THEME & SURFACE",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp,
+                                        letterSpacing = 0.8.sp,
                                         fontFamily = JakartaFontFamily,
-                                        color = scheme.onSurface
+                                        color = scheme.onSurfaceVariant
                                     )
-                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Spacer(modifier = Modifier.height(6.dp))
                                     ToggleRow(
                                         title = "Dark theme",
-                                        description = "Deep dark AMOLED aesthetic",
+                                        description = "Monochromatic dark interface",
                                         checked = settings.darkTheme,
                                         enabled = true,
                                         onChange = { viewModel.setDarkTheme(it) }
                                     )
-                                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
+
+                                    if (settings.darkTheme) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = "Dark background style",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = scheme.onSurface,
+                                            fontFamily = JakartaFontFamily
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            DarkThemeSurface.entries.forEach { preset ->
+                                                val selected = settings.darkThemeSurface == preset && !settings.dynamicColor
+                                                val swatchBg = if (preset == DarkThemeSurface.AMOLED) {
+                                                    androidx.compose.ui.graphics.Color(0xFF000000)
+                                                } else {
+                                                    androidx.compose.ui.graphics.Color(0xFF121316)
+                                                }
+                                                val swatchCard = if (preset == DarkThemeSurface.AMOLED) {
+                                                    androidx.compose.ui.graphics.Color(0xFF141417)
+                                                } else {
+                                                    androidx.compose.ui.graphics.Color(0xFF22252B)
+                                                }
+                                                androidx.compose.material3.Surface(
+                                                    color = if (selected) scheme.surfaceContainerHigh else scheme.surfaceContainerLow,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    border = BorderStroke(
+                                                        width = if (selected) 1.5.dp else 1.dp,
+                                                        color = if (selected) scheme.primary else scheme.outlineVariant
+                                                    ),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clickable {
+                                                            if (settings.dynamicColor) {
+                                                                viewModel.setDynamicColor(false)
+                                                            }
+                                                            viewModel.setDarkThemeSurface(preset)
+                                                        }
+                                                        .testTag("btn_dark_surface_${preset.name.lowercase()}")
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(10.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(18.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(swatchBg)
+                                                                    .padding(3.dp)
+                                                            ) {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .fillMaxSize()
+                                                                        .clip(CircleShape)
+                                                                        .background(swatchCard)
+                                                                )
+                                                            }
+                                                            Text(
+                                                                text = preset.title,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = scheme.onSurface,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                fontFamily = JakartaFontFamily
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = if (preset == DarkThemeSurface.AMOLED) {
+                                                                "Pure #000000 OLED"
+                                                            } else {
+                                                                "Charcoal #121316"
+                                                            },
+                                                            fontSize = 10.5.sp,
+                                                            color = scheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            fontFamily = JakartaFontFamily
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                    }
+
+                                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.6f))
                                     ToggleRow(
                                         title = "Dynamic wallpaper colors",
                                         description = "Use Material You palette on Android 12+",
@@ -444,94 +510,75 @@ fun SettingsScreen(
             }
         }
     } else {
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp)
-                .testTag("settings_screen"),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .testTag("settings_screen")
         ) {
-            item {
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .testTag("btn_settings_back")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = scheme.onBackground
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Column {
-                        Text(
-                            text = "Settings",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 24.sp,
-                            fontFamily = JakartaFontFamily,
-                            color = scheme.onBackground
-                        )
-                        Text(
-                            text = "Hollow Mount settings",
-                            fontSize = 13.sp,
-                            color = scheme.onSurfaceVariant,
-                            fontFamily = JakartaFontFamily
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            }
+            VercelScreenTopBar(
+                title = "Settings",
+                subtitle = "Vault, appearance & diagnostics",
+                onBack = onBack,
+                backTestTag = "btn_settings_back"
+            )
 
-            // 0. Encrypted Hollow Mount (Kernel dm-crypt 32GB Sparse Container)
-            item {
-                val encBadge = when {
-                    encryptedVaultState.isMounted -> "Unlocked • AES-256-XTS"
-                    encryptedVaultState.isRecoveryAvailable -> "Vault detected • Tap to recover"
-                    encryptedVaultState.requiresRebootPin -> "Locked (Reboot PIN required)"
-                    encryptedVaultState.isEnabledInSettings -> "Locked • Zero plaintext on disk"
-                    else -> "Off • Tap to enable 32 GB dm-crypt"
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
+            ) {
+                // 0. Encrypted Hollow Mount (Kernel dm-crypt 32GB Sparse Container)
+                item {
+                    val encBadge = when {
+                        encryptedVaultState.isMounted -> "Unlocked • AES-256-XTS"
+                        encryptedVaultState.isRecoveryAvailable -> "Vault detected • Tap to recover"
+                        encryptedVaultState.requiresRebootPin -> "Locked (Reboot PIN required)"
+                        encryptedVaultState.isEnabledInSettings -> "Locked • Zero plaintext on disk"
+                        else -> "Off • Tap to enable 32 GB dm-crypt"
+                    }
+                    SettingsCardItem(
+                        icon = Icons.Default.Storage,
+                        title = "Encrypted Hollow Mount",
+                        subtitle = encBadge,
+                        onClick = { activeSubSection = SettingsSection.ENCRYPTED_VAULT },
+                        testTag = "settings_card_encrypted_vault",
+                        trailingContent = {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
                 }
-                SettingsCardItem(
-                    icon = Icons.Default.Storage,
-                    title = "Encrypted Hollow Mount",
-                    subtitle = encBadge,
-                    onClick = { activeSubSection = SettingsSection.ENCRYPTED_VAULT },
-                    testTag = "settings_card_encrypted_vault",
-                    trailingContent = {
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = null,
-                            tint = scheme.onSurfaceVariant.copy(alpha = 0.6f)
-                        )
-                    }
-                )
-            }
 
-            // 1. Appearance & Theme (includes Hollow Mount folder rename)
-            item {
-                val themeMode = if (settings.darkTheme) "Dark" else "Light"
-                SettingsCardItem(
-                    icon = Icons.Default.Palette,
-                    title = "Appearance & Theme",
-                    subtitle = "$themeMode • Folder: ${settings.customDriveName}",
-                    onClick = { activeSubSection = SettingsSection.APPEARANCE },
-                    testTag = "settings_card_appearance",
-                    trailingContent = {
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = null,
-                            tint = scheme.onSurfaceVariant.copy(alpha = 0.6f)
-                        )
+                // 1. Appearance & Theme (includes Standard Dark vs AMOLED & folder rename)
+                item {
+                    val themeMode = when {
+                        !settings.darkTheme -> "Light"
+                        settings.dynamicColor -> "Dark (Dynamic)"
+                        else -> settings.darkThemeSurface.title
                     }
-                )
-            }
+                    SettingsCardItem(
+                        icon = Icons.Default.Palette,
+                        title = "Appearance & Theme",
+                        subtitle = "$themeMode • Folder: ${settings.customDriveName}",
+                        onClick = { activeSubSection = SettingsSection.APPEARANCE },
+                        testTag = "settings_card_appearance",
+                        trailingContent = {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
+                }
 
             // 2. Hide Hollow Mount app
             item {
@@ -626,8 +673,9 @@ fun SettingsScreen(
             }
 
             item {
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(12.dp))
             }
+        }
         }
     }
 
@@ -1046,8 +1094,9 @@ private fun SettingsCardItem(
     val scheme = MaterialTheme.colorScheme
     Card(
         colors = CardDefaults.cardColors(containerColor = scheme.surface),
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, scheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier
             .fillMaxWidth()
             .then(
@@ -1061,37 +1110,40 @@ private fun SettingsCardItem(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(horizontal = 13.dp, vertical = 11.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(scheme.primaryContainer.copy(alpha = 0.55f))
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(scheme.primaryContainer)
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = scheme.primary,
-                    modifier = Modifier.size(24.dp)
+                    tint = scheme.onPrimaryContainer,
+                    modifier = Modifier.size(19.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontSize = 16.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.1).sp,
                     fontFamily = JakartaFontFamily,
                     color = scheme.onSurface
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(1.dp))
                 Text(
                     text = subtitle,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontFamily = JakartaFontFamily,
-                    color = scheme.onSurfaceVariant
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             if (trailingContent != null) {

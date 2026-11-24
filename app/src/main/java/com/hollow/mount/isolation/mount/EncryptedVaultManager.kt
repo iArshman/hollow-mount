@@ -393,23 +393,26 @@ object EncryptedVaultManager {
             fi
             FILES_BYTES=0
             if [ "${'$'}IS_MNT_SELF" = "1" ]; then
-                F_KB=${'$'}(nsenter -t "${'$'}MY_PID" -m -- du -sk "${'$'}MNT" 2>/dev/null | cut -f1 || echo 0)
+                # O(1) instant superblock usage via df -k (never walks directory trees or times out)
+                F_KB=${'$'}(nsenter -t "${'$'}MY_PID" -m -- df -k "${'$'}MNT" 2>/dev/null | tail -n1 | tr -s ' ' | cut -d' ' -f3 || echo 0)
+                case "${'$'}F_KB" in ''|*[!0-9]*) F_KB=0 ;; esac
                 FILES_BYTES=${'$'}((F_KB * 1024))
             fi
             echo "IMG=${'$'}HAS_IMG HDR=${'$'}HAS_HDR MNT=${'$'}IS_MNT_SELF PHYS=${'$'}PHYS FILES=${'$'}FILES_BYTES"
         """.trimIndent()
 
         val res = try {
-            MountManager.runAsRoot(probeScript, timeoutSeconds = 5L)
+            MountManager.runAsRoot(probeScript, timeoutSeconds = 8L)
         } catch (_: Throwable) {
             MountManager.ShellResult(127, "", false)
         }
 
-        var hasImg = false
-        var hasHdr = false
-        var isMounted = false
-        var physBytes = 0L
-        var filesBytes = 0L
+        val prev = _state.value
+        var hasImg = prev.containerExistsOnDisk
+        var hasHdr = prev.headerExistsOnDisk
+        var isMounted = prev.isMounted
+        var physBytes = prev.physicalUsedBytes
+        var filesBytes = prev.vaultFilesUsedBytes
 
         if (res.exitCode == 0) {
             val line = res.output.lines().lastOrNull { it.contains("IMG=") } ?: ""
@@ -422,7 +425,7 @@ object EncryptedVaultManager {
             }
         }
 
-        val effectiveEnabled = settings.encryptedContainerEnabled || (hasImg && hasHdr)
+        val effectiveEnabled = settings.encryptedContainerEnabled || (hasImg && hasHdr) || isMounted
         val manuallyLocked = !isMounted && EncryptedVaultHeader.isManuallyLocked(context)
         encryptedEnabledFlag.set(effectiveEnabled)
         mountedFlag.set(isMounted)
@@ -736,11 +739,42 @@ object EncryptedVaultManager {
             val headerBytes = EncryptedVaultHeader.sealRecoveryHeader(masterKey, passChars, profile = selectedProfile)
             val headerB64 = Base64.encodeToString(headerBytes, Base64.NO_WRAP)
             val hdrWrite = MountManager.runAsRoot(
-                "printf '%s' ${shellQuote(headerB64)} | base64 -d > ${shellQuote(CONTAINER_HDR_PATH)} && chmod 0600 ${shellQuote(CONTAINER_HDR_PATH)}",
-                timeoutSeconds = 5L
+                """
+                    HDR=${shellQuote(CONTAINER_HDR_PATH)}
+                    TMP="${'$'}HDR.tmp"
+                    (printf '%s\n' ${shellQuote(headerB64)} | base64 -d > "${'$'}TMP" 2>/dev/null || \
+                     printf '%s\n' ${shellQuote(headerB64)} | busybox base64 -d > "${'$'}TMP" 2>/dev/null || \
+                     printf '%s\n' ${shellQuote(headerB64)} | /data/adb/ksu/bin/busybox base64 -d > "${'$'}TMP" 2>/dev/null) && \
+                    [ -s "${'$'}TMP" ] && \
+                    chmod 0600 "${'$'}TMP" && \
+                    mv -f "${'$'}TMP" "${'$'}HDR" && \
+                    sync
+                """.trimIndent(),
+                timeoutSeconds = 8L
             )
             if (hdrWrite.exitCode != 0) {
-                val err = "Container mounted, but failed writing recovery header: ${hdrWrite.output}"
+                // Roll back so we never leave a live mounted container without its recovery header
+                MountManager.runAsRoot(
+                    """
+                        DM_BIN=${shellQuote(dmBin)}
+                        IMG=${shellQuote(CONTAINER_IMG_PATH)}
+                        HDR=${shellQuote(CONTAINER_HDR_PATH)}
+                        MNT=${shellQuote(mnt)}
+                        DM_NAME=${shellQuote(DM_NAME)}
+                        ${unmountAllNamespacesShellHelper(myPid)}
+                        unmount_all_namespaces
+                        "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || dmctl delete "${'$'}DM_NAME" 2>/dev/null || true
+                        for L in ${'$'}((losetup -j "${'$'}IMG" 2>/dev/null || losetup -a 2>/dev/null | grep -F "${'$'}IMG" || true) | cut -d: -f1); do
+                            losetup -d "${'$'}L" 2>/dev/null || true
+                        done
+                        rm -f "${'$'}IMG" "${'$'}HDR" "${'$'}HDR.tmp" 2>/dev/null || true
+                        chattr -i "${'$'}MNT" 2>/dev/null || true
+                        chmod 0711 "${'$'}MNT" 2>/dev/null || true
+                    """.trimIndent(),
+                    timeoutSeconds = 12L
+                )
+                refreshState(context)
+                val err = "Failed writing recovery header (rolled back safely): ${hdrWrite.output}"
                 _state.value = _state.value.copy(isBusy = false, lastError = err)
                 return EncryptedVaultOpResult(false, err)
             }
@@ -757,6 +791,7 @@ object EncryptedVaultManager {
                 encryptedContainerSizeGb = sizeGb
             )
             SettingsStore.save(context, updatedSettings)
+            com.hollow.mount.IsoVaultApp.instanceOrNull()?.settingsRepository?.syncFromStore()
 
             encryptedEnabledFlag.set(true)
             mountedFlag.set(true)
@@ -832,6 +867,7 @@ object EncryptedVaultManager {
             val currentSettings = SettingsStore.load(context)
             if (!currentSettings.encryptedContainerEnabled) {
                 SettingsStore.save(context, currentSettings.copy(encryptedContainerEnabled = true))
+                com.hollow.mount.IsoVaultApp.instanceOrNull()?.settingsRepository?.syncFromStore()
             }
 
             refreshState(context)
@@ -1038,10 +1074,18 @@ object EncryptedVaultManager {
             val newHdr = EncryptedVaultHeader.sealRecoveryHeader(masterKey, newChars, profile = unsealed.profile)
             val newB64 = Base64.encodeToString(newHdr, Base64.NO_WRAP)
             val writeRes = MountManager.runAsRoot(
-                "printf '%s' ${shellQuote(newB64)} | base64 -d > ${shellQuote(CONTAINER_HDR_PATH)}.new && " +
-                    "chmod 0600 ${shellQuote(CONTAINER_HDR_PATH)}.new && " +
-                    "mv -f ${shellQuote(CONTAINER_HDR_PATH)}.new ${shellQuote(CONTAINER_HDR_PATH)}",
-                timeoutSeconds = 5L
+                """
+                    HDR=${shellQuote(CONTAINER_HDR_PATH)}
+                    TMP="${'$'}HDR.new"
+                    (printf '%s\n' ${shellQuote(newB64)} | base64 -d > "${'$'}TMP" 2>/dev/null || \
+                     printf '%s\n' ${shellQuote(newB64)} | busybox base64 -d > "${'$'}TMP" 2>/dev/null || \
+                     printf '%s\n' ${shellQuote(newB64)} | /data/adb/ksu/bin/busybox base64 -d > "${'$'}TMP" 2>/dev/null) && \
+                    [ -s "${'$'}TMP" ] && \
+                    chmod 0600 "${'$'}TMP" && \
+                    mv -f "${'$'}TMP" "${'$'}HDR" && \
+                    sync
+                """.trimIndent(),
+                timeoutSeconds = 8L
             )
             if (writeRes.exitCode != 0) {
                 return EncryptedVaultOpResult(false, "Failed to update recovery header: ${writeRes.output}")
@@ -1145,6 +1189,7 @@ object EncryptedVaultManager {
         EncryptedVaultHeader.clearKeystoreSlot(context)
         val settings = SettingsStore.load(context).copy(encryptedContainerEnabled = false)
         SettingsStore.save(context, settings)
+        com.hollow.mount.IsoVaultApp.instanceOrNull()?.settingsRepository?.syncFromStore()
         encryptedEnabledFlag.set(false)
         mountedFlag.set(false)
         mountedPidsCache.clear()

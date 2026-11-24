@@ -358,31 +358,60 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun importUrisToGallery(uris: List<Uri>, targetAlbum: String = "Imported") {
+    fun importUrisToGallery(
+        uris: List<Uri>,
+        targetAlbum: String? = null,
+        onCompleted: (() -> Unit)? = null
+    ) {
         if (uris.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val destAlbum = File(albumsRootDir, targetAlbum.ifBlank { "Imported" }).apply { mkdirs() }
-            com.hollow.mount.isolation.model.IsolationRuleManager.makeWorldAccessibleInVault(destAlbum)
+            val hollowRoot = FileManagerViewModel.resolveHollowDriveRoot(ctx)
+            val touchedDirs = linkedSetOf<File>()
             var importedCount = 0
             for (uri in uris) {
                 try {
                     val resolver = ctx.contentResolver
+                    val mime = try { resolver.getType(uri)?.lowercase() } catch (_: Throwable) { null }
                     val name = FileManagerViewModel.resolveImportedFileName(resolver, uri)
-                    val outFile = uniqueFile(destAlbum, name)
+                    val destDir = if (!targetAlbum.isNullOrBlank()) {
+                        File(albumsRootDir, targetAlbum).apply { mkdirs() }
+                    } else {
+                        val kind = when {
+                            mime?.startsWith("video/") == true -> FileKind.VIDEO
+                            mime?.startsWith("audio/") == true -> FileKind.AUDIO
+                            mime?.startsWith("image/") == true -> FileKind.IMAGE
+                            else -> kindOf(name)
+                        }
+                        when (kind) {
+                            FileKind.VIDEO -> File(hollowRoot, "Movies").apply { mkdirs() }
+                            FileKind.AUDIO -> File(hollowRoot, "Music").apply { mkdirs() }
+                            else -> File(hollowRoot, "Pictures").apply { mkdirs() }
+                        }
+                    }
+                    com.hollow.mount.isolation.model.IsolationRuleManager.makeWorldAccessibleInVault(destDir)
+                    val outFile = uniqueFile(destDir, name)
                     resolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(outFile).use { output -> input.copyTo(output) }
-                        FileManagerViewModel.ensureExtensionMatchesHeaderIfNeeded(outFile, resolver.getType(uri))
-                        com.hollow.mount.isolation.model.IsolationRuleManager.makeWorldAccessibleInVault(outFile)
+                        val finalized = FileManagerViewModel.ensureExtensionMatchesHeaderIfNeeded(outFile, mime)
+                        com.hollow.mount.isolation.model.IsolationRuleManager.makeWorldAccessibleInVault(finalized)
+                        touchedDirs.add(destDir)
                         importedCount++
                     }
                 } catch (_: Exception) {
                 }
             }
             if (importedCount > 0) {
-                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(destAlbum)
+                touchedDirs.forEach { dir ->
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(dir)
+                }
             }
-            _notice.value = "Imported $importedCount item(s) into '$targetAlbum'."
+            _notice.value = if (!targetAlbum.isNullOrBlank()) {
+                "Imported $importedCount item(s) to '$targetAlbum'."
+            } else {
+                "Imported $importedCount item(s)."
+            }
             reloadProGallery()
+            onCompleted?.invoke()
         }
     }
 
