@@ -104,6 +104,53 @@ static int dm_remove_by_name(int fd, const char *name) {
     return 0;
 }
 
+static unsigned int decode_dm_major(uint64_t dev) {
+    return (unsigned int)(((dev >> 8) & 0xfffu) | ((dev >> 32) & ~0xfffu));
+}
+
+static unsigned int decode_dm_minor(uint64_t dev) {
+    return (unsigned int)((dev & 0xffu) | ((dev >> 12) & ~0xffu));
+}
+
+static int ensure_dm_block_node(uint64_t dm_dev, char *out_path, size_t out_size) {
+    unsigned int maj = decode_dm_major(dm_dev);
+    unsigned int min_num = decode_dm_minor(dm_dev);
+    dev_t target_dev = makedev(maj, min_num);
+    struct stat st;
+
+    snprintf(out_path, out_size, "/dev/block/dm-%u", min_num);
+
+    /* Wait briefly for ueventd to populate /dev/block/dm-<minor> */
+    for (int i = 0; i < 15; i++) {
+        if (stat(out_path, &st) == 0 && S_ISBLK(st.st_mode)) {
+            return 0;
+        }
+        usleep(20000);
+    }
+
+    /* Directly create /dev/block/dm-<minor> if ueventd did not create it */
+    (void)mkdir("/dev/block", 0755);
+    if (mknod(out_path, S_IFBLK | 0600, target_dev) == 0 || errno == EEXIST) {
+        if (stat(out_path, &st) == 0 && S_ISBLK(st.st_mode)) {
+            return 0;
+        }
+    }
+
+    /* Fallback to /dev/dm-<minor> if /dev/block is restricted */
+    snprintf(out_path, out_size, "/dev/dm-%u", min_num);
+    if (stat(out_path, &st) == 0 && S_ISBLK(st.st_mode)) {
+        return 0;
+    }
+    if (mknod(out_path, S_IFBLK | 0600, target_dev) == 0 || errno == EEXIST) {
+        if (stat(out_path, &st) == 0 && S_ISBLK(st.st_mode)) {
+            return 0;
+        }
+    }
+
+    fprintf(stderr, "hollow_dm: block node creation failed for %u:%u (%s)\n", maj, min_num, strerror(errno));
+    return -1;
+}
+
 static int cmd_status(const char *name) {
     int fd = open_dm_control();
     if (fd < 0) return 1;
@@ -122,8 +169,12 @@ static int cmd_status(const char *name) {
         return 1;
     }
 
-    unsigned int min_num = minor((dev_t)dm->dev);
-    printf("/dev/block/dm-%u\n", min_num);
+    char dev_path[64];
+    if (ensure_dm_block_node(dm->dev, dev_path, sizeof(dev_path)) < 0) {
+        close(fd);
+        return 1;
+    }
+    printf("%s\n", dev_path);
     close(fd);
     return 0;
 }
@@ -281,8 +332,15 @@ static int cmd_create(int argc, char **argv) {
         return 1;
     }
 
-    unsigned int min_num = minor((dev_t)dm->dev);
-    printf("/dev/block/dm-%u\n", min_num);
+    char dev_path[64];
+    if (ensure_dm_block_node(dm->dev, dev_path, sizeof(dev_path)) < 0) {
+        dm_remove_by_name(fd, name);
+        secure_zero(buf, DM_BUF_SIZE);
+        free(buf);
+        close(fd);
+        return 1;
+    }
+    printf("%s\n", dev_path);
 
     secure_zero(buf, DM_BUF_SIZE);
     free(buf);

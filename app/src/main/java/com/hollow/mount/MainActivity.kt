@@ -241,7 +241,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                     }
                 },
                 actions = {
-                    if (encryptedVaultState.isEnabledInSettings || encryptedVaultState.containerExistsOnDisk) {
+                    if (encryptedVaultState.hasValidVault) {
                         val isMounted = encryptedVaultState.isMounted
                         Surface(
                             shape = RoundedCornerShape(50),

@@ -131,7 +131,7 @@ fun EncryptedVaultManagementCards(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = when {
-                                !vaultState.isEnabledInSettings && !vaultState.containerExistsOnDisk -> "Encryption Not Enabled"
+                                !vaultState.hasValidVault -> "Encryption Not Enabled"
                                 vaultState.isMounted -> "Vault Unlocked (dm-crypt)"
                                 vaultState.isRecoveryAvailable -> "Encrypted Vault Detected"
                                 vaultState.requiresRebootPin -> "Reboot Lock Active"
@@ -159,7 +159,7 @@ fun EncryptedVaultManagementCards(
                 }
             }
 
-            if (vaultState.containerExistsOnDisk) {
+            if (vaultState.hasValidVault) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -191,7 +191,7 @@ fun EncryptedVaultManagementCards(
             Spacer(modifier = Modifier.height(14.dp))
 
             when {
-                !vaultState.isEnabledInSettings && !vaultState.containerExistsOnDisk -> {
+                !vaultState.hasValidVault -> {
                     Button(
                         onClick = { showCreateDialog = true },
                         enabled = !vaultState.isBusy,
@@ -324,7 +324,7 @@ fun EncryptedVaultManagementCards(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(
-                            if (selected) scheme.primaryContainer.copy(alpha = 0.45f)
+                            if (selected) scheme.primary.copy(alpha = 0.14f)
                             else scheme.surfaceVariant.copy(alpha = 0.3f)
                         )
                         .clickable { viewModel.setEncryptedContainerUnlockMode(mode) }
@@ -348,7 +348,7 @@ fun EncryptedVaultManagementCards(
                             text = mode.subtitle,
                             fontSize = 11.sp,
                             fontFamily = JakartaFontFamily,
-                            color = scheme.onSurfaceVariant
+                            color = if (selected) scheme.onSurface.copy(alpha = 0.82f) else scheme.onSurfaceVariant
                         )
                     }
                 }
@@ -384,7 +384,7 @@ fun EncryptedVaultManagementCards(
         }
     }
 
-    if (vaultState.containerExistsOnDisk) {
+    if (vaultState.hasValidVault) {
         Spacer(modifier = Modifier.height(12.dp))
         Card(
             colors = CardDefaults.cardColors(containerColor = scheme.surface),

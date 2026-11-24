@@ -27,6 +27,10 @@ data class EncryptedVaultState(
     val lastStatus: String = "Plain directory mode",
     val lastError: String? = null
 ) {
+    /** True when a complete encrypted vault (image + recovery header) or active setting/mount exists. */
+    val hasValidVault: Boolean
+        get() = isEnabledInSettings || isMounted || (containerExistsOnDisk && headerExistsOnDisk)
+
     /** True when an encrypted container was found on disk (e.g. after reinstall) and can be recovered with passphrase. */
     val isRecoveryAvailable: Boolean
         get() = containerExistsOnDisk && headerExistsOnDisk && !isMounted && !hasKeystoreSlot
@@ -221,7 +225,6 @@ object EncryptedVaultManager {
             }
 
             val setupScript = """
-                set -e
                 DM_BIN=${shellQuote(dmBin)}
                 IMG=${shellQuote(CONTAINER_IMG_PATH)}
                 HDR=${shellQuote(CONTAINER_HDR_PATH)}
@@ -229,6 +232,16 @@ object EncryptedVaultManager {
                 TMP_MNT=${shellQuote(TMP_MIGRATE_MNT)}
                 PLAIN_OLD=${shellQuote(TMP_PLAIN_BACKUP)}
                 DM_NAME=${shellQuote(DM_NAME)}
+
+                cleanup_on_fail() {
+                    nsenter -t 1 -m -- umount -l "${'$'}TMP_MNT" 2>/dev/null || umount -l "${'$'}TMP_MNT" 2>/dev/null || true
+                    rmdir "${'$'}TMP_MNT" 2>/dev/null || true
+                    "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || dmctl delete "${'$'}DM_NAME" 2>/dev/null || true
+                    for L in ${'$'}((losetup -j "${'$'}IMG" 2>/dev/null || losetup -a 2>/dev/null | grep -F "${'$'}IMG" || true) | cut -d: -f1); do
+                        losetup -d "${'$'}L" 2>/dev/null || true
+                    done
+                    rm -f "${'$'}IMG" "${'$'}HDR" 2>/dev/null || true
+                }
 
                 chmod 0711 /data /data/local 2>/dev/null || true
                 chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true
@@ -247,52 +260,68 @@ object EncryptedVaultManager {
 
                 # 1. Create sparse ${sizeGb}GB image (occupies ~0 bytes until written)
                 rm -f "${'$'}IMG" "${'$'}HDR"
-                truncate -s ${sizeGb}G "${'$'}IMG"
-                chmod 0600 "${'$'}IMG"
-
-                # 2. Attach loop device and get 512-byte sector count
-                LOOP=${'$'}(losetup -f --show "${'$'}IMG")
-                if [ -z "${'$'}LOOP" ]; then
-                    rm -f "${'$'}IMG"
-                    echo "ERROR: losetup failed"
+                if ! truncate -s ${sizeGb}G "${'$'}IMG" 2>&1; then
+                    echo "ERROR: truncate ${sizeGb}G failed"
                     exit 12
                 fi
-                SECTORS=${'$'}(blockdev --getsz "${'$'}LOOP")
+                chmod 0600 "${'$'}IMG" 2>/dev/null || true
+
+                # 2. Attach loop device and get 512-byte sector count
+                LOOP=${'$'}(losetup -f --show "${'$'}IMG" 2>&1)
+                if [ ! -b "${'$'}LOOP" ]; then
+                    cleanup_on_fail
+                    echo "ERROR: losetup failed: ${'$'}LOOP"
+                    exit 12
+                fi
+                SECTORS=${'$'}(blockdev --getsz "${'$'}LOOP" 2>&1)
+                if [ -z "${'$'}SECTORS" ] || ! [ "${'$'}SECTORS" -gt 0 ] 2>/dev/null; then
+                    cleanup_on_fail
+                    echo "ERROR: blockdev --getsz failed on ${'$'}LOOP: ${'$'}SECTORS"
+                    exit 12
+                fi
 
                 # 3. Create kernel dm-crypt AES-256-XTS device (key fed via stdin — zero argv exposure)
+                DM_ERR=""
                 DM_DEV=${'$'}(printf '%s\n' '${hexKey}' | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" aes-xts-plain64 "${'$'}LOOP" 1 allow_discards 2>/dev/null || true)
-                if [ -z "${'$'}DM_DEV" ]; then
-                    DM_DEV=${'$'}(printf '%s\n' '${hexKey}' | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" aes-xts-plain64 "${'$'}LOOP")
-                fi
-                if [ -z "${'$'}DM_DEV" ]; then
-                    losetup -d "${'$'}LOOP" 2>/dev/null || true
-                    rm -f "${'$'}IMG"
-                    echo "ERROR: dm-crypt create failed"
-                    exit 13
-                fi
-
-                # Wait briefly for ueventd to populate /dev/block/dm-X
-                WAIT_I=0
-                while [ ! -b "${'$'}DM_DEV" ] && [ "${'$'}WAIT_I" -lt 30 ]; do
-                    sleep 0.05 2>/dev/null || usleep 50000 2>/dev/null || true
-                    WAIT_I=${'$'}((WAIT_I + 1))
-                done
-                if [ ! -b "${'$'}DM_DEV" ]; then
-                    DM_MINOR=${'$'}{DM_DEV#/dev/block/dm-}
-                    DM_MAJOR=${'$'}(awk '/device-mapper/{print ${'$'}1}' /proc/devices | head -n1)
-                    [ -n "${'$'}DM_MAJOR" ] && mknod "${'$'}DM_DEV" b "${'$'}DM_MAJOR" "${'$'}DM_MINOR" 2>/dev/null || true
+                if [ -z "${'$'}DM_DEV" ] || [ ! -b "${'$'}DM_DEV" ]; then
+                    "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || true
+                    DM_OUT=${'$'}(printf '%s\n' '${hexKey}' | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" aes-xts-plain64 "${'$'}LOOP" 2>&1)
+                    DM_RC=${'$'}?
+                    if [ "${'$'}DM_RC" -ne 0 ] || [ ! -b "${'$'}DM_OUT" ]; then
+                        cleanup_on_fail
+                        echo "ERROR: dm-crypt create failed (rc=${'$'}DM_RC): ${'$'}DM_OUT"
+                        exit 13
+                    fi
+                    DM_DEV="${'$'}DM_OUT"
                 fi
 
-                # 4. Format ext4 inside encrypted dm-crypt block device
-                if command -v mkfs.ext4 >/dev/null 2>&1; then
-                    mkfs.ext4 -F -m 0 -L HollowVault "${'$'}DM_DEV" >/dev/null 2>&1 || mke2fs -t ext4 -F -m 0 "${'$'}DM_DEV" >/dev/null 2>&1
+                # 4. Format ext4 inside encrypted dm-crypt block device (sparse-friendly, fast, never silent on error)
+                MKFS_OUT=""
+                if MKFS_OUT=${'$'}(mke2fs -t ext4 -F -m 0 -E nodiscard,lazy_itable_init=1,lazy_journal_init=1 -L HollowVault "${'$'}DM_DEV" 2>&1); then
+                    :
+                elif MKFS_OUT=${'$'}(mkfs.ext4 -F -m 0 -E nodiscard "${'$'}DM_DEV" 2>&1); then
+                    :
+                elif MKFS_OUT=${'$'}(mke2fs -t ext4 -F "${'$'}DM_DEV" 2>&1); then
+                    :
                 else
-                    mke2fs -t ext4 -F -m 0 "${'$'}DM_DEV" >/dev/null 2>&1
+                    cleanup_on_fail
+                    echo "ERROR: mkfs.ext4 failed on ${'$'}DM_DEV: ${'$'}MKFS_OUT"
+                    exit 14
                 fi
 
                 # 5. Mount temporarily, create base structure, and optionally migrate existing files safely
                 mkdir -p "${'$'}TMP_MNT"
-                mount -t ext4 -o rw,noatime,discard "${'$'}DM_DEV" "${'$'}TMP_MNT" || mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}TMP_MNT"
+                MNT_OUT=""
+                if MNT_OUT=${'$'}(mount -t ext4 -o rw,noatime,discard "${'$'}DM_DEV" "${'$'}TMP_MNT" 2>&1); then
+                    :
+                elif MNT_OUT=${'$'}(mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}TMP_MNT" 2>&1); then
+                    :
+                else
+                    cleanup_on_fail
+                    echo "ERROR: temp mount failed on ${'$'}DM_DEV: ${'$'}MNT_OUT"
+                    exit 14
+                fi
+
                 mkdir -p "${'$'}TMP_MNT/Hollow_Drive" "${'$'}TMP_MNT/Hollow_Drive/Android/media" "${'$'}TMP_MNT/Hollow_Drive/DCIM/Camera" "${'$'}TMP_MNT/Hollow_Drive/Pictures" "${'$'}TMP_MNT/Hollow_Drive/Movies" "${'$'}TMP_MNT/Hollow_Drive/Music" "${'$'}TMP_MNT/Hollow_Drive/Download" "${'$'}TMP_MNT/Hollow_Drive/Documents" "${'$'}TMP_MNT/Hollow_Drive/Telegram" "${'$'}TMP_MNT/Drives"
                 touch "${'$'}TMP_MNT/.nomedia" "${'$'}TMP_MNT/Hollow_Drive/.nomedia"
 
@@ -305,12 +334,16 @@ object EncryptedVaultManager {
                 chmod 0711 "${'$'}TMP_MNT" 2>/dev/null || true
                 chcon -R u:object_r:media_rw_data_file:s0 "${'$'}TMP_MNT" 2>/dev/null || true
                 sync
-                umount "${'$'}TMP_MNT" || umount -l "${'$'}TMP_MNT"
+                umount "${'$'}TMP_MNT" 2>/dev/null || umount -l "${'$'}TMP_MNT" 2>/dev/null || true
                 rmdir "${'$'}TMP_MNT" 2>/dev/null || true
 
                 # 6. Write portable HLV1 recovery header
-                printf '%s' ${shellQuote(headerB64)} | base64 -d > "${'$'}HDR"
-                chmod 0600 "${'$'}HDR"
+                if ! (printf '%s' ${shellQuote(headerB64)} | base64 -d > "${'$'}HDR" 2>&1); then
+                    cleanup_on_fail
+                    echo "ERROR: failed writing recovery header ${'$'}HDR"
+                    exit 15
+                fi
+                chmod 0600 "${'$'}HDR" 2>/dev/null || true
 
                 # 7. Stop isolated apps, swap plain directory safely, and mount encrypted container in global PID 1 namespace
                 $forceStopBlock
@@ -321,9 +354,10 @@ object EncryptedVaultManager {
                 fi
                 mkdir -p "${'$'}MNT"
                 chmod 0711 "${'$'}MNT"
-                if nsenter -t 1 -m -- mount -t ext4 -o rw,noatime,discard "${'$'}DM_DEV" "${'$'}MNT" 2>/dev/null || \
-                   nsenter -t 1 -m -- mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}MNT" 2>/dev/null || \
-                   mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}MNT"; then
+                GMNT_OUT=""
+                if GMNT_OUT=${'$'}(nsenter -t 1 -m -- mount -t ext4 -o rw,noatime,discard "${'$'}DM_DEV" "${'$'}MNT" 2>&1) || \
+                   GMNT_OUT=${'$'}(nsenter -t 1 -m -- mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}MNT" 2>&1) || \
+                   GMNT_OUT=${'$'}(mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}MNT" 2>&1); then
                     chown 1023:1023 "${'$'}MNT" 2>/dev/null || true
                     chmod 0711 "${'$'}MNT" 2>/dev/null || true
                     chcon u:object_r:media_rw_data_file:s0 "${'$'}MNT" 2>/dev/null || true
@@ -333,17 +367,21 @@ object EncryptedVaultManager {
                     # Rollback so original plaintext files are never lost
                     rmdir "${'$'}MNT" 2>/dev/null || true
                     [ -d "${'$'}PLAIN_OLD" ] && mv "${'$'}PLAIN_OLD" "${'$'}MNT" || true
-                    "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || true
-                    losetup -d "${'$'}LOOP" 2>/dev/null || true
-                    rm -f "${'$'}IMG" "${'$'}HDR"
-                    echo "ERROR: Global mount failed; rolled back safely."
+                    cleanup_on_fail
+                    echo "ERROR: Global mount failed (${'$'}GMNT_OUT); rolled back safely."
                     exit 15
                 fi
             """.trimIndent()
 
             val res = MountManager.runAsRoot(setupScript, timeoutSeconds = 120L)
             if (res.exitCode != 0 || !res.output.contains("MOUNTED_OK:")) {
-                val errMsg = res.output.lines().lastOrNull { it.isNotBlank() } ?: "Container creation failed (exit ${res.exitCode})"
+                val errLines = res.output.lines().map { it.trim() }.filter { it.isNotBlank() }
+                val errMsg = if (errLines.isNotEmpty()) {
+                    errLines.takeLast(3).joinToString(" | ")
+                } else {
+                    "Container creation failed (exit ${res.exitCode})"
+                }
+                refreshState(context)
                 _state.value = _state.value.copy(isBusy = false, lastError = errMsg)
                 return EncryptedVaultOpResult(false, errMsg)
             }
@@ -742,7 +780,6 @@ object EncryptedVaultManager {
         val hexKey = EncryptedVaultHeader.toHex(masterKey)
 
         val mountScript = """
-            set -e
             DM_BIN=${shellQuote(dmBin)}
             IMG=${shellQuote(CONTAINER_IMG_PATH)}
             MNT=${shellQuote(mnt)}
@@ -763,32 +800,28 @@ object EncryptedVaultManager {
 
             # Reuse or create dm-crypt device
             DM_DEV=${'$'}("${'$'}DM_BIN" status "${'$'}DM_NAME" 2>/dev/null || true)
-            if [ -z "${'$'}DM_DEV" ]; then
+            if [ -z "${'$'}DM_DEV" ] || [ ! -b "${'$'}DM_DEV" ]; then
                 LOOP=${'$'}((losetup -j "${'$'}IMG" 2>/dev/null || losetup -a 2>/dev/null | grep -F "${'$'}IMG" || true) | head -n1 | cut -d: -f1)
                 if [ -z "${'$'}LOOP" ]; then
-                    LOOP=${'$'}(losetup -f --show "${'$'}IMG")
+                    LOOP=${'$'}(losetup -f --show "${'$'}IMG" 2>&1)
                 fi
-                SECTORS=${'$'}(blockdev --getsz "${'$'}LOOP")
+                if [ ! -b "${'$'}LOOP" ]; then
+                    echo "ERROR: losetup failed: ${'$'}LOOP"
+                    exit 12
+                fi
+                SECTORS=${'$'}(blockdev --getsz "${'$'}LOOP" 2>&1)
                 DM_DEV=${'$'}(printf '%s\n' '${hexKey}' | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" aes-xts-plain64 "${'$'}LOOP" 1 allow_discards 2>/dev/null || true)
-                if [ -z "${'$'}DM_DEV" ]; then
-                    DM_DEV=${'$'}(printf '%s\n' '${hexKey}' | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" aes-xts-plain64 "${'$'}LOOP")
+                if [ -z "${'$'}DM_DEV" ] || [ ! -b "${'$'}DM_DEV" ]; then
+                    "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || true
+                    DM_OUT=${'$'}(printf '%s\n' '${hexKey}' | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" aes-xts-plain64 "${'$'}LOOP" 2>&1)
+                    DM_RC=${'$'}?
+                    if [ "${'$'}DM_RC" -ne 0 ] || [ ! -b "${'$'}DM_OUT" ]; then
+                        losetup -d "${'$'}LOOP" 2>/dev/null || true
+                        echo "ERROR: dm-crypt create failed (rc=${'$'}DM_RC): ${'$'}DM_OUT"
+                        exit 13
+                    fi
+                    DM_DEV="${'$'}DM_OUT"
                 fi
-                if [ -z "${'$'}DM_DEV" ]; then
-                    losetup -d "${'$'}LOOP" 2>/dev/null || true
-                    echo "ERROR: dm-crypt create failed"
-                    exit 13
-                fi
-            fi
-
-            WAIT_I=0
-            while [ ! -b "${'$'}DM_DEV" ] && [ "${'$'}WAIT_I" -lt 30 ]; do
-                sleep 0.05 2>/dev/null || usleep 50000 2>/dev/null || true
-                WAIT_I=${'$'}((WAIT_I + 1))
-            done
-            if [ ! -b "${'$'}DM_DEV" ]; then
-                DM_MINOR=${'$'}{DM_DEV#/dev/block/dm-}
-                DM_MAJOR=${'$'}(awk '/device-mapper/{print ${'$'}1}' /proc/devices | head -n1)
-                [ -n "${'$'}DM_MAJOR" ] && mknod "${'$'}DM_DEV" b "${'$'}DM_MAJOR" "${'$'}DM_MINOR" 2>/dev/null || true
             fi
 
             # Unseal underlying mountpoint just before mounting
@@ -796,9 +829,10 @@ object EncryptedVaultManager {
             mkdir -p "${'$'}MNT"
             chmod 0711 "${'$'}MNT"
 
-            if nsenter -t 1 -m -- mount -t ext4 -o rw,noatime,discard "${'$'}DM_DEV" "${'$'}MNT" 2>/dev/null || \
-               nsenter -t 1 -m -- mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}MNT" 2>/dev/null || \
-               mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}MNT"; then
+            MNT_OUT=""
+            if MNT_OUT=${'$'}(nsenter -t 1 -m -- mount -t ext4 -o rw,noatime,discard "${'$'}DM_DEV" "${'$'}MNT" 2>&1) || \
+               MNT_OUT=${'$'}(nsenter -t 1 -m -- mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}MNT" 2>&1) || \
+               MNT_OUT=${'$'}(mount -t ext4 -o rw,noatime "${'$'}DM_DEV" "${'$'}MNT" 2>&1); then
                 chown 1023:1023 "${'$'}MNT" 2>/dev/null || true
                 chmod 0711 "${'$'}MNT" 2>/dev/null || true
                 chcon u:object_r:media_rw_data_file:s0 "${'$'}MNT" 2>/dev/null || true
@@ -810,14 +844,15 @@ object EncryptedVaultManager {
                 done
                 chmod 0000 "${'$'}MNT" 2>/dev/null || true
                 chattr +i "${'$'}MNT" 2>/dev/null || true
-                echo "ERROR: mount ext4 failed (wrong key or corrupt image)"
+                echo "ERROR: mount ext4 failed (${'$'}MNT_OUT)"
                 exit 14
             fi
         """.trimIndent()
 
         val res = MountManager.runAsRoot(mountScript, timeoutSeconds = 20L)
         if (res.exitCode != 0 || !res.output.contains("MOUNTED_OK:")) {
-            val err = res.output.lines().lastOrNull { it.isNotBlank() } ?: "Mount failed (exit ${res.exitCode})"
+            val errLines = res.output.lines().map { it.trim() }.filter { it.isNotBlank() }
+            val err = if (errLines.isNotEmpty()) errLines.takeLast(3).joinToString(" | ") else "Mount failed (exit ${res.exitCode})"
             return EncryptedVaultOpResult(false, err)
         }
 
