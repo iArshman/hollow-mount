@@ -5,30 +5,23 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Outer Hexagonal Vault Shield Ring (Safe zone 24..84) -->
+    <!-- Outer Hexagonal Vault Shield Ring -->
     <path
         android:fillColor="#00000000"
         android:strokeColor="#FFFFFF"
-        android:strokeWidth="4.5"
+        android:strokeWidth="5.2"
         android:strokeLineJoin="round"
-        android:pathData="M54,24 L79.98,39 L79.98,69 L54,84 L28.02,69 L28.02,39 Z" />
+        android:pathData="M54,23 L80.84,38.5 L80.84,69.5 L54,85 L27.16,69.5 L27.16,38.5 Z" />
 
-    <!-- Inner Hollow Eclipse Crescent Ring -->
-    <path
-        android:fillType="evenOdd"
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,35 A19,19 0 1,1 53.99,35 Z M57.5,39.5 A13.5,13.5 0 1,0 57.51,39.5 Z" />
-
-    <!-- Dimensional Core Node -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M49,50 A4.5,4.5 0 1,1 48.99,50 Z" />
-
-    <!-- Corner Precision Lock Ticks -->
+    <!-- Inner Ring -->
     <path
         android:fillColor="#00000000"
         android:strokeColor="#FFFFFF"
-        android:strokeWidth="3.2"
-        android:strokeLineCap="round"
-        android:pathData="M54,24 L54,29 M79.98,39 L75.5,41.6 M79.98,69 L75.5,66.4 M54,84 L54,79 M28.02,69 L32.5,66.4 M28.02,39 L32.5,41.6" />
+        android:strokeWidth="4.4"
+        android:pathData="M54,37 A17,17 0 1,1 53.99,37 Z" />
+
+    <!-- Keyhole Silhouette -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,46 A4.5,4.5 0 1,1 51.3,54.1 L49.8,61.5 L58.2,61.5 L56.7,54.1 A4.5,4.5 0 0,1 54,46 Z" />
 </vector>

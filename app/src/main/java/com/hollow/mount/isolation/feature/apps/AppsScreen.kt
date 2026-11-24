@@ -590,7 +590,7 @@ fun AppIsolationDetailContent(
                 )
                 Text(
                     text = appInfo.packageName,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     color = scheme.onSurfaceVariant,
                     fontFamily = JakartaFontFamily
                 )
@@ -607,7 +607,7 @@ fun AppIsolationDetailContent(
 
         Text(
             text = "How should Hollow protect this app?",
-            fontSize = 15.sp,
+            fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = JakartaFontFamily,
             color = scheme.onSurface
@@ -645,13 +645,13 @@ fun AppIsolationDetailContent(
                         Text(
                             text = mode.title,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             color = scheme.onSurface,
                             fontFamily = JakartaFontFamily
                         )
                         Text(
                             text = mode.description,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             color = scheme.onSurfaceVariant,
                             fontFamily = JakartaFontFamily
                         )
@@ -702,7 +702,7 @@ fun AppIsolationDetailContent(
                         Text(
                             text = "Allowed shared folders",
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             color = scheme.onSurface,
                             fontFamily = JakartaFontFamily
                         )
@@ -712,7 +712,7 @@ fun AppIsolationDetailContent(
                             } else {
                                 "${selectedFolders.size} enabled: ${selectedFolders.joinToString(", ")}"
                             },
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             color = if (selectedFolders.isEmpty()) scheme.onSurfaceVariant else scheme.primary,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -823,14 +823,14 @@ private fun SharedFoldersBrowserDialog(
                 Text(
                     text = "Allowed Shared Folders",
                     fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
+                    fontSize = 19.sp,
                     fontFamily = JakartaFontFamily,
                     color = scheme.onSurface
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = "Toggle ON any phone folder you want $appName to access directly.",
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     color = scheme.onSurfaceVariant,
                     fontFamily = JakartaFontFamily
                 )
@@ -887,7 +887,7 @@ private fun SharedFoldersBrowserDialog(
                         } else {
                             "Phone Storage / ${currentRelPath.replace("/", " / ")}"
                         },
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = scheme.onSurface,
                         maxLines = 1,
@@ -909,7 +909,7 @@ private fun SharedFoldersBrowserDialog(
                                 label = {
                                     Text(
                                         text = enabledRel,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.5.sp,
                                         fontFamily = JakartaFontFamily
                                     )
                                 },
@@ -996,7 +996,7 @@ private fun SharedFoldersBrowserDialog(
                                             Text(
                                                 text = folderName,
                                                 fontWeight = FontWeight.SemiBold,
-                                                fontSize = 14.sp,
+                                                fontSize = 15.sp,
                                                 color = scheme.onSurface,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -1004,7 +1004,7 @@ private fun SharedFoldersBrowserDialog(
                                             )
                                             Text(
                                                 text = if (isEnabled) "Allowed • Tap name to open subfolders" else "Tap name to open subfolders",
-                                                fontSize = 11.sp,
+                                                fontSize = 12.sp,
                                                 color = if (isEnabled) scheme.primary else scheme.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,

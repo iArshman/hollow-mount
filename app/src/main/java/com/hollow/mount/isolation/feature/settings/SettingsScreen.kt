@@ -733,14 +733,14 @@ fun SettingsScreen(
                     // Section 1: App Lock PIN
                     Text(
                         text = "1. App Lock PIN (Hollow Mount Startup)",
-                        fontSize = 13.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = scheme.onSurface,
                         fontFamily = JakartaFontFamily
                     )
                     Text(
                         text = "Locks opening the Hollow Mount app. Separate from Safe Folder encryption.",
-                        fontSize = 11.sp,
+                        fontSize = 12.5.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
@@ -767,7 +767,7 @@ fun SettingsScreen(
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Remove Lock", fontSize = 11.sp, color = scheme.error, fontFamily = JakartaFontFamily)
+                                Text("Remove Lock", fontSize = 12.5.sp, color = scheme.error, fontFamily = JakartaFontFamily)
                             }
                         }
                         Button(
@@ -782,7 +782,7 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.weight(1f).testTag("btn_save_app_lock_pin")
                         ) {
-                            Text("Save App Lock", fontSize = 11.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                            Text("Save App Lock", fontSize = 12.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                         }
                     }
 
@@ -791,14 +791,14 @@ fun SettingsScreen(
                     // Section 2: Safe Folder Encryption PIN
                     Text(
                         text = "2. Encryption PIN (Safe Folder Vault Key)",
-                        fontSize = 13.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = scheme.onSurface,
                         fontFamily = JakartaFontFamily
                     )
                     Text(
                         text = "Derives the AES-256-GCM master key (PBKDF2-SHA256) exclusively for Safe Folder files.",
-                        fontSize = 11.sp,
+                        fontSize = 12.5.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
@@ -825,7 +825,7 @@ fun SettingsScreen(
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Reset Key", fontSize = 11.sp, color = scheme.error, fontFamily = JakartaFontFamily)
+                                Text("Reset Key", fontSize = 12.5.sp, color = scheme.error, fontFamily = JakartaFontFamily)
                             }
                         }
                         Button(
@@ -840,7 +840,7 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.weight(1f).testTag("btn_save_pin")
                         ) {
-                            Text("Save Encryption PIN", fontSize = 11.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                            Text("Save Encryption PIN", fontSize = 12.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -890,7 +890,7 @@ fun SettingsScreen(
                     )
                     Text(
                         "You are running the latest version. Storage isolation hooks and PBKDF2 encryption ciphers are active and up to date.",
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
@@ -921,29 +921,29 @@ fun SettingsScreen(
                         Icon(Icons.Default.Info, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
                     }
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text("About Hollow Mount", fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = JakartaFontFamily)
+                    Text("About Hollow Mount", fontWeight = FontWeight.Bold, fontSize = 19.sp, fontFamily = JakartaFontFamily)
                 }
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         "Hollow Mount v1.0",
-                        fontSize = 15.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = scheme.onSurface,
                         fontFamily = JakartaFontFamily
                     )
                     Text(
                         "Zero-leak storage isolation and encrypted virtual drive environment for modern Android.",
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         "• Per-app sandbox redirect & separate drives\n• On-demand clean filesystem initialization\n• PBKDF2-HMAC-SHA256 user-derived Safe Folder\n• Full native Android sharing support",
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
@@ -1092,15 +1092,15 @@ fun SetupStep(step: String, title: String, desc: String) {
             Text(
                 text = title,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
+                fontSize = 14.5.sp,
                 color = scheme.onSurface,
                 fontFamily = JakartaFontFamily
             )
             Text(
                 text = desc,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 color = scheme.onSurfaceVariant,
-                lineHeight = 16.sp,
+                lineHeight = 18.sp,
                 fontFamily = JakartaFontFamily
             )
         }

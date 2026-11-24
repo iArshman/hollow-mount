@@ -318,13 +318,13 @@ fun VaultScreen(
                         ) {
                             Text(
                                 text = "Processing AES-256 stream...",
-                                fontSize = 12.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = scheme.onSecondaryContainer
                             )
                             Text(
                                 text = "${(prog * 100).toInt()}%",
-                                fontSize = 12.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = scheme.primary
                             )
@@ -395,7 +395,7 @@ fun VaultScreen(
                         Text(
                             text = "Safe Folder is empty",
                             color = scheme.onSurface,
-                            fontSize = 17.sp,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = JakartaFontFamily
                         )
@@ -403,7 +403,7 @@ fun VaultScreen(
                         Text(
                             text = "Keep private photos, documents, and notes locked away from other apps.",
                             color = scheme.onSurfaceVariant,
-                            fontSize = 13.sp,
+                            fontSize = 14.sp,
                             fontFamily = JakartaFontFamily
                         )
                     }
@@ -575,7 +575,7 @@ fun VaultFileCard(
                 Text(
                     text = fileName,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp,
+                    fontSize = 15.5.sp,
                     color = scheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -584,7 +584,7 @@ fun VaultFileCard(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = "${formatBytes(fileItem.originalSizeBytes)} • Locked",
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     color = scheme.onSurfaceVariant,
                     fontFamily = JakartaFontFamily
                 )

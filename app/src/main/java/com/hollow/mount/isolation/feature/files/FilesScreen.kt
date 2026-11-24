@@ -349,7 +349,7 @@ private fun GoogleFilesBrowseHome(
                         ) {
                             Text(
                                 text = notice ?: "",
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 color = scheme.onPrimaryContainer,
                                 fontFamily = JakartaFontFamily,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -555,7 +555,7 @@ private fun GoogleFilesBrowseHome(
                     ) {
                         Text(
                             text = "All apps use unified Hollow Drive by default. Enable isolation on any app to access its files here.",
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             color = scheme.onSurfaceVariant,
                             fontFamily = JakartaFontFamily,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
@@ -1079,7 +1079,7 @@ private fun CleanFolderExplorerView(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = crumb.label,
-                                fontSize = 11.5.sp,
+                                fontSize = 13.sp,
                                 fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (isLast) scheme.onSurface else scheme.onSurfaceVariant,
                                 fontFamily = JakartaFontFamily,
@@ -1130,14 +1130,14 @@ private fun CleanFolderExplorerView(
                     ) {
                         Text(
                             text = "${uiState.clipboardPaths.size} item(s) ready to ${if (uiState.clipboardMode == ClipboardMode.COPY) "copy" else "move"}",
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = scheme.onSecondaryContainer,
                             fontFamily = JakartaFontFamily
                         )
                         Row {
                             TextButton(onClick = { fmViewModel.clearClipboard() }) {
-                                Text("Cancel", fontSize = 12.sp)
+                                Text("Cancel", fontSize = 13.sp)
                             }
                             Button(
                                 onClick = { fmViewModel.pasteClipboardHere() },
@@ -1146,7 +1146,7 @@ private fun CleanFolderExplorerView(
                             ) {
                                 Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Paste here", fontSize = 12.sp)
+                                Text("Paste here", fontSize = 13.sp)
                             }
                         }
                     }
@@ -1164,7 +1164,7 @@ private fun CleanFolderExplorerView(
                 ) {
                     Text(
                         text = msg,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         color = scheme.onPrimaryContainer,
                         fontFamily = JakartaFontFamily,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -1915,14 +1915,14 @@ private fun PropertyInfoRow(label: String, value: String) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = label,
-            fontSize = 10.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             color = scheme.onSurfaceVariant,
             fontFamily = JakartaFontFamily
         )
         Text(
             text = value,
-            fontSize = 11.sp,
+            fontSize = 13.sp,
             color = scheme.onSurface,
             fontFamily = MonoFontFamily,
             maxLines = 2,

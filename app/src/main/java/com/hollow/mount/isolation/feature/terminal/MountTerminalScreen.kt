@@ -129,7 +129,7 @@ fun MountTerminalScreen(
                             Text(
                                 text = log,
                                 color = if (log.contains("BLOCKED") || log.contains("Error")) scheme.error else scheme.onSurface,
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 fontFamily = JetBrainsMonoFontFamily,
                                 modifier = Modifier.padding(vertical = 3.dp)
                             )
@@ -152,7 +152,7 @@ fun MountTerminalScreen(
                     ) {
                         Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Check Root", fontSize = 13.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                        Text("Check Root", fontSize = 14.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                     }
 
                     OutlinedButton(
@@ -165,7 +165,7 @@ fun MountTerminalScreen(
                     ) {
                         Icon(imageVector = Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Copy Log", fontSize = 13.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                        Text("Copy Log", fontSize = 14.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -188,7 +188,7 @@ fun MountTerminalScreen(
                                 Text(
                                     text = script,
                                     color = scheme.onSurface,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     fontFamily = JetBrainsMonoFontFamily
                                 )
                             }
@@ -206,7 +206,7 @@ fun MountTerminalScreen(
                     ) {
                         Icon(imageVector = Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Copy Boot Service Script", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, fontFamily = JakartaFontFamily)
+                        Text("Copy Boot Service Script", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, fontFamily = JakartaFontFamily)
                     }
                 }
             }
@@ -233,7 +233,7 @@ fun MountTerminalScreen(
                                     Text(
                                         text = entry.mountPoint,
                                         fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.sp,
+                                        fontSize = 14.sp,
                                         color = scheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -245,7 +245,7 @@ fun MountTerminalScreen(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = entry.device,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     color = scheme.onSurfaceVariant,
                                     fontFamily = JetBrainsMonoFontFamily
                                 )
