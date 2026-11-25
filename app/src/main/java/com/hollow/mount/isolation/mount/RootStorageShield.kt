@@ -361,6 +361,7 @@ object RootStorageShield {
             appops set "${'$'}MGR_PKG" LEGACY_storage allow 2>/dev/null || true
             pm grant "${'$'}MGR_PKG" android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
             pm grant "${'$'}MGR_PKG" android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null || true
+            cmd package set-force-queryable "${'$'}MGR_PKG" true 2>/dev/null || true
 
             # 2. Ensure /data and /data/local have traverse-only (0711) permissions and pre-create shared standard folders
             chmod 0711 /data /data/local 2>/dev/null || true
@@ -404,6 +405,9 @@ object RootStorageShield {
                 touch "${'$'}VAULT/Drives/${'$'}PKG/.nomedia" 2>/dev/null || true
                 if [ -d "${'$'}LOWER/Android/data/${'$'}PKG" ]; then
                     restorecon -R "${'$'}LOWER/Android/data/${'$'}PKG" 2>/dev/null || true
+                fi
+                if [ -d "/data/user/0/${'$'}PKG" ]; then
+                    chmod -R go-w "/data/user/0/${'$'}PKG/files" "/data/user/0/${'$'}PKG/cache" "/data/user/0/${'$'}PKG/code_cache" 2>/dev/null || true
                 fi
                 appops set "${'$'}PKG" LEGACY_storage allow 2>/dev/null || true
                 appops set "${'$'}PKG" MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true

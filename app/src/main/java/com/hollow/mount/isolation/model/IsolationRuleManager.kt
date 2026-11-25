@@ -477,19 +477,64 @@ object IsolationRuleManager {
      * True if [path] is inside any active or legacy Hollow Mount vault directory.
      */
     fun isVaultPath(path: String): Boolean {
-        val norm = path.replace("\\", "/")
-        val activeBase = CANONICAL_BASE_PATH
+        val norm = path.replace("\\", "/").trimEnd('/')
+        if (norm.startsWith("/data/user/") ||
+            norm.startsWith("/data/user_de/") ||
+            (norm.startsWith("/data/data/") && !norm.startsWith("/data/data/com.hollow.mount/files/HollowMount"))
+        ) {
+            return false
+        }
+        val activeBase = CANONICAL_BASE_PATH.trimEnd('/')
+        val customStorageBase = "/storage/emulated/0/$activeBaseFolderName"
+        val customDownloadBase = "/storage/emulated/0/Download/$activeBaseFolderName"
         return norm == activeBase ||
             norm.startsWith("$activeBase/") ||
-            norm.contains("/$activeBaseFolderName/") ||
-            norm.contains("/.HollowMount") ||
-            norm.contains("/.hollow_mount") ||
+            norm == customStorageBase ||
+            norm.startsWith("$customStorageBase/") ||
+            norm == customDownloadBase ||
+            norm.startsWith("$customDownloadBase/") ||
+            norm.startsWith("/data/local/.HollowMount") ||
+            norm.startsWith("/data/local/.hollow_mount") ||
+            norm.contains("/.HollowMount/") ||
+            norm.endsWith("/.HollowMount") ||
+            norm.contains("/.hollow_mount/") ||
+            norm.endsWith("/.hollow_mount") ||
             norm.startsWith(LEGACY_ANDROID_DATA_BASE_PATH) ||
             norm.startsWith(LEGACY_INTERNAL_BASE_PATH) ||
             norm.startsWith("/data/data/com.hollow.mount/files/HollowMount") ||
             norm.startsWith(LEGACY_DOWNLOAD_BASE_PATH) ||
             norm.startsWith(LEGACY_DOWNLOAD_DOT_BASE_PATH) ||
             norm.startsWith(LEGACY_DOT_BASE_PATH)
+    }
+
+    /**
+     * True when a relative external-storage path points to app-private `Android/data` or `Android/obb`
+     * directories (which must never be redirected into the vault).
+     */
+    fun isAppPrivateExternalRelative(rel: String): Boolean {
+        val clean = rel.trim('/')
+        return clean.equals("Android/data", ignoreCase = true) ||
+            clean.startsWith("Android/data/", ignoreCase = true) ||
+            clean.equals("Android/obb", ignoreCase = true) ||
+            clean.startsWith("Android/obb/", ignoreCase = true)
+    }
+
+    /**
+     * If an app constructs `File(Environment.getExternalStorageDirectory(), "Android/data/<pkg>/...")`
+     * after `getExternalStorageDirectory()` was redirected to the vault root, the resulting path becomes
+     * `/data/local/<vault>/Hollow_Drive/Android/data/<pkg>/...`. This helper detects that case and
+     * restores the real `/storage/emulated/0/Android/data/...` (or `Android/obb/...`) path so
+     * NagramXF's `EnvUtil`, `PluginsController`, Chaquopy, and `FileLoader` never lose access to
+     * their real app-private external directories.
+     */
+    fun restoreAppPrivateExternalPathIfNeeded(path: String): String? {
+        val norm = path.replace("\\", "/").trimEnd('/')
+        if (!isVaultPath(norm)) return null
+        val rel = extractRelative(norm)
+        if (isAppPrivateExternalRelative(rel)) {
+            return "/storage/emulated/0/$rel"
+        }
+        return null
     }
 
     /**
@@ -522,7 +567,12 @@ object IsolationRuleManager {
      * or app-private `/Android/data` and `/Android/obb` directories.
      */
     fun shouldInterceptExternalPath(pkg: String, path: String): Boolean {
-        val norm = path.replace("\\", "/").trimEnd('/')
+        val rawNorm = path.replace("\\", "/").trimEnd('/')
+        val norm = if (rawNorm.contains("/../") || rawNorm.endsWith("/..")) {
+            normalizeLexicalAbsolutePath(rawNorm).trimEnd('/')
+        } else {
+            rawNorm
+        }
         if (!norm.startsWith("/storage/emulated/0") &&
             !norm.startsWith("/sdcard") &&
             !norm.startsWith("/mnt/sdcard") &&
@@ -541,10 +591,7 @@ object IsolationRuleManager {
         }
         val rel = extractRelative(norm)
         if (rel.equals("Android", ignoreCase = true) ||
-            rel.equals("Android/data", ignoreCase = true) ||
-            rel.startsWith("Android/data/", ignoreCase = true) ||
-            rel.equals("Android/obb", ignoreCase = true) ||
-            rel.startsWith("Android/obb/", ignoreCase = true) ||
+            isAppPrivateExternalRelative(rel) ||
             (pkg.isNotBlank() && (
                 norm.contains("/Android/data/$pkg") ||
                 norm.contains("/Android/obb/$pkg")

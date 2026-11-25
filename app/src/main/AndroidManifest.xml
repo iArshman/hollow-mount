@@ -21,7 +21,11 @@
         <package android:name="org.telegram.messenger.web" />
         <package android:name="tw.nekomimi.nekogram" />
         <package android:name="xyz.nextalone.nagram" />
+        <package android:name="nu.gpu.nagram" />
+        <package android:name="nu.gpu.nagramx" />
+        <package android:name="nu.gpu.nagram.web" />
         <package android:name="com.exteragram.messenger" />
+        <package android:name="org.forkgram.messenger" />
         <package android:name="org.telegram.plus" />
     </queries>
 
