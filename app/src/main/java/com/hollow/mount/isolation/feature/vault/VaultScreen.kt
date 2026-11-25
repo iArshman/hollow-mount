@@ -411,7 +411,7 @@ fun VaultScreen(
             } else {
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
-                    contentPadding = PaddingValues(bottom = 96.dp),
+                    contentPadding = PaddingValues(bottom = 152.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     itemsIndexed(filteredFiles, key = { _, item -> item.id }) { index, fileItem ->
@@ -439,7 +439,7 @@ fun VaultScreen(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(16.dp)
+                .padding(end = 16.dp, bottom = 88.dp)
         ) {
             M3ETonalIconButton(
                 onClick = { showCreateDialog = true },

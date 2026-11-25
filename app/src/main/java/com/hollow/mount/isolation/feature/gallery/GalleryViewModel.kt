@@ -149,7 +149,8 @@ data class ProGalleryState(
     val items: List<GalleryMediaItem> = emptyList(),
     val albums: List<GalleryAlbumSummary> = emptyList(),
     val selectedIds: Set<String> = emptySet(),
-    val isLoading: Boolean = false
+    val isLoading: Boolean = false,
+    val lastTrashBatchId: String? = null
 )
 
 /**
@@ -319,6 +320,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             if (!next.add(id)) next.remove(id)
             state.copy(selectedIds = next)
         }
+    }
+
+    fun setSelectedIds(ids: Set<String>) {
+        _proState.update { it.copy(selectedIds = ids) }
     }
 
     fun selectAllItems() {
@@ -567,6 +572,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun loadDeviceMedia(favs: Set<String>): List<GalleryMediaItem> {
         val result = mutableListOf<GalleryMediaItem>()
+        // 1. Device Images
         try {
             val projection = arrayOf(
                 MediaStore.Images.Media._ID,
@@ -592,10 +598,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 val wCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
                 val hCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
                 var count = 0
-                while (cursor.moveToNext() && count < 150) {
+                while (cursor.moveToNext() && count < 180) {
                     val mediaId = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: "IMG_$mediaId.jpg"
-                    val bucket = cursor.getString(bucketCol) ?: "Device Media"
+                    val bucket = cursor.getString(bucketCol) ?: "Device Photos"
                     val size = cursor.getLong(sizeCol)
                     val dateSec = cursor.getLong(dateCol)
                     val w = cursor.getInt(wCol)
@@ -623,25 +629,145 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
         } catch (_: Exception) {
         }
-        // Fallback: if MediaStore has no entries or permission isn't granted, also include external app media dirs
-        if (result.isEmpty()) {
-            ctx.getExternalFilesDirs(null).filterNotNull().forEach { dir ->
-                dir.walkTopDown().maxDepth(3).forEach { file ->
-                    if (file.isFile && !file.name.startsWith(".")) {
-                        val id = "ext:${file.absolutePath}"
-                        result.add(
-                            GalleryMediaItem(
-                                id = id,
-                                name = file.name,
-                                albumName = file.parentFile?.name ?: "External",
-                                kind = kindOf(file.name),
-                                sizeBytes = file.length(),
-                                modifiedMillis = file.lastModified(),
-                                sourceTab = GallerySourceTab.DEVICE_MEDIA,
-                                isFavorite = favs.contains(id),
-                                localFile = file
-                            )
+
+        // 2. Device Videos
+        try {
+            val videoProjection = arrayOf(
+                MediaStore.Video.Media._ID,
+                MediaStore.Video.Media.DISPLAY_NAME,
+                MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+                MediaStore.Video.Media.SIZE,
+                MediaStore.Video.Media.DATE_MODIFIED,
+                MediaStore.Video.Media.WIDTH,
+                MediaStore.Video.Media.HEIGHT
+            )
+            ctx.contentResolver.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                videoProjection,
+                null,
+                null,
+                "${MediaStore.Video.Media.DATE_MODIFIED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_MODIFIED)
+                val wCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
+                val hCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
+                var count = 0
+                while (cursor.moveToNext() && count < 120) {
+                    val mediaId = cursor.getLong(idCol)
+                    val name = cursor.getString(nameCol) ?: "VID_$mediaId.mp4"
+                    val bucket = cursor.getString(bucketCol) ?: "Device Videos"
+                    val size = cursor.getLong(sizeCol)
+                    val dateSec = cursor.getLong(dateCol)
+                    val w = cursor.getInt(wCol)
+                    val h = cursor.getInt(hCol)
+                    val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, mediaId)
+                    val id = "device_vid:$mediaId"
+                    result.add(
+                        GalleryMediaItem(
+                            id = id,
+                            name = name,
+                            albumName = bucket,
+                            kind = FileKind.VIDEO,
+                            sizeBytes = size,
+                            modifiedMillis = dateSec * 1000L,
+                            sourceTab = GallerySourceTab.DEVICE_MEDIA,
+                            isEncrypted = false,
+                            isFavorite = favs.contains(id),
+                            contentUri = uri,
+                            width = w,
+                            height = h
                         )
+                    )
+                    count++
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        // 3. Device Audio
+        try {
+            val audioProjection = arrayOf(
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.ALBUM,
+                MediaStore.Audio.Media.SIZE,
+                MediaStore.Audio.Media.DATE_MODIFIED
+            )
+            ctx.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                audioProjection,
+                null,
+                null,
+                "${MediaStore.Audio.Media.DATE_MODIFIED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
+                var count = 0
+                while (cursor.moveToNext() && count < 120) {
+                    val mediaId = cursor.getLong(idCol)
+                    val name = cursor.getString(nameCol) ?: "AUD_$mediaId.mp3"
+                    val bucket = cursor.getString(albumCol) ?: "Device Audio"
+                    val size = cursor.getLong(sizeCol)
+                    val dateSec = cursor.getLong(dateCol)
+                    val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId)
+                    val id = "device_aud:$mediaId"
+                    result.add(
+                        GalleryMediaItem(
+                            id = id,
+                            name = name,
+                            albumName = bucket,
+                            kind = FileKind.AUDIO,
+                            sizeBytes = size,
+                            modifiedMillis = dateSec * 1000L,
+                            sourceTab = GallerySourceTab.DEVICE_MEDIA,
+                            isEncrypted = false,
+                            isFavorite = favs.contains(id),
+                            contentUri = uri
+                        )
+                    )
+                    count++
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        // Fallback: if MediaStore has no entries or permission isn't granted, also scan shared storage DCIM/Pictures/Movies/Music
+        if (result.isEmpty()) {
+            val fallbackRoots = buildList {
+                addAll(ctx.getExternalFilesDirs(null).filterNotNull())
+                listOf("DCIM", "Pictures", "Movies", "Music", "Download").forEach { sub ->
+                    val f = File("/storage/emulated/0", sub)
+                    if (f.exists()) add(f)
+                }
+            }
+            val seen = HashSet<String>()
+            fallbackRoots.forEach { dir ->
+                dir.walkTopDown().maxDepth(3).forEach { file ->
+                    if (file.isFile && !file.name.startsWith(".") && seen.add(file.absolutePath)) {
+                        val k = kindOf(file.name)
+                        if (k == FileKind.IMAGE || k == FileKind.VIDEO || k == FileKind.AUDIO) {
+                            val id = "ext:${file.absolutePath}"
+                            result.add(
+                                GalleryMediaItem(
+                                    id = id,
+                                    name = file.name,
+                                    albumName = file.parentFile?.name ?: "Phone Storage",
+                                    kind = k,
+                                    sizeBytes = file.length(),
+                                    modifiedMillis = file.lastModified(),
+                                    sourceTab = GallerySourceTab.DEVICE_MEDIA,
+                                    isFavorite = favs.contains(id),
+                                    localFile = file
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -686,12 +812,59 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         } catch (_: Throwable) { null }
     }
 
+    private fun toFileEntryItem(item: GalleryMediaItem, file: File): com.hollow.mount.isolation.feature.files.FileEntryItem {
+        val category = when (item.kind) {
+            FileKind.VIDEO -> com.hollow.mount.isolation.feature.files.FileCategory.VIDEO
+            FileKind.AUDIO -> com.hollow.mount.isolation.feature.files.FileCategory.AUDIO
+            else -> com.hollow.mount.isolation.feature.files.FileCategory.IMAGE
+        }
+        return com.hollow.mount.isolation.feature.files.FileEntryItem(
+            name = file.name,
+            path = file.absolutePath,
+            isDirectory = false,
+            sizeBytes = item.sizeBytes,
+            lastModified = item.modifiedMillis,
+            childCount = 0,
+            extension = file.extension.lowercase(),
+            category = category
+        )
+    }
+
+    /**
+     * Frame-0 synchronous memory cache lookup so scrolling media tiles and filmstrip items
+     * render immediately without pop-in flicker.
+     */
+    fun peekMediaBitmap(item: GalleryMediaItem, fullRes: Boolean = false): Bitmap? {
+        if (item.kind != FileKind.IMAGE && item.kind != FileKind.VIDEO) return null
+        val maxSide = if (fullRes) FULL_SIDE else THUMB_SIDE
+        val cacheKey = "${item.id}|${item.modifiedMillis}|$maxSide"
+        thumbs.get(cacheKey)?.let { return it }
+        if (!fullRes && item.localFile != null) {
+            return com.hollow.mount.isolation.feature.files.FileThumbnailEngine.peekMemory(
+                entry = toFileEntryItem(item, item.localFile),
+                maxSidePx = maxSide
+            )
+        }
+        return null
+    }
+
     suspend fun loadMediaBitmap(item: GalleryMediaItem, fullRes: Boolean = false): Bitmap? = withContext(Dispatchers.IO) {
         if (item.kind != FileKind.IMAGE && item.kind != FileKind.VIDEO) return@withContext null
         val maxSide = if (fullRes) FULL_SIDE else THUMB_SIDE
         val cacheKey = "${item.id}|${item.modifiedMillis}|$maxSide"
         if (!fullRes) {
             thumbs.get(cacheKey)?.let { return@withContext it }
+            if (item.localFile != null && item.localFile.exists()) {
+                val engineBmp = com.hollow.mount.isolation.feature.files.FileThumbnailEngine.load(
+                    context = ctx,
+                    entry = toFileEntryItem(item, item.localFile),
+                    maxSidePx = maxSide
+                )
+                if (engineBmp != null) {
+                    thumbs.put(cacheKey, engineBmp)
+                    return@withContext engineBmp
+                }
+            }
         }
 
         decodeGate.withPermit {
@@ -990,16 +1163,23 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun batchDeleteSelected() {
+    fun batchDeleteSelected(permanent: Boolean = false) {
         val current = _proState.value
         val selectedItems = current.items.filter { current.selectedIds.contains(it.id) }
         if (selectedItems.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             val vaultRepo = isoApp?.vaultRepository
+            val localPathsToTrash = mutableListOf<String>()
             var deleted = 0
             for (item in selectedItems) {
                 when {
-                    item.localFile != null -> if (item.localFile.delete()) deleted++
+                    item.localFile != null -> {
+                        if (permanent) {
+                            if (item.localFile.delete()) deleted++
+                        } else {
+                            localPathsToTrash.add(item.localFile.absolutePath)
+                        }
+                    }
                     item.vaultItem != null -> {
                         File(item.vaultItem.physicalPath).delete()
                         vaultRepo?.deleteVaultFileById(item.vaultItem.id)
@@ -1007,18 +1187,54 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             }
+            var batchId: String? = null
+            if (localPathsToTrash.isNotEmpty()) {
+                com.hollow.mount.isolation.feature.files.HollowTrashManager.init(ctx)
+                val bid = UUID.randomUUID().toString()
+                var movedCount = 0
+                for (p in localPathsToTrash) {
+                    val trashed = com.hollow.mount.isolation.feature.files.HollowTrashManager.trashSingleBlocking(
+                        ctx,
+                        File(p),
+                        bid
+                    )
+                    if (trashed != null) movedCount++
+                }
+                if (movedCount > 0) {
+                    batchId = bid
+                    deleted += movedCount
+                }
+            }
             thumbs.evictAll()
-            _proState.update { it.copy(selectedIds = emptySet()) }
-            _notice.value = "Deleted $deleted item(s)."
+            _proState.update { it.copy(selectedIds = emptySet(), lastTrashBatchId = batchId) }
+            _notice.value = if (batchId != null) {
+                "Moved $deleted item(s) to Recycle Bin."
+            } else {
+                "Deleted $deleted item(s)."
+            }
             reloadProGallery()
         }
     }
 
-    fun deleteMediaItem(item: GalleryMediaItem) {
+    fun deleteMediaItem(item: GalleryMediaItem, permanent: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
             val vaultRepo = isoApp?.vaultRepository
+            var batchId: String? = null
             when {
-                item.localFile != null -> item.localFile.delete()
+                item.localFile != null -> {
+                    if (permanent) {
+                        item.localFile.delete()
+                    } else {
+                        com.hollow.mount.isolation.feature.files.HollowTrashManager.init(ctx)
+                        val bid = UUID.randomUUID().toString()
+                        val trashed = com.hollow.mount.isolation.feature.files.HollowTrashManager.trashSingleBlocking(
+                            ctx,
+                            item.localFile,
+                            bid
+                        )
+                        if (trashed != null) batchId = bid
+                    }
+                }
                 item.vaultItem != null -> {
                     File(item.vaultItem.physicalPath).delete()
                     vaultRepo?.deleteVaultFileById(item.vaultItem.id)
@@ -1028,7 +1244,29 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             thumbs.evictAll()
-            _notice.value = "Deleted ${item.name}."
+            _proState.update { it.copy(lastTrashBatchId = batchId) }
+            _notice.value = if (batchId != null) {
+                "Moved ${item.name} to Recycle Bin."
+            } else {
+                "Deleted ${item.name}."
+            }
+            reloadProGallery()
+        }
+    }
+
+    fun undoLastTrash() {
+        val batchId = _proState.value.lastTrashBatchId ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            com.hollow.mount.isolation.feature.files.HollowTrashManager.init(ctx)
+            val ids = com.hollow.mount.isolation.feature.files.HollowTrashManager.idsForBatch(batchId)
+            var restored = 0
+            for (id in ids) {
+                if (com.hollow.mount.isolation.feature.files.HollowTrashManager.restoreSingleBlocking(ctx, id) != null) {
+                    restored++
+                }
+            }
+            _proState.update { it.copy(lastTrashBatchId = null) }
+            _notice.value = "Restored $restored item(s) from Recycle Bin."
             reloadProGallery()
         }
     }

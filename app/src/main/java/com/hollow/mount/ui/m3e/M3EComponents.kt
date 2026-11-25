@@ -312,6 +312,7 @@ fun <T> M3EConnectedButtonGroup(
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
+    val isDense = items.size >= 5
     Row(
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         modifier = modifier.fillMaxWidth()
@@ -358,12 +359,18 @@ fun <T> M3EConnectedButtonGroup(
                 bottomEnd = endCorner
             )
 
+            val baseWeight = when {
+                isDense && label.length >= 6 -> 1.16f
+                isDense && label.length <= 3 -> 0.84f
+                else -> 1f
+            }
+
             Surface(
                 color = bg,
                 shape = shape,
                 modifier = Modifier
-                    .weight(if (isSelected) 1.12f else 1f)
-                    .height(42.dp)
+                    .weight(if (isSelected) baseWeight * 1.06f else baseWeight)
+                    .height(40.dp)
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
@@ -377,15 +384,16 @@ fun <T> M3EConnectedButtonGroup(
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = 6.dp)
+                    modifier = Modifier.padding(horizontal = if (isDense) 3.dp else 6.dp)
                 ) {
                     Text(
                         text = label,
-                        fontSize = 13.sp,
+                        fontSize = if (isDense) 12.sp else 13.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         color = fg,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip,
                         fontFamily = JakartaFontFamily
                     )
                 }

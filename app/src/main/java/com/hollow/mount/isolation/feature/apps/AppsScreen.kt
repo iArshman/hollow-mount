@@ -181,7 +181,7 @@ fun AppsScreen(
     ) {
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(2.dp),
-            contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 140.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp)
