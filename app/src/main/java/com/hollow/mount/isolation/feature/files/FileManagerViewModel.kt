@@ -14,12 +14,16 @@ import com.hollow.mount.isolation.data.entity.VaultFileItem
 import com.hollow.mount.isolation.model.IsolationMode
 import com.hollow.mount.isolation.model.IsolationRuleManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -122,6 +126,25 @@ data class FilePropertiesDetail(
     val sha256: String
 )
 
+data class ExplorerTabState(
+    val id: Long,
+    val rootType: StorageRootType,
+    val separateDrivePkg: String? = null,
+    val driveTitle: String,
+    val categoryFilter: Set<FileCategory>? = null,
+    val rootPath: String,
+    val currentPath: String,
+    val breadcrumbs: List<BreadcrumbSegment> = emptyList(),
+    val entries: List<FileEntryItem> = emptyList(),
+    val itemsPath: String? = null,
+    val forward: Boolean = true,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+) {
+    val displayTitle: String
+        get() = breadcrumbs.lastOrNull()?.label ?: driveTitle.ifBlank { rootType.title }
+}
+
 data class FileManagerUiState(
     val activeRoot: StorageRootType = StorageRootType.WORKSPACE,
     val activeSeparateDrivePkg: String? = null,
@@ -131,6 +154,8 @@ data class FileManagerUiState(
     val currentPath: String = "",
     val breadcrumbs: List<BreadcrumbSegment> = emptyList(),
     val entries: List<FileEntryItem> = emptyList(),
+    val itemsPath: String? = null,
+    val forward: Boolean = true,
     val selectedPaths: Set<String> = emptySet(),
     val clipboardPaths: List<String> = emptyList(),
     val clipboardMode: ClipboardMode = ClipboardMode.COPY,
@@ -141,8 +166,18 @@ data class FileManagerUiState(
     val showHiddenFiles: Boolean = false,
     val isLoading: Boolean = false,
     val storageBreakdown: StorageBreakdown = StorageBreakdown(),
-    val errorMessage: String? = null
-)
+    val errorMessage: String? = null,
+    val tabs: List<ExplorerTabState> = emptyList(),
+    val activeTabIndex: Int = 0,
+    val isDualPane: Boolean = false,
+    val activePane: Int = 0,
+    val secondaryPane: ExplorerTabState? = null,
+    val secondarySelectedPaths: Set<String> = emptySet(),
+    val lastTrashBatchId: String? = null
+) {
+    val activeTabId: Long
+        get() = tabs.getOrNull(activeTabIndex)?.id ?: 1L
+}
 
 class FileManagerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -354,7 +389,24 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private val thumbCache = object : android.util.LruCache<String, android.graphics.Bitmap>(96) {}
+    private val nextTabId = AtomicLong(1L)
+
+    // 48-folder LRU directory listing cache: returning to recent folders renders in 0ms, then refreshes silently.
+    private val listingCache = object : LinkedHashMap<String, List<FileEntryItem>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<FileEntryItem>>?): Boolean = size > 48
+    }
+
+    // Per-(tabId, folderPath) scroll position memory (firstVisibleItemIndex to scrollOffset).
+    private val scrollPositions = HashMap<Pair<Long, String>, Pair<Int, Int>>()
+
+    private var primaryLoadJob: Job? = null
+    private var primaryCountJob: Job? = null
+    private var secondaryLoadJob: Job? = null
+    private var secondaryCountJob: Job? = null
+    private var searchDebounceJob: Job? = null
+
+    val activeOperation: StateFlow<ActiveFileOperation?> = FileOperationQueue.active
+    val trashItems: StateFlow<List<HollowTrashItem>> = HollowTrashManager.items
 
     private val _uiState = MutableStateFlow(
         FileManagerUiState(
@@ -362,7 +414,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             activeSeparateDrivePkg = null,
             activeDriveTitle = "Hollow Drive",
             rootPath = SHARED_DRIVE_PATH,
-            currentPath = SHARED_DRIVE_PATH
+            currentPath = SHARED_DRIVE_PATH,
+            tabs = listOf(
+                ExplorerTabState(
+                    id = 1L,
+                    rootType = StorageRootType.WORKSPACE,
+                    driveTitle = "Hollow Drive",
+                    rootPath = SHARED_DRIVE_PATH,
+                    currentPath = SHARED_DRIVE_PATH
+                )
+            ),
+            activeTabIndex = 0
         )
     )
     val uiState: StateFlow<FileManagerUiState> = _uiState.asStateFlow()
@@ -371,11 +433,18 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     val notice: StateFlow<String?> = _notice.asStateFlow()
 
     init {
+        HollowTrashManager.init(ctx)
         viewModelScope.launch(Dispatchers.IO) {
+            HollowTrashManager.purgeExpired(ctx)
             val resolvedRoot = workspaceRoot.absolutePath
             _uiState.update { state ->
                 if (state.activeRoot == StorageRootType.WORKSPACE) {
-                    state.copy(rootPath = resolvedRoot, currentPath = resolvedRoot)
+                    val updatedTabs = state.tabs.mapIndexed { i, t ->
+                        if (i == state.activeTabIndex && t.rootType == StorageRootType.WORKSPACE) {
+                            t.copy(rootPath = resolvedRoot, currentPath = resolvedRoot)
+                        } else t
+                    }
+                    state.copy(rootPath = resolvedRoot, currentPath = resolvedRoot, tabs = updatedTabs)
                 } else {
                     state
                 }
@@ -384,22 +453,40 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             refreshStorageBreakdown()
         }
         viewModelScope.launch(Dispatchers.IO) {
+            FileOperationQueue.results.collect { result ->
+                _notice.value = result.message
+                _uiState.update { it.copy(lastTrashBatchId = result.trashBatchId) }
+                invalidateListingCache()
+                refreshDirectory()
+                if (_uiState.value.isDualPane) refreshSecondaryDirectory()
+                refreshStorageBreakdown()
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
             isoApp?.settingsRepository?.settings?.collect { appSettings ->
                 val newRoot = resolveHollowDriveRoot(ctx).absolutePath
                 var shouldRefresh = false
                 _uiState.update { state ->
                     if (state.activeRoot == StorageRootType.WORKSPACE && state.rootPath != newRoot) {
                         shouldRefresh = true
+                        val newTitle = appSettings.customDriveName.removePrefix(".").ifBlank { "Hollow Drive" }
+                        val updatedTabs = state.tabs.mapIndexed { idx, tab ->
+                            if (idx == state.activeTabIndex) {
+                                tab.copy(rootPath = newRoot, currentPath = newRoot, driveTitle = newTitle)
+                            } else tab
+                        }
                         state.copy(
                             rootPath = newRoot,
                             currentPath = newRoot,
-                            activeDriveTitle = appSettings.customDriveName.removePrefix(".").ifBlank { "Hollow Drive" }
+                            activeDriveTitle = newTitle,
+                            tabs = updatedTabs
                         )
                     } else {
                         state
                     }
                 }
                 if (shouldRefresh) {
+                    invalidateListingCache()
                     refreshDirectory()
                     refreshStorageBreakdown()
                 }
@@ -413,7 +500,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         mode = IsolationMode.SHARED_WORKSPACE
                     )
                     IsolationRuleManager.initializeDriveStructure(canonicalDrive)
+                    invalidateListingCache()
                     refreshDirectory()
+                    if (_uiState.value.isDualPane) refreshSecondaryDirectory()
                     refreshStorageBreakdown()
                 }
             }
@@ -423,7 +512,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             var prevEnabled: Boolean? = null
             com.hollow.mount.isolation.mount.EncryptedVaultManager.state.collect { vaultSt ->
                 if (prevMounted != null && (prevMounted != vaultSt.isMounted || prevEnabled != vaultSt.isEnabledInSettings)) {
+                    HollowTrashManager.reloadFromDisk()
+                    invalidateListingCache()
                     refreshDirectory()
+                    if (_uiState.value.isDualPane) refreshSecondaryDirectory()
                     refreshStorageBreakdown()
                 }
                 prevMounted = vaultSt.isMounted
@@ -434,6 +526,285 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun clearNotice() {
         _notice.value = null
+        _uiState.update { it.copy(lastTrashBatchId = null) }
+    }
+
+    fun cancelActiveOperation() {
+        FileOperationQueue.cancelCurrent(ctx)
+    }
+
+    private fun invalidateListingCache() {
+        synchronized(listingCache) {
+            listingCache.clear()
+        }
+    }
+
+    fun scrollFor(tabId: Long, path: String): Pair<Int, Int> {
+        pruneScroll(tabId, path)
+        return scrollPositions[tabId to path] ?: (0 to 0)
+    }
+
+    fun saveScroll(tabId: Long, path: String, index: Int, offset: Int) {
+        if (path.isBlank()) return
+        scrollPositions[tabId to path] = index to offset
+    }
+
+    private fun pruneScroll(tabId: Long, activePath: String) {
+        if (activePath.isBlank()) return
+        scrollPositions.keys.removeAll { (id, p) ->
+            id == tabId && !(activePath == p || activePath.startsWith("$p/"))
+        }
+    }
+
+    private fun syncActiveTabSnapshot() {
+        _uiState.update { state ->
+            val currentTabs = state.tabs.ifEmpty {
+                listOf(
+                    ExplorerTabState(
+                        id = nextTabId.incrementAndGet(),
+                        rootType = state.activeRoot,
+                        separateDrivePkg = state.activeSeparateDrivePkg,
+                        driveTitle = state.activeDriveTitle,
+                        categoryFilter = state.activeCategoryFilter,
+                        rootPath = state.rootPath,
+                        currentPath = state.currentPath,
+                        breadcrumbs = state.breadcrumbs,
+                        entries = state.entries,
+                        itemsPath = state.itemsPath,
+                        forward = state.forward
+                    )
+                )
+            }
+            val idx = state.activeTabIndex.coerceIn(0, currentTabs.lastIndex)
+            val updated = currentTabs.mapIndexed { i, tab ->
+                if (i == idx) {
+                    tab.copy(
+                        rootType = state.activeRoot,
+                        separateDrivePkg = state.activeSeparateDrivePkg,
+                        driveTitle = state.activeDriveTitle,
+                        categoryFilter = state.activeCategoryFilter,
+                        rootPath = state.rootPath,
+                        currentPath = state.currentPath,
+                        breadcrumbs = state.breadcrumbs,
+                        entries = state.entries,
+                        itemsPath = state.itemsPath,
+                        forward = state.forward,
+                        isLoading = state.isLoading,
+                        errorMessage = state.errorMessage
+                    )
+                } else tab
+            }
+            state.copy(tabs = updated, activeTabIndex = idx)
+        }
+    }
+
+    // ---- Multi-Tab & Dual-Pane Browsing ----------------------------------------------------
+
+    fun openNewTab(type: StorageRootType = StorageRootType.WORKSPACE, subDirName: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val rootDir = resolveRootDir(type)
+            val targetDir = if (!subDirName.isNullOrBlank()) {
+                File(rootDir, subDirName).apply { try { mkdirs() } catch (_: Throwable) {} }
+            } else {
+                rootDir
+            }
+            val newTab = ExplorerTabState(
+                id = nextTabId.incrementAndGet(),
+                rootType = type,
+                driveTitle = type.title,
+                rootPath = rootDir.absolutePath,
+                currentPath = targetDir.absolutePath
+            )
+            _uiState.update { state ->
+                val list = state.tabs + newTab
+                state.copy(
+                    tabs = list,
+                    activeTabIndex = list.lastIndex,
+                    activeRoot = newTab.rootType,
+                    activeSeparateDrivePkg = null,
+                    activeDriveTitle = newTab.driveTitle,
+                    activeCategoryFilter = null,
+                    rootPath = newTab.rootPath,
+                    currentPath = newTab.currentPath,
+                    selectedPaths = emptySet(),
+                    searchQuery = "",
+                    forward = true,
+                    errorMessage = null
+                )
+            }
+            refreshDirectory()
+        }
+    }
+
+    fun switchTab(index: Int) {
+        val state = _uiState.value
+        val target = state.tabs.getOrNull(index) ?: return
+        if (index == state.activeTabIndex) return
+        _uiState.update {
+            it.copy(
+                activeTabIndex = index,
+                activeRoot = target.rootType,
+                activeSeparateDrivePkg = target.separateDrivePkg,
+                activeDriveTitle = target.driveTitle,
+                activeCategoryFilter = target.categoryFilter,
+                rootPath = target.rootPath,
+                currentPath = target.currentPath,
+                breadcrumbs = target.breadcrumbs,
+                entries = target.entries,
+                itemsPath = target.itemsPath,
+                selectedPaths = emptySet(),
+                searchQuery = "",
+                forward = index > state.activeTabIndex,
+                errorMessage = target.errorMessage
+            )
+        }
+        refreshDirectory()
+    }
+
+    fun closeTab(index: Int) {
+        val state = _uiState.value
+        if (state.tabs.size <= 1) return
+        val removed = state.tabs.getOrNull(index) ?: return
+        scrollPositions.keys.removeAll { it.first == removed.id }
+        val nextTabs = state.tabs.toMutableList().apply { removeAt(index) }
+        val nextIdx = when {
+            index < state.activeTabIndex -> state.activeTabIndex - 1
+            index == state.activeTabIndex -> index.coerceAtMost(nextTabs.lastIndex)
+            else -> state.activeTabIndex
+        }
+        val active = nextTabs[nextIdx]
+        _uiState.update {
+            it.copy(
+                tabs = nextTabs,
+                activeTabIndex = nextIdx,
+                activeRoot = active.rootType,
+                activeSeparateDrivePkg = active.separateDrivePkg,
+                activeDriveTitle = active.driveTitle,
+                activeCategoryFilter = active.categoryFilter,
+                rootPath = active.rootPath,
+                currentPath = active.currentPath,
+                breadcrumbs = active.breadcrumbs,
+                entries = active.entries,
+                itemsPath = active.itemsPath,
+                selectedPaths = emptySet(),
+                searchQuery = "",
+                errorMessage = active.errorMessage
+            )
+        }
+        refreshDirectory()
+    }
+
+    fun toggleDualPane() {
+        val currentlyDual = _uiState.value.isDualPane
+        if (currentlyDual) {
+            _uiState.update {
+                it.copy(isDualPane = false, activePane = 0, secondarySelectedPaths = emptySet())
+            }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val primaryRoot = _uiState.value.activeRoot
+            val secondaryRootType = if (primaryRoot == StorageRootType.SHARED_STORAGE) {
+                StorageRootType.WORKSPACE
+            } else {
+                StorageRootType.SHARED_STORAGE
+            }
+            val secRoot = resolveRootDir(secondaryRootType)
+            val existing = _uiState.value.secondaryPane
+            val secTab = existing ?: ExplorerTabState(
+                id = nextTabId.incrementAndGet(),
+                rootType = secondaryRootType,
+                driveTitle = secondaryRootType.title,
+                rootPath = secRoot.absolutePath,
+                currentPath = secRoot.absolutePath
+            )
+            _uiState.update {
+                it.copy(
+                    isDualPane = true,
+                    activePane = 0,
+                    secondaryPane = secTab,
+                    secondarySelectedPaths = emptySet()
+                )
+            }
+            refreshSecondaryDirectory()
+        }
+    }
+
+    fun setActivePane(pane: Int) {
+        _uiState.update { it.copy(activePane = pane.coerceIn(0, 1)) }
+    }
+
+    fun switchSecondaryRoot(type: StorageRootType) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val rootDir = resolveRootDir(type)
+            _uiState.update { state ->
+                val cur = state.secondaryPane
+                state.copy(
+                    secondaryPane = ExplorerTabState(
+                        id = cur?.id ?: nextTabId.incrementAndGet(),
+                        rootType = type,
+                        driveTitle = type.title,
+                        rootPath = rootDir.absolutePath,
+                        currentPath = rootDir.absolutePath
+                    ),
+                    secondarySelectedPaths = emptySet()
+                )
+            }
+            refreshSecondaryDirectory()
+        }
+    }
+
+    fun navigateSecondaryTo(path: String) {
+        val sec = _uiState.value.secondaryPane ?: return
+        val forward = path.length >= sec.currentPath.length
+        _uiState.update { state ->
+            state.copy(
+                secondaryPane = state.secondaryPane?.copy(
+                    currentPath = path,
+                    forward = forward
+                ),
+                secondarySelectedPaths = emptySet()
+            )
+        }
+        refreshSecondaryDirectory()
+    }
+
+    fun navigateSecondaryUp(): Boolean {
+        val sec = _uiState.value.secondaryPane ?: return false
+        val current = File(sec.currentPath)
+        val root = File(sec.rootPath)
+        if (current.absolutePath == root.absolutePath) return false
+        val parent = current.parentFile ?: return false
+        val target = if (!parent.absolutePath.startsWith(root.absolutePath)) root.absolutePath else parent.absolutePath
+        navigateSecondaryTo(target)
+        return true
+    }
+
+    fun toggleSecondarySelection(path: String) {
+        _uiState.update { state ->
+            val next = state.secondarySelectedPaths.toMutableSet()
+            if (!next.add(path)) next.remove(path)
+            state.copy(secondarySelectedPaths = next)
+        }
+    }
+
+    fun clearSecondarySelection() {
+        _uiState.update { it.copy(secondarySelectedPaths = emptySet()) }
+    }
+
+    fun transferToOtherPane(paths: List<String>, fromSecondary: Boolean, move: Boolean) {
+        if (paths.isEmpty()) return
+        val destDir = if (fromSecondary) {
+            _uiState.value.currentPath
+        } else {
+            _uiState.value.secondaryPane?.currentPath ?: return
+        }
+        val task = if (move) FileOpTask.Move(paths, destDir) else FileOpTask.Copy(paths, destDir)
+        _uiState.update {
+            if (fromSecondary) it.copy(secondarySelectedPaths = emptySet())
+            else it.copy(selectedPaths = emptySet())
+        }
+        FileOperationQueue.enqueue(ctx, task)
     }
 
 
@@ -605,7 +976,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         )
     }
 
-    fun navigateToPath(path: String) {
+    fun navigateToPath(path: String, forwardHint: Boolean? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             val target = File(path)
             if (!target.exists()) {
@@ -615,9 +986,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 _notice.value = "Folder is not accessible."
                 return@launch
             }
+            val prev = _uiState.value.currentPath
+            val forward = forwardHint ?: (target.absolutePath.length >= prev.length)
             _uiState.update {
                 it.copy(
                     currentPath = target.absolutePath,
+                    forward = forward,
                     selectedPaths = emptySet(),
                     searchQuery = ""
                 )
@@ -633,26 +1007,36 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         if (current.absolutePath == root.absolutePath) return false
         val parent = current.parentFile ?: return false
         if (!parent.absolutePath.startsWith(root.absolutePath)) {
-            navigateToPath(root.absolutePath)
+            navigateToPath(root.absolutePath, forwardHint = false)
         } else {
-            navigateToPath(parent.absolutePath)
+            navigateToPath(parent.absolutePath, forwardHint = false)
         }
         return true
     }
 
     fun setSearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
-        refreshDirectory()
+        searchDebounceJob?.cancel()
+        if (query.isBlank()) {
+            refreshDirectory()
+            return
+        }
+        searchDebounceJob = viewModelScope.launch {
+            delay(220L)
+            refreshDirectory()
+        }
     }
 
     fun setSort(field: FileSortField, ascending: Boolean = _uiState.value.sortAscending) {
         _uiState.update { it.copy(sortField = field, sortAscending = ascending) }
         refreshDirectory()
+        if (_uiState.value.isDualPane) refreshSecondaryDirectory()
     }
 
     fun toggleSortDirection() {
         _uiState.update { it.copy(sortAscending = !it.sortAscending) }
         refreshDirectory()
+        if (_uiState.value.isDualPane) refreshSecondaryDirectory()
     }
 
     fun toggleGridView() {
@@ -661,10 +1045,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun toggleShowHiddenFiles() {
         _uiState.update { it.copy(showHiddenFiles = !it.showHiddenFiles) }
+        invalidateListingCache()
         refreshDirectory()
+        if (_uiState.value.isDualPane) refreshSecondaryDirectory()
     }
 
     // ---- Selection & Clipboard -------------------------------------------------------------
+
+    fun setSelection(paths: Set<String>) {
+        _uiState.update { it.copy(selectedPaths = paths) }
+    }
 
     fun toggleSelection(path: String) {
         _uiState.update { state ->
@@ -716,307 +1106,405 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun pasteClipboardHere() {
         val state = _uiState.value
-        val destDir = File(state.currentPath).apply { mkdirs() }
-        val sources = state.clipboardPaths.map { File(it) }.filter { it.exists() }
+        val destPath = if (state.isDualPane && state.activePane == 1) {
+            state.secondaryPane?.currentPath ?: state.currentPath
+        } else {
+            state.currentPath
+        }
+        val sources = state.clipboardPaths.filter { File(it).exists() }
         if (sources.isEmpty()) return
 
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoading = true) }
-            var processed = 0
-            for (src in sources) {
-                try {
-                    if (src.isDirectory && IsolationRuleManager.isPathInsideRoot(src, destDir)) {
-                        _notice.value = "Cannot copy/move a folder into itself."
-                        continue
-                    }
-                    val target = uniqueDestination(destDir, src.name)
-                    if (src.isDirectory) {
-                        src.copyRecursively(target, overwrite = false)
-                    } else {
-                        src.copyTo(target, overwrite = false)
-                    }
-                    IsolationRuleManager.makeWorldAccessibleInVault(target)
-                    if (state.clipboardMode == ClipboardMode.CUT) {
-                        src.deleteRecursively()
-                    }
-                    processed++
-                } catch (_: Exception) {
-                }
-            }
-            if (processed > 0 && IsolationRuleManager.isVaultPath(destDir.absolutePath)) {
-                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(destDir)
-            }
-            val verb = if (state.clipboardMode == ClipboardMode.CUT) "Moved" else "Pasted"
-            _uiState.update {
-                it.copy(
-                    clipboardPaths = if (state.clipboardMode == ClipboardMode.CUT) emptyList() else it.clipboardPaths,
-                    isLoading = false
-                )
-            }
-            _notice.value = "$verb $processed item(s) into ${destDir.name}."
-            refreshDirectory()
-            refreshStorageBreakdown()
+        val task = if (state.clipboardMode == ClipboardMode.CUT) {
+            FileOpTask.Move(sources, destPath)
+        } else {
+            FileOpTask.Copy(sources, destPath)
         }
+        _uiState.update {
+            it.copy(
+                clipboardPaths = if (state.clipboardMode == ClipboardMode.CUT) emptyList() else it.clipboardPaths
+            )
+        }
+        FileOperationQueue.enqueue(ctx, task)
     }
 
     /**
      * Directly copies or moves files/folders from Phone Storage (or any folder) into Hollow Drive's
-     * appropriate media/document subfolders and repairs SELinux/DAC permissions so WhatsApp and
-     * isolated apps can immediately access them.
+     * appropriate media/document subfolders via the queued Foreground Service engine.
      */
     fun copyEntriesToHollowDrive(paths: List<String>, move: Boolean = false) {
         if (paths.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoading = true) }
-            val hollowRoot = workspaceRoot.apply { mkdirs() }
-            var processed = 0
-            for (p in paths) {
-                try {
-                    val src = File(p)
-                    if (!src.exists()) continue
-                    val targetFolder = if (src.isDirectory) {
-                        hollowRoot
-                    } else {
-                        val sub = when (categorizeFile(src)) {
-                            FileCategory.IMAGE -> "Pictures"
-                            FileCategory.VIDEO -> "Movies"
-                            FileCategory.AUDIO -> "Music"
-                            else -> "Download"
-                        }
-                        File(hollowRoot, sub).apply { mkdirs() }
-                    }
-                    val dst = uniqueDestination(targetFolder, src.name)
-                    if (src.isDirectory) {
-                        src.copyRecursively(dst, overwrite = false)
-                    } else {
-                        src.copyTo(dst, overwrite = false)
-                    }
-                    IsolationRuleManager.makeWorldAccessibleInVault(dst, hollowRoot)
-                    if (move) {
-                        src.deleteRecursively()
-                    }
-                    processed++
-                } catch (_: Exception) {
-                }
-            }
-            if (processed > 0) {
-                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking()
-            }
-            val verb = if (move) "Moved" else "Copied"
-            _uiState.update { it.copy(selectedPaths = emptySet(), isLoading = false) }
-            _notice.value = "$verb $processed item(s) to Hollow Drive."
-            refreshDirectory()
-            refreshStorageBreakdown()
-        }
+        val hollowRoot = workspaceRoot.apply { mkdirs() }.absolutePath
+        _uiState.update { it.copy(selectedPaths = emptySet(), secondarySelectedPaths = emptySet()) }
+        FileOperationQueue.enqueue(ctx, FileOpTask.CopyToHollowDrive(paths, hollowRoot, move))
     }
 
-    suspend fun loadEntryThumbnail(entry: FileEntryItem, maxSidePx: Int = 192): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
-        if (entry.isDirectory) return@withContext null
-        val cacheKey = "${entry.path}|${entry.lastModified}|$maxSidePx"
-        thumbCache.get(cacheKey)?.let { return@withContext it }
+    suspend fun loadEntryThumbnail(entry: FileEntryItem, maxSidePx: Int = 192): android.graphics.Bitmap? =
+        FileThumbnailEngine.load(ctx, entry, maxSidePx)
 
-        val file = File(entry.path)
-        if (!file.exists() || !file.canRead()) return@withContext null
+    // ---- Directory Listing (LRU Cache + Delayed Spinner + Lazy Child Counts) ---------------
 
-        val bmp: android.graphics.Bitmap? = try {
-            when (entry.category) {
-                FileCategory.IMAGE -> {
-                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
-                    var sample = 1
-                    while ((bounds.outWidth / sample) > maxSidePx * 2 || (bounds.outHeight / sample) > maxSidePx * 2) {
-                        sample *= 2
-                    }
-                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-                    android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
-                }
-                FileCategory.VIDEO -> {
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                        try {
-                            android.media.ThumbnailUtils.createVideoThumbnail(
-                                file,
-                                android.util.Size(maxSidePx, maxSidePx),
-                                null
-                            )
-                        } catch (_: Throwable) { null }
-                    } else {
-                        null
-                    } ?: run {
-                        val retriever = android.media.MediaMetadataRetriever()
-                        try {
-                            retriever.setDataSource(file.absolutePath)
-                            retriever.getFrameAtTime(1000000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                                ?: retriever.getFrameAtTime()
-                        } catch (_: Throwable) {
-                            null
-                        } finally {
-                            try { retriever.release() } catch (_: Throwable) {}
-                        }
-                    }
-                }
-                FileCategory.APK -> {
-                    val pm = ctx.packageManager
-                    val pkgInfo = pm.getPackageArchiveInfo(file.absolutePath, 0)
-                    val appInfo = pkgInfo?.applicationInfo
-                    if (appInfo != null) {
-                        appInfo.sourceDir = file.absolutePath
-                        appInfo.publicSourceDir = file.absolutePath
-                        val drawable = appInfo.loadIcon(pm)
-                        val out = android.graphics.Bitmap.createBitmap(
-                            maxSidePx.coerceAtMost(128),
-                            maxSidePx.coerceAtMost(128),
-                            android.graphics.Bitmap.Config.ARGB_8888
-                        )
-                        val canvas = android.graphics.Canvas(out)
-                        drawable.setBounds(0, 0, canvas.width, canvas.height)
-                        drawable.draw(canvas)
-                        out
-                    } else null
-                }
-                else -> null
+    private fun buildCacheKey(
+        path: String,
+        showHidden: Boolean,
+        sortField: FileSortField,
+        sortAsc: Boolean,
+        categoryFilter: Set<FileCategory>?
+    ): String = "$path|$showHidden|${sortField.name}|$sortAsc|${categoryFilter?.joinToString(",") { it.name }.orEmpty()}"
+
+    private fun buildBreadcrumbs(rootPath: String, currentPath: String, rootTitle: String): List<BreadcrumbSegment> {
+        val rootFile = File(rootPath)
+        val currentDir = File(currentPath)
+        val crumbs = mutableListOf<BreadcrumbSegment>()
+        crumbs.add(BreadcrumbSegment(rootTitle, rootFile.absolutePath))
+        if (currentDir.absolutePath.startsWith(rootFile.absolutePath) && currentDir.absolutePath != rootFile.absolutePath) {
+            val rel = currentDir.absolutePath.removePrefix(rootFile.absolutePath).trimStart('/')
+            var running = rootFile.absolutePath
+            for (part in rel.split('/').filter { it.isNotEmpty() }) {
+                running = "$running/$part"
+                crumbs.add(BreadcrumbSegment(part, running))
             }
-        } catch (_: Throwable) {
-            null
         }
-
-        if (bmp != null) {
-            thumbCache.put(cacheKey, bmp)
-        }
-        bmp
+        return crumbs
     }
-
-    // ---- Directory Listing & Storage Analyzer ----------------------------------------------
 
     fun refreshDirectory() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val state = _uiState.value
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+        primaryLoadJob?.cancel()
+        primaryCountJob?.cancel()
 
-            val rootFile = File(state.rootPath)
-            val currentDir = File(state.currentPath)
+        val state = _uiState.value
+        val targetPath = state.currentPath
+        val crumbs = buildBreadcrumbs(
+            rootPath = state.rootPath,
+            currentPath = targetPath,
+            rootTitle = state.activeDriveTitle.ifBlank { state.activeRoot.title }
+        )
+        val cacheKey = buildCacheKey(
+            path = targetPath,
+            showHidden = state.showHiddenFiles,
+            sortField = state.sortField,
+            sortAsc = state.sortAscending,
+            categoryFilter = state.activeCategoryFilter
+        )
 
-            // Build breadcrumbs
-            val crumbs = mutableListOf<BreadcrumbSegment>()
-            crumbs.add(BreadcrumbSegment(state.activeDriveTitle.ifBlank { state.activeRoot.title }, rootFile.absolutePath))
-            if (currentDir.absolutePath.startsWith(rootFile.absolutePath) && currentDir.absolutePath != rootFile.absolutePath) {
-                val rel = currentDir.absolutePath.removePrefix(rootFile.absolutePath).trimStart('/')
-                var running = rootFile.absolutePath
-                for (part in rel.split('/').filter { it.isNotEmpty() }) {
-                    running = "$running/$part"
-                    crumbs.add(BreadcrumbSegment(part, running))
-                }
+        val cached = if (state.searchQuery.isBlank()) {
+            synchronized(listingCache) { listingCache[cacheKey] }
+        } else null
+
+        if (cached != null) {
+            _uiState.update {
+                it.copy(
+                    breadcrumbs = crumbs,
+                    entries = cached,
+                    itemsPath = targetPath,
+                    isLoading = false,
+                    errorMessage = null
+                )
             }
+            syncActiveTabSnapshot()
+        }
 
-            if (IsolationRuleManager.isVaultPath(currentDir.absolutePath)) {
-                if (com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()) {
+        primaryLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            // Delayed spinner (150ms): local cached/fast folders never flash a loading indicator
+            val spinnerJob = if (cached == null) {
+                launch {
+                    delay(150L)
+                    _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+                }
+            } else null
+
+            try {
+                val currentDir = File(targetPath)
+                if (IsolationRuleManager.isVaultPath(currentDir.absolutePath)) {
+                    if (com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()) {
+                        spinnerJob?.cancel()
+                        _uiState.update {
+                            it.copy(
+                                breadcrumbs = crumbs,
+                                entries = emptyList(),
+                                itemsPath = targetPath,
+                                isLoading = false,
+                                errorMessage = "Encrypted Hollow Mount is locked — tap Unlock in the top bar."
+                            )
+                        }
+                        syncActiveTabSnapshot()
+                        return@launch
+                    }
+                    if (!currentDir.exists()) {
+                        try {
+                            currentDir.mkdirs()
+                            IsolationRuleManager.makeWorldAccessibleInVault(currentDir)
+                        } catch (_: Throwable) {}
+                    }
+                    val readableDirectly = currentDir.exists() && currentDir.canRead() && currentDir.listFiles() != null
+                    if (!readableDirectly) {
+                        if (com.hollow.mount.isolation.mount.RootStorageShield.mountEpoch.value == 0L) {
+                            com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(state.activeSeparateDrivePkg)
+                        }
+                        if (!currentDir.exists() || !currentDir.canRead() || currentDir.listFiles() == null) {
+                            com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(currentDir)
+                            if (!currentDir.exists()) {
+                                try {
+                                    currentDir.mkdirs()
+                                    IsolationRuleManager.makeWorldAccessibleInVault(currentDir)
+                                } catch (_: Throwable) {}
+                            }
+                        }
+                    }
+                }
+
+                ensureActive()
+
+                if (!currentDir.exists() || !currentDir.canRead()) {
+                    spinnerJob?.cancel()
                     _uiState.update {
                         it.copy(
                             breadcrumbs = crumbs,
                             entries = emptyList(),
+                            itemsPath = targetPath,
                             isLoading = false,
-                            errorMessage = "Encrypted Hollow Mount is locked — tap Unlock in the top bar."
+                            errorMessage = "This folder cannot be read directly without additional storage access."
+                        )
+                    }
+                    syncActiveTabSnapshot()
+                    return@launch
+                }
+
+                val categoryFilter = state.activeCategoryFilter
+                val rawFiles: List<File> = if (categoryFilter != null) {
+                    val roots = linkedSetOf<File>().apply {
+                        add(workspaceRoot)
+                        val drivesDir = File(SEPARATE_DRIVES_BASE_PATH)
+                        if (drivesDir.exists()) add(drivesDir)
+                    }
+                    val seen = HashSet<String>()
+                    val collected = mutableListOf<File>()
+                    for (r in roots) {
+                        if (!r.exists()) continue
+                        r.walkTopDown().maxDepth(10).forEach { f ->
+                            ensureActive()
+                            if (f.isFile &&
+                                !f.name.startsWith(".") &&
+                                !f.absolutePath.contains("/${HollowTrashManager.TRASH_DIR_NAME}") &&
+                                seen.add(f.absolutePath) &&
+                                categorizeFile(f) in categoryFilter &&
+                                (state.searchQuery.isBlank() || f.name.contains(state.searchQuery, ignoreCase = true))
+                            ) {
+                                collected.add(f)
+                            }
+                        }
+                    }
+                    collected
+                } else if (state.searchQuery.isNotBlank()) {
+                    currentDir.walkTopDown()
+                        .maxDepth(10)
+                        .filter { f ->
+                            f.absolutePath != currentDir.absolutePath &&
+                                !f.absolutePath.contains("/${HollowTrashManager.TRASH_DIR_NAME}") &&
+                                (state.showHiddenFiles || !f.name.startsWith(".")) &&
+                                f.name.contains(state.searchQuery, ignoreCase = true)
+                        }
+                        .take(250)
+                        .toList()
+                } else {
+                    var listed = currentDir.listFiles()
+                    if (listed == null && IsolationRuleManager.isVaultPath(currentDir.absolutePath)) {
+                        com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(currentDir)
+                        listed = currentDir.listFiles()
+                    }
+                    listed?.filter { f ->
+                        f.name != HollowTrashManager.TRASH_DIR_NAME &&
+                            (state.showHiddenFiles || !f.name.startsWith("."))
+                    } ?: emptyList()
+                }
+
+                ensureActive()
+
+                val mapped = rawFiles.map { f -> toEntryItem(f, computeChildCount = false) }
+                val sorted = sortEntries(mapped, state.sortField, state.sortAscending)
+
+                if (state.searchQuery.isBlank()) {
+                    synchronized(listingCache) { listingCache[cacheKey] = sorted }
+                }
+
+                spinnerJob?.cancel()
+                val validPaths = sorted.mapTo(HashSet()) { it.path }
+                _uiState.update { cur ->
+                    cur.copy(
+                        breadcrumbs = crumbs,
+                        entries = sorted,
+                        itemsPath = targetPath,
+                        isLoading = false,
+                        errorMessage = null,
+                        selectedPaths = cur.selectedPaths.filterTo(HashSet()) { it in validPaths }
+                    )
+                }
+                syncActiveTabSnapshot()
+
+                // Non-blocking background pass to fill subfolder item counts
+                val dirIndices = sorted.mapIndexedNotNull { idx, item -> if (item.isDirectory) idx to item.path else null }
+                if (dirIndices.isNotEmpty()) {
+                    primaryCountJob = viewModelScope.launch(Dispatchers.IO) {
+                        val showHidden = state.showHiddenFiles
+                        val counts = HashMap<String, Int>(dirIndices.size)
+                        for ((_, dirPath) in dirIndices) {
+                            ensureActive()
+                            val cnt = File(dirPath).list()?.count { showHidden || !it.startsWith(".") } ?: 0
+                            counts[dirPath] = cnt
+                        }
+                        ensureActive()
+                        _uiState.update { cur ->
+                            if (cur.itemsPath != targetPath) return@update cur
+                            val updated = cur.entries.map { item ->
+                                if (item.isDirectory) {
+                                    counts[item.path]?.let { c -> item.copy(childCount = c) } ?: item
+                                } else item
+                            }
+                            if (cur.searchQuery.isBlank()) {
+                                synchronized(listingCache) { listingCache[cacheKey] = updated }
+                            }
+                            cur.copy(entries = updated)
+                        }
+                        syncActiveTabSnapshot()
+                    }
+                }
+            } finally {
+                spinnerJob?.cancel()
+            }
+        }
+    }
+
+    fun refreshSecondaryDirectory() {
+        val sec = _uiState.value.secondaryPane ?: return
+        val state = _uiState.value
+        secondaryLoadJob?.cancel()
+        secondaryCountJob?.cancel()
+
+        val targetPath = sec.currentPath
+        val crumbs = buildBreadcrumbs(sec.rootPath, targetPath, sec.driveTitle)
+        val cacheKey = buildCacheKey(targetPath, state.showHiddenFiles, state.sortField, state.sortAscending, null)
+        val cached = synchronized(listingCache) { listingCache[cacheKey] }
+
+        if (cached != null) {
+            _uiState.update { cur ->
+                cur.copy(
+                    secondaryPane = cur.secondaryPane?.copy(
+                        breadcrumbs = crumbs,
+                        entries = cached,
+                        itemsPath = targetPath,
+                        isLoading = false,
+                        errorMessage = null
+                    )
+                )
+            }
+        }
+
+        secondaryLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            val spinnerJob = if (cached == null) {
+                launch {
+                    delay(150L)
+                    _uiState.update { cur ->
+                        cur.copy(secondaryPane = cur.secondaryPane?.copy(isLoading = true, errorMessage = null))
+                    }
+                }
+            } else null
+
+            try {
+                val dir = File(targetPath)
+                if (IsolationRuleManager.isVaultPath(dir.absolutePath) &&
+                    com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()
+                ) {
+                    spinnerJob?.cancel()
+                    _uiState.update { cur ->
+                        cur.copy(
+                            secondaryPane = cur.secondaryPane?.copy(
+                                breadcrumbs = crumbs,
+                                entries = emptyList(),
+                                itemsPath = targetPath,
+                                isLoading = false,
+                                errorMessage = "Encrypted Hollow Mount is locked."
+                            )
                         )
                     }
                     return@launch
                 }
-                if (!currentDir.exists()) {
-                    try {
-                        currentDir.mkdirs()
-                        IsolationRuleManager.makeWorldAccessibleInVault(currentDir)
-                    } catch (_: Throwable) {}
-                }
-                val readableDirectly = currentDir.exists() && currentDir.canRead() && currentDir.listFiles() != null
-                if (!readableDirectly) {
-                    if (com.hollow.mount.isolation.mount.RootStorageShield.mountEpoch.value == 0L) {
-                        com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(state.activeSeparateDrivePkg)
+                if (!dir.exists() || !dir.canRead()) {
+                    spinnerJob?.cancel()
+                    _uiState.update { cur ->
+                        cur.copy(
+                            secondaryPane = cur.secondaryPane?.copy(
+                                breadcrumbs = crumbs,
+                                entries = emptyList(),
+                                itemsPath = targetPath,
+                                isLoading = false,
+                                errorMessage = "Folder not accessible."
+                            )
+                        )
                     }
-                    if (!currentDir.exists() || !currentDir.canRead() || currentDir.listFiles() == null) {
-                        com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(currentDir)
-                        if (!currentDir.exists()) {
-                            try {
-                                currentDir.mkdirs()
-                                IsolationRuleManager.makeWorldAccessibleInVault(currentDir)
-                            } catch (_: Throwable) {}
-                        }
-                    }
+                    return@launch
                 }
-            }
 
-            if (!currentDir.exists() || !currentDir.canRead()) {
-                _uiState.update {
-                    it.copy(
-                        breadcrumbs = crumbs,
-                        entries = emptyList(),
-                        isLoading = false,
-                        errorMessage = "This folder cannot be read directly without additional storage access."
+                val raw = dir.listFiles()?.filter { f ->
+                    f.name != HollowTrashManager.TRASH_DIR_NAME &&
+                        (state.showHiddenFiles || !f.name.startsWith("."))
+                } ?: emptyList()
+
+                ensureActive()
+                val sorted = sortEntries(raw.map { toEntryItem(it, computeChildCount = false) }, state.sortField, state.sortAscending)
+                synchronized(listingCache) { listingCache[cacheKey] = sorted }
+                spinnerJob?.cancel()
+
+                _uiState.update { cur ->
+                    cur.copy(
+                        secondaryPane = cur.secondaryPane?.copy(
+                            breadcrumbs = crumbs,
+                            entries = sorted,
+                            itemsPath = targetPath,
+                            isLoading = false,
+                            errorMessage = null
+                        )
                     )
                 }
-                return@launch
-            }
 
-            val categoryFilter = state.activeCategoryFilter
-            val rawFiles: List<File> = if (categoryFilter != null) {
-                val roots = linkedSetOf<File>().apply {
-                    add(workspaceRoot)
-                    val drivesDir = File(SEPARATE_DRIVES_BASE_PATH)
-                    if (drivesDir.exists()) add(drivesDir)
-                }
-                val seen = HashSet<String>()
-                val collected = mutableListOf<File>()
-                for (r in roots) {
-                    if (!r.exists()) continue
-                    r.walkTopDown().maxDepth(10).forEach { f ->
-                        if (f.isFile &&
-                            !f.name.startsWith(".") &&
-                            seen.add(f.absolutePath) &&
-                            categorizeFile(f) in categoryFilter &&
-                            (state.searchQuery.isBlank() || f.name.contains(state.searchQuery, ignoreCase = true))
-                        ) {
-                            collected.add(f)
+                val dirs = sorted.filter { it.isDirectory }
+                if (dirs.isNotEmpty()) {
+                    secondaryCountJob = viewModelScope.launch(Dispatchers.IO) {
+                        val showHidden = state.showHiddenFiles
+                        val counts = HashMap<String, Int>(dirs.size)
+                        for (d in dirs) {
+                            ensureActive()
+                            counts[d.path] = File(d.path).list()?.count { showHidden || !it.startsWith(".") } ?: 0
+                        }
+                        ensureActive()
+                        _uiState.update { cur ->
+                            val sp = cur.secondaryPane ?: return@update cur
+                            if (sp.itemsPath != targetPath) return@update cur
+                            val updated = sp.entries.map { item ->
+                                if (item.isDirectory) counts[item.path]?.let { item.copy(childCount = it) } ?: item else item
+                            }
+                            synchronized(listingCache) { listingCache[cacheKey] = updated }
+                            cur.copy(secondaryPane = sp.copy(entries = updated))
                         }
                     }
                 }
-                collected
-            } else if (state.searchQuery.isNotBlank()) {
-                currentDir.walkTopDown()
-                    .maxDepth(10)
-                    .filter { f ->
-                        f.absolutePath != currentDir.absolutePath &&
-                            (state.showHiddenFiles || !f.name.startsWith(".")) &&
-                            f.name.contains(state.searchQuery, ignoreCase = true)
-                    }
-                    .take(250)
-                    .toList()
-            } else {
-                var listed = currentDir.listFiles()
-                if (listed == null && IsolationRuleManager.isVaultPath(currentDir.absolutePath)) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(currentDir)
-                    listed = currentDir.listFiles()
-                }
-                listed?.filter { f ->
-                    state.showHiddenFiles || !f.name.startsWith(".")
-                } ?: emptyList()
-            }
-
-            val mapped = rawFiles.map { f -> toEntryItem(f) }
-            val comparator = when (state.sortField) {
-                FileSortField.NAME -> compareBy<FileEntryItem> { it.name.lowercase() }
-                FileSortField.DATE -> compareBy<FileEntryItem> { it.lastModified }
-                FileSortField.SIZE -> compareBy<FileEntryItem> { it.sizeBytes }
-                FileSortField.TYPE -> compareBy<FileEntryItem> { it.extension.lowercase() }.thenBy { it.name.lowercase() }
-            }
-            val directedComparator = if (state.sortAscending) comparator else comparator.reversed()
-            // Always keep folders grouped at top
-            val sorted = mapped.sortedWith(compareByDescending<FileEntryItem> { it.isDirectory }.then(directedComparator))
-
-            _uiState.update {
-                it.copy(
-                    breadcrumbs = crumbs,
-                    entries = sorted,
-                    isLoading = false
-                )
+            } finally {
+                spinnerJob?.cancel()
             }
         }
+    }
+
+    private fun sortEntries(
+        mapped: List<FileEntryItem>,
+        sortField: FileSortField,
+        sortAscending: Boolean
+    ): List<FileEntryItem> {
+        val comparator = when (sortField) {
+            FileSortField.NAME -> compareBy<FileEntryItem> { it.name.lowercase() }
+            FileSortField.DATE -> compareBy<FileEntryItem> { it.lastModified }
+            FileSortField.SIZE -> compareBy<FileEntryItem> { it.sizeBytes }
+            FileSortField.TYPE -> compareBy<FileEntryItem> { it.extension.lowercase() }.thenBy { it.name.lowercase() }
+        }
+        val directed = if (sortAscending) comparator else comparator.reversed()
+        return mapped.sortedWith(compareByDescending<FileEntryItem> { it.isDirectory }.then(directed))
     }
 
     fun refreshStorageBreakdown() {
@@ -1053,7 +1541,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 val seenPaths = HashSet<String>()
                 for (root in scanRoots) {
                     if (!root.exists()) continue
-                    root.walkTopDown().maxDepth(10).forEach { f ->
+                    root.walkTopDown()
+                        .onEnter { it.name != HollowTrashManager.TRASH_DIR_NAME }
+                        .maxDepth(10)
+                        .forEach { f ->
                         if (f.isFile && !f.name.startsWith(".") && seenPaths.add(f.absolutePath)) {
                             val len = f.length()
                             when (categorizeFile(f)) {
@@ -1097,11 +1588,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private fun toEntryItem(file: File): FileEntryItem {
+    private fun toEntryItem(file: File, computeChildCount: Boolean = false): FileEntryItem {
         val isDir = file.isDirectory
         val ext = if (isDir) "" else file.name.substringAfterLast('.', "").lowercase()
-        val children = if (isDir) {
+        val children = if (isDir && computeChildCount) {
             file.list()?.count { _uiState.value.showHiddenFiles || !it.startsWith(".") } ?: 0
+        } else if (isDir) {
+            -1
         } else 0
         return FileEntryItem(
             path = file.absolutePath,
@@ -1265,19 +1758,49 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun moveEntriesToTrash(paths: List<String>) {
+        if (paths.isEmpty()) return
+        _uiState.update { it.copy(selectedPaths = emptySet(), secondarySelectedPaths = emptySet()) }
+        FileOperationQueue.enqueue(ctx, FileOpTask.Trash(paths))
+    }
+
+    fun undoLastTrash() {
+        val batchId = _uiState.value.lastTrashBatchId ?: return
+        val ids = HollowTrashManager.idsForBatch(batchId)
+        _uiState.update { it.copy(lastTrashBatchId = null) }
+        _notice.value = null
+        if (ids.isNotEmpty()) {
+            FileOperationQueue.enqueue(ctx, FileOpTask.RestoreTrash(ids))
+        }
+    }
+
+    fun restoreTrashItems(ids: List<String>) {
+        if (ids.isEmpty()) return
+        FileOperationQueue.enqueue(ctx, FileOpTask.RestoreTrash(ids))
+    }
+
+    fun deleteTrashForever(ids: List<String>) {
+        if (ids.isEmpty()) return
+        FileOperationQueue.enqueue(ctx, FileOpTask.DeleteForever(paths = emptyList(), trashIds = ids))
+    }
+
+    fun emptyTrash() {
+        val allIds = HollowTrashManager.items.value.map { it.id }
+        if (allIds.isNotEmpty()) {
+            FileOperationQueue.enqueue(ctx, FileOpTask.DeleteForever(paths = emptyList(), trashIds = allIds))
+        }
+    }
+
     fun deleteEntries(paths: List<String>) {
         if (paths.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            var count = 0
-            for (p in paths) {
-                val f = File(p)
-                if (f.exists() && f.deleteRecursively()) count++
-            }
-            _uiState.update { it.copy(selectedPaths = emptySet()) }
-            _notice.value = "Deleted $count item(s)."
-            refreshDirectory()
-            refreshStorageBreakdown()
-        }
+        _uiState.update { it.copy(selectedPaths = emptySet(), secondarySelectedPaths = emptySet()) }
+        FileOperationQueue.enqueue(ctx, FileOpTask.DeleteForever(paths))
+    }
+
+    fun compressImages(paths: List<String>, config: ImageCompressConfig) {
+        if (paths.isEmpty()) return
+        _uiState.update { it.copy(selectedPaths = emptySet(), secondarySelectedPaths = emptySet()) }
+        FileOperationQueue.enqueue(ctx, FileOpTask.CompressImages(paths, config))
     }
 
     fun importExternalUrisHere(uris: List<Uri>, fromBrowseHome: Boolean = false) {
@@ -1556,101 +2079,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         if (paths.isEmpty()) return
         val cleanArchive = archiveName.trim().replace("/", "_")
             .let { if (it.isBlank()) "Archive.zip" else if (!it.endsWith(".zip", ignoreCase = true)) "$it.zip" else it }
-
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoading = true) }
-            try {
-                val destDir = File(_uiState.value.currentPath)
-                val zipFile = uniqueDestination(destDir, cleanArchive)
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
-                    for (p in paths) {
-                        val src = File(p)
-                        if (src.exists()) {
-                            addFileToZip(src, src.name, zos)
-                        }
-                    }
-                }
-                IsolationRuleManager.makeWorldAccessibleInVault(zipFile)
-                if (IsolationRuleManager.isVaultPath(zipFile.absolutePath)) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(zipFile)
-                }
-                _uiState.update { it.copy(selectedPaths = emptySet(), isLoading = false) }
-                _notice.value = "Created archive ${zipFile.name} (${zipFile.length()} bytes)."
-                refreshDirectory()
-                refreshStorageBreakdown()
-            } catch (e: Exception) {
-                _uiState.update { it.copy(isLoading = false) }
-                _notice.value = "ZIP compression failed: ${e.message}"
-            }
-        }
-    }
-
-    private fun addFileToZip(file: File, entryPath: String, zos: ZipOutputStream) {
-        if (file.isDirectory) {
-            val children = file.listFiles() ?: emptyArray()
-            if (children.isEmpty()) {
-                zos.putNextEntry(ZipEntry("$entryPath/"))
-                zos.closeEntry()
-            } else {
-                for (child in children) {
-                    addFileToZip(child, "$entryPath/${child.name}", zos)
-                }
-            }
-        } else {
-            BufferedInputStream(FileInputStream(file)).use { bis ->
-                val entry = ZipEntry(entryPath).apply { time = file.lastModified() }
-                zos.putNextEntry(entry)
-                bis.copyTo(zos)
-                zos.closeEntry()
-            }
-        }
+        val destDir = File(_uiState.value.currentPath)
+        val zipFile = uniqueDestination(destDir, cleanArchive)
+        _uiState.update { it.copy(selectedPaths = emptySet(), secondarySelectedPaths = emptySet()) }
+        FileOperationQueue.enqueue(ctx, FileOpTask.CompressZip(paths, zipFile.absolutePath))
     }
 
     fun extractZipArchive(zipEntryItem: FileEntryItem) {
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoading = true) }
-            try {
-                val zipFile = File(zipEntryItem.path)
-                val parent = zipFile.parentFile ?: File(_uiState.value.currentPath)
-                val outFolder = uniqueDestination(parent, zipFile.nameWithoutExtension.ifBlank { "Extracted" })
-                outFolder.mkdirs()
-                IsolationRuleManager.makeWorldAccessibleInVault(outFolder)
-                var extractedCount = 0
-                ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
-                    var entry: ZipEntry? = zis.nextEntry
-                    while (entry != null) {
-                        val outFile = File(outFolder, entry.name)
-                        // Strict canonical Zip-Slip guard (prevents both ../ and sibling-prefix bypasses)
-                        if (!IsolationRuleManager.isPathInsideRoot(outFolder, outFile)) {
-                            throw SecurityException("Blocked Zip-Slip path traversal: ${entry.name}")
-                        }
-                        if (entry.isDirectory) {
-                            outFile.mkdirs()
-                            IsolationRuleManager.makeWorldAccessibleInVault(outFile)
-                        } else {
-                            outFile.parentFile?.mkdirs()
-                            BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
-                                zis.copyTo(bos)
-                            }
-                            IsolationRuleManager.makeWorldAccessibleInVault(outFile)
-                            extractedCount++
-                        }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
-                    }
-                }
-                if (IsolationRuleManager.isVaultPath(outFolder.absolutePath)) {
-                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(outFolder)
-                }
-                _uiState.update { it.copy(isLoading = false) }
-                _notice.value = "Extracted $extractedCount file(s) into ${outFolder.name}/."
-                refreshDirectory()
-                refreshStorageBreakdown()
-            } catch (e: Exception) {
-                _uiState.update { it.copy(isLoading = false) }
-                _notice.value = "Extraction failed: ${e.message}"
-            }
-        }
+        val zipFile = File(zipEntryItem.path)
+        val parent = zipFile.parentFile ?: File(_uiState.value.currentPath)
+        val outFolder = uniqueDestination(parent, zipFile.nameWithoutExtension.ifBlank { "Extracted" })
+        FileOperationQueue.enqueue(ctx, FileOpTask.ExtractZip(zipFile.absolutePath, outFolder.absolutePath))
     }
 
     // ---- Encrypt Selected Files into AES-256 Locker ----------------------------------------

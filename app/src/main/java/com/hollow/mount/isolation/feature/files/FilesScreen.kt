@@ -29,7 +29,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -68,10 +73,12 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.ViewList
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -153,7 +160,8 @@ private enum class GoogleFilesSubView {
     BROWSE_HOME,
     FOLDER_EXPLORER,
     GALLERY,
-    SAFE_FOLDER
+    SAFE_FOLDER,
+    RECYCLE_BIN
 }
 
 /**
@@ -223,6 +231,9 @@ fun FilesScreen(
                     onOpenSafeFolder = {
                         subView = GoogleFilesSubView.SAFE_FOLDER
                     },
+                    onOpenRecycleBin = {
+                        subView = GoogleFilesSubView.RECYCLE_BIN
+                    },
                     onOpenFolder = { rootType, subDirName ->
                         fmViewModel.switchStorageRoot(rootType, subDirName)
                         subView = GoogleFilesSubView.FOLDER_EXPLORER
@@ -241,6 +252,9 @@ fun FilesScreen(
             GoogleFilesSubView.FOLDER_EXPLORER -> {
                 CleanFolderExplorerView(
                     fmViewModel = fmViewModel,
+                    onOpenRecycleBin = {
+                        subView = GoogleFilesSubView.RECYCLE_BIN
+                    },
                     onBackToBrowseHome = {
                         fmViewModel.setSearchQuery("")
                         fmViewModel.refreshStorageBreakdown()
@@ -267,6 +281,15 @@ fun FilesScreen(
                     }
                 )
             }
+            GoogleFilesSubView.RECYCLE_BIN -> {
+                RecycleBinOverlay(
+                    fmViewModel = fmViewModel,
+                    onClose = {
+                        fmViewModel.refreshStorageBreakdown()
+                        subView = GoogleFilesSubView.BROWSE_HOME
+                    }
+                )
+            }
         }
         }
     }
@@ -279,6 +302,7 @@ private fun GoogleFilesBrowseHome(
     onOpenCategoryGallery: (String) -> Unit,
     onOpenCategoryFiles: (Set<FileCategory>, String) -> Unit,
     onOpenSafeFolder: () -> Unit,
+    onOpenRecycleBin: () -> Unit,
     onOpenFolder: (StorageRootType, String?) -> Unit,
     onOpenSeparateDrive: (packageName: String, appName: String) -> Unit = { _, _ -> },
     onOpenWorkspaceAppFolder: (packageName: String, appName: String) -> Unit = { _, _ -> },
@@ -286,10 +310,13 @@ private fun GoogleFilesBrowseHome(
 ) {
     val scheme = MaterialTheme.colorScheme
     val uiState by fmViewModel.uiState.collectAsState()
+    val activeOp by fmViewModel.activeOperation.collectAsState()
+    val trashItems by fmViewModel.trashItems.collectAsState()
     val vaultFiles by isoViewModel.vaultFiles.collectAsState()
     val totalEncryptedBytes by isoViewModel.totalEncryptedBytes.collectAsState()
     val notice by fmViewModel.notice.collectAsState()
     val breakdown = uiState.storageBreakdown
+    val totalTrashBytes = remember(trashItems) { trashItems.sumOf { it.sizeBytes } }
 
     var searchQuery by remember { mutableStateOf("") }
     var showHomeNewMenu by remember { mutableStateOf(false) }
@@ -338,23 +365,23 @@ private fun GoogleFilesBrowseHome(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 contentPadding = PaddingValues(top = 12.dp, bottom = 148.dp)
             ) {
+                if (activeOp != null) {
+                    item(key = "home_active_op") {
+                        OperationProgressBanner(
+                            operation = activeOp,
+                            onCancel = { fmViewModel.cancelActiveOperation() }
+                        )
+                    }
+                }
+
                 if (notice != null) {
-                    item {
-                        Surface(
-                            color = scheme.primaryContainer,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { fmViewModel.clearNotice() }
-                        ) {
-                            Text(
-                                text = notice ?: "",
-                                fontSize = 13.sp,
-                                color = scheme.onPrimaryContainer,
-                                fontFamily = JakartaFontFamily,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
-                        }
+                    item(key = "home_notice") {
+                        NoticeWithUndoBanner(
+                            message = notice,
+                            canUndoTrash = uiState.lastTrashBatchId != null,
+                            onUndo = { fmViewModel.undoLastTrash() },
+                            onDismiss = { fmViewModel.clearNotice() }
+                        )
                     }
                 }
 
@@ -462,19 +489,34 @@ private fun GoogleFilesBrowseHome(
                     }
                 }
 
-        // 3. Collections Section (Safe Folder)
+        // 3. Collections Section (Safe Folder + Recycle Bin)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 M3ESectionHeader(title = "Collections")
 
-                GoogleFilesCollectionCard(
-                    title = "Safe Folder",
-                    subtitle = "${formatItemCount(vaultFiles.size)} • ${formatBytes(totalEncryptedBytes)}",
-                    icon = Icons.Default.Lock,
-                    accent = scheme.onSurface,
-                    onClick = onOpenSafeFolder,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
-                )
+                ) {
+                    GoogleFilesCollectionCard(
+                        title = "Safe Folder",
+                        subtitle = "${formatItemCount(vaultFiles.size)} • ${formatBytes(totalEncryptedBytes)}",
+                        icon = Icons.Default.Lock,
+                        accent = scheme.onSurface,
+                        onClick = onOpenSafeFolder,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GoogleFilesCollectionCard(
+                        title = "Recycle Bin",
+                        subtitle = if (trashItems.isEmpty()) "Empty" else "${formatItemCount(trashItems.size)} • ${formatBytes(totalTrashBytes)}",
+                        icon = Icons.Default.Delete,
+                        accent = scheme.error,
+                        onClick = onOpenRecycleBin,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("card_browse_recycle_bin")
+                    )
+                }
             }
         }
 
@@ -571,7 +613,7 @@ private fun GoogleFilesBrowseHome(
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 84.dp)
+                .padding(end = 16.dp, bottom = 88.dp)
         ) {
             M3EExtendedFab(
                 text = "New",
@@ -823,11 +865,13 @@ private fun GoogleFilesStorageDeviceCard(
 @Composable
 private fun CleanFolderExplorerView(
     fmViewModel: FileManagerViewModel,
+    onOpenRecycleBin: () -> Unit,
     onBackToBrowseHome: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
     val uiState by fmViewModel.uiState.collectAsState()
+    val activeOp by fmViewModel.activeOperation.collectAsState()
     val notice by fmViewModel.notice.collectAsState()
 
     var showSearchBar by remember { mutableStateOf(uiState.searchQuery.isNotBlank()) }
@@ -840,14 +884,26 @@ private fun CleanFolderExplorerView(
     var deleteTargets by remember { mutableStateOf<List<String>?>(null) }
     var textEditorTarget by remember { mutableStateOf<FileEntryItem?>(null) }
     var imagePreviewTarget by remember { mutableStateOf<FileEntryItem?>(null) }
+    var pdfViewerPath by remember { mutableStateOf<String?>(null) }
+    var audioPlayerPath by remember { mutableStateOf<String?>(null) }
+    var archiveBrowserTarget by remember { mutableStateOf<FileEntryItem?>(null) }
+    var compressImageTargets by remember { mutableStateOf<List<String>?>(null) }
     var propertiesTarget by remember { mutableStateOf<FileEntryItem?>(null) }
     var exportTargetPath by remember { mutableStateOf<String?>(null) }
     var exportTreeTargets by remember { mutableStateOf<List<String>?>(null) }
+    var copiedPathNotice by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(notice) {
+    LaunchedEffect(notice, uiState.lastTrashBatchId) {
         if (notice != null) {
-            delay(2800L)
+            delay(if (uiState.lastTrashBatchId != null) 5000L else 2800L)
             fmViewModel.clearNotice()
+        }
+    }
+
+    LaunchedEffect(copiedPathNotice) {
+        if (copiedPathNotice != null) {
+            delay(2000L)
+            copiedPathNotice = null
         }
     }
 
@@ -890,7 +946,13 @@ private fun CleanFolderExplorerView(
     val isInSubfolder = uiState.currentPath != uiState.rootPath
     BackHandler {
         when {
+            pdfViewerPath != null -> pdfViewerPath = null
+            audioPlayerPath != null -> audioPlayerPath = null
+            archiveBrowserTarget != null -> archiveBrowserTarget = null
+            textEditorTarget != null -> textEditorTarget = null
             uiState.selectedPaths.isNotEmpty() -> fmViewModel.clearSelection()
+            uiState.secondarySelectedPaths.isNotEmpty() -> fmViewModel.clearSecondarySelection()
+            uiState.isDualPane && uiState.activePane == 1 && fmViewModel.navigateSecondaryUp() -> Unit
             isInSubfolder -> fmViewModel.navigateUp()
             else -> onBackToBrowseHome()
         }
@@ -901,10 +963,10 @@ private fun CleanFolderExplorerView(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = if (uiState.isDualPane) 6.dp else 16.dp)
         ) {
             // Top Header or Multi-Select Action Bar
-            if (uiState.selectedPaths.isNotEmpty()) {
+            if (uiState.selectedPaths.isNotEmpty() && !uiState.isDualPane) {
                 Surface(
                     color = scheme.primaryContainer,
                     shape = RoundedCornerShape(22.dp),
@@ -954,6 +1016,14 @@ private fun CleanFolderExplorerView(
                                 }
                             }) {
                                 Icon(Icons.Default.Share, contentDescription = "Share", tint = scheme.onPrimaryContainer)
+                            }
+                            val selectedImages = uiState.entries
+                                .filter { it.path in uiState.selectedPaths && it.category == FileCategory.IMAGE }
+                                .map { it.path }
+                            if (selectedImages.isNotEmpty()) {
+                                IconButton(onClick = { compressImageTargets = selectedImages }) {
+                                    Icon(Icons.Default.Tune, contentDescription = "Compress images", tint = scheme.onPrimaryContainer)
+                                }
                             }
                             IconButton(onClick = { fmViewModel.copySelectedToClipboard() }) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = scheme.onPrimaryContainer)
@@ -1049,51 +1119,43 @@ private fun CleanFolderExplorerView(
                                 expanded = showSortMenu,
                                 onDismissRequest = { showSortMenu = false }
                             ) {
-                                FileSortField.values().forEach { field ->
+                                FileSortField.entries.forEach { field ->
+                                    val selected = uiState.sortField == field
                                     DropdownMenuItem(
-                                        text = { Text("Sort by ${field.label}", fontFamily = JakartaFontFamily) },
+                                        text = {
+                                            Text(
+                                                text = "Sort by ${field.label}" + if (selected) (if (uiState.sortAscending) " ↑" else " ↓") else "",
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                                fontFamily = JakartaFontFamily
+                                            )
+                                        },
                                         onClick = {
-                                            fmViewModel.setSort(field)
+                                            if (selected) fmViewModel.toggleSortDirection() else fmViewModel.setSort(field)
                                             showSortMenu = false
                                         }
                                     )
                                 }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Breadcrumb Row
-            if (uiState.breadcrumbs.size > 1) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp)
-                ) {
-                    items(uiState.breadcrumbs.size) { index ->
-                        val crumb = uiState.breadcrumbs[index]
-                        val isLast = index == uiState.breadcrumbs.lastIndex
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = crumb.label,
-                                fontSize = 13.sp,
-                                fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (isLast) scheme.onSurface else scheme.onSurfaceVariant,
-                                fontFamily = JakartaFontFamily,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { fmViewModel.navigateToPath(crumb.absolutePath) }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                            if (!isLast) {
-                                Icon(
-                                    imageVector = Icons.Default.ChevronRight,
-                                    contentDescription = null,
-                                    tint = scheme.onSurfaceVariant,
-                                    modifier = Modifier.size(13.dp)
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (uiState.showHiddenFiles) "Hide dot files" else "Show hidden files",
+                                            fontFamily = JakartaFontFamily
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.Visibility, contentDescription = null) },
+                                    onClick = {
+                                        fmViewModel.toggleShowHiddenFiles()
+                                        showSortMenu = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Recycle Bin", fontFamily = JakartaFontFamily) },
+                                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                                    onClick = {
+                                        showSortMenu = false
+                                        onOpenRecycleBin()
+                                    }
                                 )
                             }
                         }
@@ -1101,7 +1163,28 @@ private fun CleanFolderExplorerView(
                 }
             }
 
-            if (showSearchBar) {
+            // Multi-Tab Strip & Dual-Pane Split Toggle
+            ExplorerTabStrip(
+                tabs = uiState.tabs,
+                activeIndex = uiState.activeTabIndex,
+                isDualPane = uiState.isDualPane,
+                onSelectTab = { fmViewModel.switchTab(it) },
+                onCloseTab = { fmViewModel.closeTab(it) },
+                onNewTab = { fmViewModel.openNewTab(it) },
+                onToggleDualPane = { fmViewModel.toggleDualPane() }
+            )
+
+            // Auto-Scrolling Breadcrumb Row (Single-Pane mode)
+            if (!uiState.isDualPane && uiState.breadcrumbs.size > 1) {
+                AutoScrollingBreadcrumbBar(
+                    breadcrumbs = uiState.breadcrumbs,
+                    onNavigate = { fmViewModel.navigateToPath(it) },
+                    onPathCopied = { copiedPathNotice = "Copied path: $it" },
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+            }
+
+            if (showSearchBar && !uiState.isDualPane) {
                 VercelSearchBar(
                     value = uiState.searchQuery,
                     onValueChange = { fmViewModel.setSearchQuery(it) },
@@ -1111,6 +1194,12 @@ private fun CleanFolderExplorerView(
                         .padding(bottom = 8.dp)
                 )
             }
+
+            // Live Background Operation Progress Banner
+            OperationProgressBanner(
+                operation = activeOp,
+                onCancel = { fmViewModel.cancelActiveOperation() }
+            )
 
             // Clipboard Paste Banner
             if (uiState.clipboardPaths.isNotEmpty()) {
@@ -1153,206 +1242,288 @@ private fun CleanFolderExplorerView(
                 }
             }
 
-            notice?.let { msg ->
-                Surface(
-                    color = scheme.primaryContainer,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                        .clickable { fmViewModel.clearNotice() }
-                ) {
-                    Text(
-                        text = msg,
-                        fontSize = 13.sp,
-                        color = scheme.onPrimaryContainer,
-                        fontFamily = JakartaFontFamily,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
+            NoticeWithUndoBanner(
+                message = copiedPathNotice ?: notice,
+                canUndoTrash = copiedPathNotice == null && uiState.lastTrashBatchId != null,
+                onUndo = { fmViewModel.undoLastTrash() },
+                onDismiss = {
+                    copiedPathNotice = null
+                    fmViewModel.clearNotice()
                 }
-            }
+            )
 
-            // File List or Grid
-            if (uiState.isLoading) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    M3ELoadingIndicator()
-                }
-            } else if (uiState.entries.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(CircleShape)
-                                .background(scheme.surfaceContainerLow)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Folder,
-                                contentDescription = null,
-                                tint = scheme.primary,
-                                modifier = Modifier.size(28.dp)
+            // Dual-Pane Split View OR Single-Pane with Directional Shared-Axis Transition + Scroll Memory + Drag-to-Select
+            if (uiState.isDualPane && uiState.secondaryPane != null) {
+                DualPaneExplorerContent(
+                    uiState = uiState,
+                    fmViewModel = fmViewModel,
+                    onOpenEntry = { entry, isSecondary ->
+                        if (entry.isDirectory) {
+                            if (isSecondary) fmViewModel.navigateSecondaryTo(entry.path)
+                            else fmViewModel.navigateToPath(entry.path)
+                        } else {
+                            handleFileOpen(
+                                entry = entry,
+                                fmViewModel = fmViewModel,
+                                onOpenTextEditor = { textEditorTarget = it },
+                                onOpenImagePreview = { imagePreviewTarget = it },
+                                onOpenPdf = { pdfViewerPath = it.path },
+                                onOpenAudio = { audioPlayerPath = it.path },
+                                onOpenArchive = { archiveBrowserTarget = it },
+                                onOpenProperties = { propertiesTarget = it }
                             )
                         }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "This folder is empty",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = JakartaFontFamily,
-                            color = scheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Tap '+ New' below to add a folder, note, or file.",
-                            fontSize = 13.sp,
-                            color = scheme.onSurfaceVariant,
-                            fontFamily = JakartaFontFamily
-                        )
-                    }
-                }
-            } else if (uiState.isGridView) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 96.dp),
+                    },
+                    onPathCopied = { copiedPathNotice = "Copied path: $it" },
                     modifier = Modifier.weight(1f)
-                ) {
-                    items(uiState.entries, key = { it.path }) { entry ->
-                        val isSelected = entry.path in uiState.selectedPaths
-                        CleanFileRowCard(
-                            entry = entry,
-                            fmViewModel = fmViewModel,
-                            isGridCard = true,
-                            isSelected = isSelected,
-                            showCopyToHollowDrive = uiState.activeRoot == StorageRootType.SHARED_STORAGE,
-                            onClick = {
-                                if (uiState.selectedPaths.isNotEmpty()) {
-                                    fmViewModel.toggleSelection(entry.path)
-                                } else {
-                                    handleFileOpen(
-                                        entry = entry,
-                                        fmViewModel = fmViewModel,
-                                        onOpenTextEditor = { textEditorTarget = it },
-                                        onOpenImagePreview = { imagePreviewTarget = it },
-                                        onOpenProperties = { propertiesTarget = it }
-                                    )
-                                }
-                            },
-                            onLongClick = { fmViewModel.toggleSelection(entry.path) },
-                            onCopyToHollowDrive = {
-                                fmViewModel.copyEntriesToHollowDrive(listOf(entry.path), move = false)
-                            },
-                            onMoveToHollowDrive = {
-                                fmViewModel.copyEntriesToHollowDrive(listOf(entry.path), move = true)
-                            },
-                            onCopy = {
-                                fmViewModel.clearSelection()
-                                fmViewModel.toggleSelection(entry.path)
-                                fmViewModel.copySelectedToClipboard()
-                            },
-                            onMove = {
-                                fmViewModel.clearSelection()
-                                fmViewModel.toggleSelection(entry.path)
-                                fmViewModel.cutSelectedToClipboard()
-                            },
-                            onRename = { renameTarget = entry },
-                            onDuplicate = { fmViewModel.duplicateEntry(entry) },
-                            onInspectProperties = { propertiesTarget = entry },
-                            onCompressZip = { showZipDialogForPaths = listOf(entry.path) },
-                            onExtractZip = { fmViewModel.extractZipArchive(entry) },
-                            onMoveToSafeFolder = {
-                                fmViewModel.encryptEntriesToLocker(listOf(entry.path), shredOriginals = false)
-                            },
-                            onExport = {
-                                if (entry.isDirectory) {
-                                    exportTreeTargets = listOf(entry.path)
-                                    exportTreeLauncher.launch(null)
-                                } else {
-                                    exportTargetPath = entry.path
-                                    exportFileLauncher.launch(entry.name)
-                                }
-                            },
-                            onDelete = { deleteTargets = listOf(entry.path) }
-                        )
-                    }
-                }
+                )
             } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    contentPadding = PaddingValues(bottom = 96.dp),
+                val contentKey = uiState.itemsPath ?: uiState.currentPath
+                AnimatedContent(
+                    targetState = contentKey,
+                    transitionSpec = {
+                        Motion.sharedAxisEnter(uiState.forward) togetherWith Motion.sharedAxisExit(uiState.forward)
+                    },
+                    label = "folder_shared_axis",
                     modifier = Modifier.weight(1f)
-                ) {
-                    itemsIndexed(uiState.entries, key = { _, entry -> entry.path }) { index, entry ->
-                        val isSelected = entry.path in uiState.selectedPaths
-                        CleanFileRowCard(
-                            entry = entry,
-                            fmViewModel = fmViewModel,
-                            isGridCard = false,
-                            isSelected = isSelected,
-                            position = m3eGroupPosition(index, uiState.entries.size),
-                            showCopyToHollowDrive = uiState.activeRoot == StorageRootType.SHARED_STORAGE,
-                            onClick = {
-                                if (uiState.selectedPaths.isNotEmpty()) {
-                                    fmViewModel.toggleSelection(entry.path)
-                                } else {
-                                    handleFileOpen(
-                                        entry = entry,
-                                        fmViewModel = fmViewModel,
-                                        onOpenTextEditor = { textEditorTarget = it },
-                                        onOpenImagePreview = { imagePreviewTarget = it },
-                                        onOpenProperties = { propertiesTarget = it }
+                ) { folderKey ->
+                    val tabId = uiState.activeTabId
+                    if (uiState.isLoading && uiState.entries.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            M3ELoadingIndicator()
+                        }
+                    } else if (uiState.entries.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .background(scheme.surfaceContainerLow)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Folder,
+                                        contentDescription = null,
+                                        tint = scheme.primary,
+                                        modifier = Modifier.size(28.dp)
                                     )
                                 }
-                            },
-                            onLongClick = { fmViewModel.toggleSelection(entry.path) },
-                            onCopyToHollowDrive = {
-                                fmViewModel.copyEntriesToHollowDrive(listOf(entry.path), move = false)
-                            },
-                            onMoveToHollowDrive = {
-                                fmViewModel.copyEntriesToHollowDrive(listOf(entry.path), move = true)
-                            },
-                            onCopy = {
-                                fmViewModel.clearSelection()
-                                fmViewModel.toggleSelection(entry.path)
-                                fmViewModel.copySelectedToClipboard()
-                            },
-                            onMove = {
-                                fmViewModel.clearSelection()
-                                fmViewModel.toggleSelection(entry.path)
-                                fmViewModel.cutSelectedToClipboard()
-                            },
-                            onRename = { renameTarget = entry },
-                            onDuplicate = { fmViewModel.duplicateEntry(entry) },
-                            onInspectProperties = { propertiesTarget = entry },
-                            onCompressZip = { showZipDialogForPaths = listOf(entry.path) },
-                            onExtractZip = { fmViewModel.extractZipArchive(entry) },
-                            onMoveToSafeFolder = {
-                                fmViewModel.encryptEntriesToLocker(listOf(entry.path), shredOriginals = false)
-                            },
-                            onExport = {
-                                if (entry.isDirectory) {
-                                    exportTreeTargets = listOf(entry.path)
-                                    exportTreeLauncher.launch(null)
-                                } else {
-                                    exportTargetPath = entry.path
-                                    exportFileLauncher.launch(entry.name)
-                                }
-                            },
-                            onDelete = { deleteTargets = listOf(entry.path) },
-                            modifier = Modifier.animateItem()
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = uiState.errorMessage ?: "This folder is empty",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = JakartaFontFamily,
+                                    color = scheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Tap '+ New' below to add a folder, note, or file.",
+                                    fontSize = 13.sp,
+                                    color = scheme.onSurfaceVariant,
+                                    fontFamily = JakartaFontFamily
+                                )
+                            }
+                        }
+                    } else if (uiState.isGridView) {
+                        val savedPos = remember(tabId, folderKey) { fmViewModel.scrollFor(tabId, folderKey) }
+                        val gridState = rememberLazyGridState(
+                            initialFirstVisibleItemIndex = savedPos.first,
+                            initialFirstVisibleItemScrollOffset = savedPos.second
                         )
+                        DisposableEffect(tabId, folderKey) {
+                            onDispose {
+                                fmViewModel.saveScroll(
+                                    tabId,
+                                    folderKey,
+                                    gridState.firstVisibleItemIndex,
+                                    gridState.firstVisibleItemScrollOffset
+                                )
+                            }
+                        }
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Fixed(2),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(bottom = 152.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .hollowDragToSelect(
+                                    entries = uiState.entries,
+                                    selectedPaths = uiState.selectedPaths,
+                                    onSelectionChange = { fmViewModel.setSelection(it) },
+                                    keyAt = { gridState.itemKeyAtOffset(it) },
+                                    scrollBy = { gridState.scrollBy(it) }
+                                )
+                        ) {
+                            items(uiState.entries, key = { it.path }) { entry ->
+                                val isSelected = entry.path in uiState.selectedPaths
+                                CleanFileRowCard(
+                                    entry = entry,
+                                    fmViewModel = fmViewModel,
+                                    isGridCard = true,
+                                    isSelected = isSelected,
+                                    showCopyToHollowDrive = uiState.activeRoot == StorageRootType.SHARED_STORAGE,
+                                    onClick = {
+                                        if (uiState.selectedPaths.isNotEmpty()) {
+                                            fmViewModel.toggleSelection(entry.path)
+                                        } else {
+                                            handleFileOpen(
+                                                entry = entry,
+                                                fmViewModel = fmViewModel,
+                                                onOpenTextEditor = { textEditorTarget = it },
+                                                onOpenImagePreview = { imagePreviewTarget = it },
+                                                onOpenPdf = { pdfViewerPath = it.path },
+                                                onOpenAudio = { audioPlayerPath = it.path },
+                                                onOpenArchive = { archiveBrowserTarget = it },
+                                                onOpenProperties = { propertiesTarget = it }
+                                            )
+                                        }
+                                    },
+                                    onLongClick = { fmViewModel.toggleSelection(entry.path) },
+                                    onCopyToHollowDrive = {
+                                        fmViewModel.copyEntriesToHollowDrive(listOf(entry.path), move = false)
+                                    },
+                                    onMoveToHollowDrive = {
+                                        fmViewModel.copyEntriesToHollowDrive(listOf(entry.path), move = true)
+                                    },
+                                    onCopy = {
+                                        fmViewModel.clearSelection()
+                                        fmViewModel.toggleSelection(entry.path)
+                                        fmViewModel.copySelectedToClipboard()
+                                    },
+                                    onMove = {
+                                        fmViewModel.clearSelection()
+                                        fmViewModel.toggleSelection(entry.path)
+                                        fmViewModel.cutSelectedToClipboard()
+                                    },
+                                    onRename = { renameTarget = entry },
+                                    onDuplicate = { fmViewModel.duplicateEntry(entry) },
+                                    onInspectProperties = { propertiesTarget = entry },
+                                    onCompressZip = { showZipDialogForPaths = listOf(entry.path) },
+                                    onExtractZip = { fmViewModel.extractZipArchive(entry) },
+                                    onBrowseArchive = { archiveBrowserTarget = entry },
+                                    onCompressImage = { compressImageTargets = listOf(entry.path) },
+                                    onMoveToSafeFolder = {
+                                        fmViewModel.encryptEntriesToLocker(listOf(entry.path), shredOriginals = false)
+                                    },
+                                    onExport = {
+                                        if (entry.isDirectory) {
+                                            exportTreeTargets = listOf(entry.path)
+                                            exportTreeLauncher.launch(null)
+                                        } else {
+                                            exportTargetPath = entry.path
+                                            exportFileLauncher.launch(entry.name)
+                                        }
+                                    },
+                                    onDelete = { deleteTargets = listOf(entry.path) }
+                                )
+                            }
+                        }
+                    } else {
+                        val savedPos = remember(tabId, folderKey) { fmViewModel.scrollFor(tabId, folderKey) }
+                        val listState = rememberLazyListState(
+                            initialFirstVisibleItemIndex = savedPos.first,
+                            initialFirstVisibleItemScrollOffset = savedPos.second
+                        )
+                        DisposableEffect(tabId, folderKey) {
+                            onDispose {
+                                fmViewModel.saveScroll(
+                                    tabId,
+                                    folderKey,
+                                    listState.firstVisibleItemIndex,
+                                    listState.firstVisibleItemScrollOffset
+                                )
+                            }
+                        }
+                        LazyColumn(
+                            state = listState,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            contentPadding = PaddingValues(bottom = 152.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .hollowDragToSelect(
+                                    entries = uiState.entries,
+                                    selectedPaths = uiState.selectedPaths,
+                                    onSelectionChange = { fmViewModel.setSelection(it) },
+                                    keyAt = { listState.itemKeyAtOffset(it) },
+                                    scrollBy = { listState.scrollBy(it) }
+                                )
+                        ) {
+                            itemsIndexed(uiState.entries, key = { _, entry -> entry.path }) { index, entry ->
+                                val isSelected = entry.path in uiState.selectedPaths
+                                CleanFileRowCard(
+                                    entry = entry,
+                                    fmViewModel = fmViewModel,
+                                    isGridCard = false,
+                                    isSelected = isSelected,
+                                    position = m3eGroupPosition(index, uiState.entries.size),
+                                    showCopyToHollowDrive = uiState.activeRoot == StorageRootType.SHARED_STORAGE,
+                                    onClick = {
+                                        if (uiState.selectedPaths.isNotEmpty()) {
+                                            fmViewModel.toggleSelection(entry.path)
+                                        } else {
+                                            handleFileOpen(
+                                                entry = entry,
+                                                fmViewModel = fmViewModel,
+                                                onOpenTextEditor = { textEditorTarget = it },
+                                                onOpenImagePreview = { imagePreviewTarget = it },
+                                                onOpenPdf = { pdfViewerPath = it.path },
+                                                onOpenAudio = { audioPlayerPath = it.path },
+                                                onOpenArchive = { archiveBrowserTarget = it },
+                                                onOpenProperties = { propertiesTarget = it }
+                                            )
+                                        }
+                                    },
+                                    onLongClick = { fmViewModel.toggleSelection(entry.path) },
+                                    onCopyToHollowDrive = {
+                                        fmViewModel.copyEntriesToHollowDrive(listOf(entry.path), move = false)
+                                    },
+                                    onMoveToHollowDrive = {
+                                        fmViewModel.copyEntriesToHollowDrive(listOf(entry.path), move = true)
+                                    },
+                                    onCopy = {
+                                        fmViewModel.clearSelection()
+                                        fmViewModel.toggleSelection(entry.path)
+                                        fmViewModel.copySelectedToClipboard()
+                                    },
+                                    onMove = {
+                                        fmViewModel.clearSelection()
+                                        fmViewModel.toggleSelection(entry.path)
+                                        fmViewModel.cutSelectedToClipboard()
+                                    },
+                                    onRename = { renameTarget = entry },
+                                    onDuplicate = { fmViewModel.duplicateEntry(entry) },
+                                    onInspectProperties = { propertiesTarget = entry },
+                                    onCompressZip = { showZipDialogForPaths = listOf(entry.path) },
+                                    onExtractZip = { fmViewModel.extractZipArchive(entry) },
+                                    onBrowseArchive = { archiveBrowserTarget = entry },
+                                    onCompressImage = { compressImageTargets = listOf(entry.path) },
+                                    onMoveToSafeFolder = {
+                                        fmViewModel.encryptEntriesToLocker(listOf(entry.path), shredOriginals = false)
+                                    },
+                                    onExport = {
+                                        if (entry.isDirectory) {
+                                            exportTreeTargets = listOf(entry.path)
+                                            exportTreeLauncher.launch(null)
+                                        } else {
+                                            exportTargetPath = entry.path
+                                            exportFileLauncher.launch(entry.name)
+                                        }
+                                    },
+                                    onDelete = { deleteTargets = listOf(entry.path) },
+                                    modifier = Modifier.animateItem()
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1362,7 +1533,7 @@ private fun CleanFolderExplorerView(
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(16.dp)
+                .padding(end = 16.dp, bottom = 88.dp)
         ) {
             M3EExtendedFab(
                 text = "New",
@@ -1577,18 +1748,37 @@ private fun CleanFolderExplorerView(
             shape = RoundedCornerShape(24.dp),
             title = { Text("Delete ${paths.size} item(s)?", fontWeight = FontWeight.Bold, fontFamily = JakartaFontFamily) },
             text = {
-                Text("This will permanently remove the selected items.", fontFamily = JakartaFontFamily)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Move ${paths.size} item(s) to Recycle Bin (restorable for 30 days), or permanently erase them now?",
+                        fontFamily = JakartaFontFamily
+                    )
+                    TextButton(
+                        onClick = {
+                            fmViewModel.deleteEntries(paths)
+                            deleteTargets = null
+                        },
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text(
+                            text = "Delete permanently instead",
+                            color = scheme.error,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = JakartaFontFamily
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        fmViewModel.deleteEntries(paths)
+                        fmViewModel.moveEntriesToTrash(paths)
                         deleteTargets = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = scheme.error),
                     shape = RoundedCornerShape(50)
                 ) {
-                    Text("Delete", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                    Text("Move to Bin", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -1599,41 +1789,79 @@ private fun CleanFolderExplorerView(
         )
     }
 
+    compressImageTargets?.let { paths ->
+        ImageCompressDialog(
+            imagePaths = paths,
+            onConfirm = { config ->
+                fmViewModel.compressImages(paths, config)
+                compressImageTargets = null
+            },
+            onDismiss = { compressImageTargets = null }
+        )
+    }
+
+    // Full-Screen Built-In Viewers & In-Archive Browser Overlays
     textEditorTarget?.let { target ->
-        val loadedText by produceState<String?>(initialValue = null, target.path) {
-            value = fmViewModel.readTextFileContent(target.path)
+        UpgradedTextViewerOverlay(
+            entry = target,
+            fmViewModel = fmViewModel,
+            onClose = { textEditorTarget = null }
+        )
+    }
+
+    pdfViewerPath?.let { path ->
+        BuiltInPdfViewerOverlay(
+            filePath = path,
+            onClose = { pdfViewerPath = null }
+        )
+    }
+
+    audioPlayerPath?.let { path ->
+        val siblings = remember(uiState.entries, path) {
+            uiState.entries.filter { it.category == FileCategory.AUDIO }.map { it.path }
         }
-        var editedText by remember(loadedText) { mutableStateOf(loadedText ?: "") }
-        AlertDialog(
-            onDismissRequest = { textEditorTarget = null },
-            shape = RoundedCornerShape(24.dp),
-            title = { Text(target.name, fontWeight = FontWeight.Bold, fontFamily = JakartaFontFamily) },
-            text = {
-                OutlinedTextField(
-                    value = editedText,
-                    onValueChange = { editedText = it },
-                    minLines = 6,
-                    maxLines = 12,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        fmViewModel.saveTextFileContent(target.path, editedText)
-                        textEditorTarget = null
-                    },
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Text("Save", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+        BuiltInAudioPlayerOverlay(
+            initialFilePath = path,
+            siblingAudioPaths = siblings,
+            onClose = { audioPlayerPath = null }
+        )
+    }
+
+    archiveBrowserTarget?.let { archive ->
+        ArchiveBrowserOverlay(
+            archiveEntry = archive,
+            onExtractAll = { fmViewModel.extractZipArchive(archive) },
+            onPreviewExtractedFile = { cachedFile ->
+                val ext = cachedFile.extension.lowercase()
+                when {
+                    ext == "pdf" -> pdfViewerPath = cachedFile.absolutePath
+                    ext in setOf("mp3", "m4a", "wav", "ogg", "flac", "aac", "opus") -> audioPlayerPath = cachedFile.absolutePath
+                    ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic") -> {
+                        imagePreviewTarget = FileEntryItem(
+                            path = cachedFile.absolutePath,
+                            name = cachedFile.name,
+                            isDirectory = false,
+                            sizeBytes = cachedFile.length(),
+                            lastModified = cachedFile.lastModified(),
+                            extension = ext,
+                            category = FileCategory.IMAGE
+                        )
+                    }
+                    ext in setOf("txt", "md", "json", "xml", "log", "csv", "sh", "kt", "java", "py", "js", "html", "css", "ini", "conf", "properties", "yml", "yaml") -> {
+                        textEditorTarget = FileEntryItem(
+                            path = cachedFile.absolutePath,
+                            name = cachedFile.name,
+                            isDirectory = false,
+                            sizeBytes = cachedFile.length(),
+                            lastModified = cachedFile.lastModified(),
+                            extension = ext,
+                            category = FileCategory.CODE_OR_TEXT
+                        )
+                    }
+                    else -> ShareHelper.openFileWithSystem(context, cachedFile)
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { textEditorTarget = null }) {
-                    Text("Close", fontFamily = JakartaFontFamily)
-                }
-            }
+            onClose = { archiveBrowserTarget = null }
         )
     }
 
@@ -1936,13 +2164,18 @@ private fun handleFileOpen(
     fmViewModel: FileManagerViewModel,
     onOpenTextEditor: (FileEntryItem) -> Unit,
     onOpenImagePreview: (FileEntryItem) -> Unit,
+    onOpenPdf: (FileEntryItem) -> Unit,
+    onOpenAudio: (FileEntryItem) -> Unit,
+    onOpenArchive: (FileEntryItem) -> Unit,
     onOpenProperties: (FileEntryItem) -> Unit
 ) {
     when {
         entry.isDirectory -> fmViewModel.navigateToPath(entry.path)
         entry.category == FileCategory.IMAGE -> onOpenImagePreview(entry)
+        entry.category == FileCategory.PDF_OR_DOC && entry.extension == "pdf" -> onOpenPdf(entry)
+        entry.category == FileCategory.AUDIO -> onOpenAudio(entry)
         entry.category == FileCategory.CODE_OR_TEXT -> onOpenTextEditor(entry)
-        entry.category == FileCategory.ARCHIVE && entry.extension == "zip" -> fmViewModel.extractZipArchive(entry)
+        entry.extension in setOf("zip", "jar") -> onOpenArchive(entry)
         else -> onOpenProperties(entry)
     }
 }
@@ -1967,6 +2200,8 @@ private fun CleanFileRowCard(
     onInspectProperties: () -> Unit = {},
     onCompressZip: () -> Unit,
     onExtractZip: () -> Unit,
+    onBrowseArchive: () -> Unit = {},
+    onCompressImage: () -> Unit = {},
     onMoveToSafeFolder: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
@@ -1988,14 +2223,16 @@ private fun CleanFileRowCard(
         else -> Icons.AutoMirrored.Filled.InsertDriveFile to scheme.onSurfaceVariant
     }
 
-    val shouldLoadThumb = !entry.isDirectory && (
-        entry.category == FileCategory.IMAGE ||
-            entry.category == FileCategory.VIDEO ||
-            entry.category == FileCategory.APK
-        )
-    val thumbBitmap by produceState<ImageBitmap?>(initialValue = null, entry.path, entry.lastModified) {
-        if (shouldLoadThumb) {
-            value = fmViewModel.loadEntryThumbnail(entry, maxSidePx = if (isGridCard) 320 else 144)?.asImageBitmap()
+    val maxSide = if (isGridCard) 320 else 160
+    val shouldLoadThumb = remember(entry.path, entry.category, entry.extension) {
+        FileThumbnailEngine.shouldLoadThumbnail(entry)
+    }
+    val initialThumb = remember(entry.path, entry.lastModified, maxSide) {
+        if (shouldLoadThumb) FileThumbnailEngine.peekMemory(entry, maxSide)?.asImageBitmap() else null
+    }
+    val thumbBitmap by produceState<ImageBitmap?>(initialValue = initialThumb, entry.path, entry.lastModified, maxSide) {
+        if (shouldLoadThumb && value == null) {
+            value = fmViewModel.loadEntryThumbnail(entry, maxSidePx = maxSide)?.asImageBitmap()
         }
     }
 
@@ -2005,7 +2242,7 @@ private fun CleanFileRowCard(
         } else ""
     }
     val metaText = if (entry.isDirectory) {
-        "${entry.childCount} items • $dateStr"
+        if (entry.childCount >= 0) "${entry.childCount} items • $dateStr" else "Folder • $dateStr"
     } else {
         "${formatBytes(entry.sizeBytes)} • $dateStr"
     }
@@ -2018,13 +2255,18 @@ private fun CleanFileRowCard(
         outerRadius = if (isGridCard) 20.dp else 22.dp
     )
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.985f else 1f,
+        targetValue = if (pressed) 0.985f else if (isSelected) 0.992f else 1f,
         animationSpec = M3EMotion.spatialFloatFast,
         label = "file_row_scale"
     )
+    val surfaceBg by animateColorAsState(
+        targetValue = if (isSelected) scheme.primaryContainer.copy(alpha = 0.50f) else scheme.surface,
+        animationSpec = M3EMotion.fastEffects(),
+        label = "file_row_bg"
+    )
 
     Surface(
-        color = if (isSelected) scheme.primaryContainer.copy(alpha = 0.45f) else scheme.surface,
+        color = surfaceBg,
         shape = cardShape,
         border = if (isSelected) BorderStroke(1.2.dp, scheme.primary) else null,
         modifier = modifier
@@ -2150,8 +2392,10 @@ private fun CleanFileRowCard(
                             onMove = onMove,
                             onDuplicate = onDuplicate,
                             onRename = onRename,
+                            onBrowseArchive = onBrowseArchive,
                             onExtractZip = onExtractZip,
                             onCompressZip = onCompressZip,
+                            onCompressImage = onCompressImage,
                             onExport = onExport,
                             onInspectProperties = onInspectProperties,
                             onDelete = onDelete
@@ -2257,8 +2501,10 @@ private fun CleanFileRowCard(
                         onMove = onMove,
                         onDuplicate = onDuplicate,
                         onRename = onRename,
+                        onBrowseArchive = onBrowseArchive,
                         onExtractZip = onExtractZip,
                         onCompressZip = onCompressZip,
+                        onCompressImage = onCompressImage,
                         onExport = onExport,
                         onInspectProperties = onInspectProperties,
                         onDelete = onDelete
@@ -2284,8 +2530,10 @@ private fun FileItemOverflowMenu(
     onMove: () -> Unit,
     onDuplicate: () -> Unit,
     onRename: () -> Unit,
+    onBrowseArchive: () -> Unit = {},
     onExtractZip: () -> Unit,
     onCompressZip: () -> Unit,
+    onCompressImage: () -> Unit = {},
     onExport: () -> Unit,
     onInspectProperties: () -> Unit,
     onDelete: () -> Unit
@@ -2364,7 +2612,15 @@ private fun FileItemOverflowMenu(
                 onRename()
             }
         )
-        if (entry.extension == "zip") {
+        if (entry.extension in setOf("zip", "jar")) {
+            DropdownMenuItem(
+                text = { Text("Browse archive", fontFamily = JakartaFontFamily) },
+                leadingIcon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                onClick = {
+                    onDismiss()
+                    onBrowseArchive()
+                }
+            )
             DropdownMenuItem(
                 text = { Text("Extract ZIP here", fontFamily = JakartaFontFamily) },
                 leadingIcon = { Icon(Icons.Default.Unarchive, contentDescription = null) },
@@ -2380,6 +2636,16 @@ private fun FileItemOverflowMenu(
                 onClick = {
                     onDismiss()
                     onCompressZip()
+                }
+            )
+        }
+        if (entry.category == FileCategory.IMAGE) {
+            DropdownMenuItem(
+                text = { Text("Compress / Convert image", fontFamily = JakartaFontFamily) },
+                leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                onClick = {
+                    onDismiss()
+                    onCompressImage()
                 }
             )
         }
