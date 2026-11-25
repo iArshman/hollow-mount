@@ -73,26 +73,64 @@ import com.hollow.mount.ui.theme.LavenderAccent
 
 /**
  * Global in-memory LRU cache for decoded app launcher icons so LazyColumn scrolling stays 120fps.
+ * Properly renders AdaptiveIconDrawable (Android 8–16), BitmapDrawable, VectorDrawable, and LayerDrawable.
  */
 object AppIconBitmapCache {
-    private val cache = object : LruCache<String, ImageBitmap>(180) {}
+    private val cache = object : LruCache<String, ImageBitmap>(220) {}
 
-    fun getOrDecode(packageName: String, drawable: Drawable?, sizePx: Int = 96): ImageBitmap? {
+    fun getOrDecode(packageName: String, drawable: Drawable?, sizePx: Int = 144): ImageBitmap? {
         if (drawable == null) return null
-        cache.get(packageName)?.let { return it }
+        val key = "${packageName}_${drawable.hashCode()}_$sizePx"
+        cache.get(key)?.let { return it }
         return try {
-            val bmp = drawable.toBitmap(sizePx, sizePx).asImageBitmap()
-            cache.put(packageName, bmp)
-            bmp
+            val bitmap = if (
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                drawable is android.graphics.drawable.AdaptiveIconDrawable
+            ) {
+                val out = android.graphics.Bitmap.createBitmap(
+                    sizePx,
+                    sizePx,
+                    android.graphics.Bitmap.Config.ARGB_8888
+                )
+                val canvas = android.graphics.Canvas(out)
+                val pad = sizePx / 4
+                val left = -pad
+                val top = -pad
+                val right = sizePx + pad
+                val bottom = sizePx + pad
+
+                drawable.background?.let { bg ->
+                    val prevBounds = android.graphics.Rect(bg.bounds)
+                    bg.setBounds(left, top, right, bottom)
+                    bg.draw(canvas)
+                    bg.bounds = prevBounds
+                }
+                drawable.foreground?.let { fg ->
+                    val prevBounds = android.graphics.Rect(fg.bounds)
+                    fg.setBounds(left, top, right, bottom)
+                    fg.draw(canvas)
+                    fg.bounds = prevBounds
+                }
+                out
+            } else {
+                drawable.toBitmap(sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888)
+            }
+            val img = bitmap.asImageBitmap()
+            cache.put(key, img)
+            img
         } catch (_: Throwable) {
-            null
+            try {
+                drawable.toBitmap(sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 }
 
 @Composable
-fun rememberAppIconBitmap(packageName: String, drawable: Drawable?, sizePx: Int = 96): ImageBitmap? {
-    return remember(packageName) {
+fun rememberAppIconBitmap(packageName: String, drawable: Drawable?, sizePx: Int = 144): ImageBitmap? {
+    return remember(packageName, drawable) {
         AppIconBitmapCache.getOrDecode(packageName, drawable, sizePx)
     }
 }
@@ -105,7 +143,8 @@ private data class EmblemPalette(
 )
 
 /**
- * Renders the upgraded Hollow Eclipse & Hexagonal Vault emblem dynamically.
+ * Renders the geometric Hollow Mount logo (warm off-white outer rounded square, offset dark
+ * inner cutout, and grey arch dot flush with the cutout's bottom edge on a #121212 squircle).
  */
 @Composable
 fun HollowDynamicEmblem(
@@ -113,97 +152,68 @@ fun HollowDynamicEmblem(
     size: Dp = 36.dp,
     modifier: Modifier = Modifier
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val palette = when (iconTheme) {
-        HollowIconTheme.DYNAMIC_MATERIAL_YOU -> EmblemPalette(
-            bgColors = listOf(Color(0xFF0A0E17), Color(0xFF111827)),
-            rimColors = listOf(scheme.primary, scheme.tertiary),
-            ringColors = listOf(scheme.primary, Color(0xFF38BDF8)),
-            coreColor = Color(0xFF7DD3FC)
-        )
-        HollowIconTheme.CYBER_ECLIPSE -> EmblemPalette(
-            bgColors = listOf(Color(0xFF060B18), Color(0xFF111C38)),
-            rimColors = listOf(Color(0xFF00F0FF), Color(0xFF6366F1)),
-            ringColors = listOf(Color(0xFF00F5D4), Color(0xFF00BBF9)),
-            coreColor = Color(0xFF00F5D4)
-        )
-        HollowIconTheme.CRIMSON_VOID -> EmblemPalette(
-            bgColors = listOf(Color(0xFF0B0508), Color(0xFF2A0D18)),
-            rimColors = listOf(Color(0xFFFF2E63), Color(0xFFFB923C)),
-            ringColors = listOf(Color(0xFFFF2E63), Color(0xFFE11D48)),
-            coreColor = Color(0xFFFFE4E6)
-        )
-        HollowIconTheme.OBSIDIAN_MINIMAL -> EmblemPalette(
-            bgColors = listOf(Color(0xFF0A0E17), Color(0xFF131B2E)),
-            rimColors = listOf(Color(0xFFE2E8F0), Color(0xFF94A3B8)),
-            ringColors = listOf(Color(0xFF38BDF8), Color(0xFF00F0FF)),
-            coreColor = Color(0xFF7DD3FC)
-        )
-    }
-    val (bgColors, rimColors, ringColors, coreColor) = palette
+    val bgColor = Color(0xFF121212)
+    val outerColor = Color(0xFFF2EFE9)
+    val dotColor = Color(0xFF8E9196)
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(size * 0.30f))
-            .background(Brush.linearGradient(bgColors))
+            .clip(RoundedCornerShape(size * 0.28f))
+            .background(bgColor)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = this.size.width
             val h = this.size.height
-            val cx = w / 2f
-            val cy = h / 2f
 
-            // Outer Shield Crest
-            val shieldPath = Path().apply {
-                moveTo(cx, h * 0.14f)
-                lineTo(w * 0.82f, h * 0.31f)
-                lineTo(w * 0.78f, h * 0.63f)
-                lineTo(cx, h * 0.87f)
-                lineTo(w * 0.22f, h * 0.63f)
-                lineTo(w * 0.18f, h * 0.31f)
-                close()
-            }
-
-            drawPath(
-                path = shieldPath,
-                color = bgColors.last().copy(alpha = 0.85f)
+            // 1. Outer warm off-white rounded square (18.75%..81.25%, r = 15.6%)
+            val outerLeft = w * 0.1875f
+            val outerTop = h * 0.1875f
+            val outerSize = w * 0.625f
+            val outerRadius = w * 0.156f
+            drawRoundRect(
+                color = outerColor,
+                topLeft = Offset(outerLeft, outerTop),
+                size = androidx.compose.ui.geometry.Size(outerSize, outerSize),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(outerRadius, outerRadius)
             )
-            drawPath(
-                path = shieldPath,
-                brush = Brush.linearGradient(rimColors),
-                style = Stroke(
-                    width = w * 0.06f,
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round
+
+            // 2. Inner offset dark cutout rounded square (26.5%..65.0%, r = 10.9%)
+            val innerLeft = w * 0.265f
+            val innerTop = h * 0.265f
+            val innerSize = w * 0.385f
+            val innerBottom = innerTop + innerSize
+            val innerRadius = w * 0.109f
+            drawRoundRect(
+                color = bgColor,
+                topLeft = Offset(innerLeft, innerTop),
+                size = androidx.compose.ui.geometry.Size(innerSize, innerSize),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(innerRadius, innerRadius)
+            )
+
+            // 3. Inner grey dot / arch flush with the bottom edge of the dark cutout
+            val dotLeft = w * 0.416f
+            val dotRight = w * 0.578f
+            val dotTop = h * 0.478f
+            val dotR = w * 0.052f
+            val dotPath = Path().apply {
+                addRoundRect(
+                    androidx.compose.ui.geometry.RoundRect(
+                        left = dotLeft,
+                        top = dotTop,
+                        right = dotRight,
+                        bottom = innerBottom,
+                        topLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(dotR, dotR),
+                        topRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(dotR, dotR),
+                        bottomLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius.Zero,
+                        bottomRightCornerRadius = androidx.compose.ui.geometry.CornerRadius.Zero
+                    )
                 )
-            )
-
-            // Glowing Hollow Ring inside Shield
-            drawCircle(
-                brush = Brush.linearGradient(ringColors),
-                radius = w * 0.21f,
-                center = Offset(cx, cy),
-                style = Stroke(width = w * 0.055f)
-            )
-
-            // Keyhole Core (Circle + Trapezoid Stem)
-            drawCircle(
-                color = coreColor,
-                radius = w * 0.065f,
-                center = Offset(cx, cy - h * 0.03f)
-            )
-            val keyholeStem = Path().apply {
-                moveTo(cx - w * 0.035f, cy - h * 0.01f)
-                lineTo(cx + w * 0.035f, cy - h * 0.01f)
-                lineTo(cx + w * 0.052f, cy + h * 0.11f)
-                lineTo(cx - w * 0.052f, cy + h * 0.11f)
-                close()
             }
             drawPath(
-                path = keyholeStem,
-                color = coreColor
+                path = dotPath,
+                color = dotColor
             )
         }
     }

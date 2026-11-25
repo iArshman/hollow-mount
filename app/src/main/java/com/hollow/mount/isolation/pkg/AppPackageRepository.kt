@@ -126,15 +126,20 @@ class AppPackageRepository(private val context: Context) {
             }
         } catch (_: Exception) {}
 
-        // Always ensure any configured app is present in the list
+        // Always ensure any configured app is present in the list with its real app icon
         configs.forEach { cfg ->
             if (!resultMap.containsKey(cfg.packageName)) {
+                val cfgIcon = try {
+                    packageManager.getApplicationIcon(cfg.packageName)
+                } catch (_: Exception) {
+                    ContextCompat.getDrawable(context, android.R.drawable.sym_def_app_icon)
+                }
                 resultMap[cfg.packageName] = buildInstalledAppInfo(
                     pkg = cfg.packageName,
                     appName = cfg.appName,
                     isSystem = false,
                     targetSdk = 35,
-                    icon = ContextCompat.getDrawable(context, android.R.drawable.sym_def_app_icon),
+                    icon = cfgIcon,
                     config = cfg
                 )
             }

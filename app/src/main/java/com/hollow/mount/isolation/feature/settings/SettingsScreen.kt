@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -523,12 +524,23 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .testTag("settings_screen")
         ) {
-            VercelScreenTopBar(
-                title = "Settings",
-                subtitle = "Vault, appearance & diagnostics",
-                onBack = onBack,
-                backTestTag = "btn_settings_back"
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(scheme.background)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = "Settings",
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.35).sp,
+                    color = scheme.onBackground,
+                    fontFamily = JakartaFontFamily
+                )
+            }
 
             LazyColumn(
                 modifier = Modifier
@@ -536,16 +548,9 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)
+                contentPadding = PaddingValues(top = 8.dp, bottom = 104.dp)
             ) {
-                // Group 1: Vault & Security
-                item {
-                    M3ESectionHeader(
-                        title = "Vault & Security",
-                        modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
-                    )
-                }
-
+                // Group 1: Vault & Security Cards (without group title)
                 item {
                     val encBadge = when {
                         encryptedVaultState.isMounted -> "Unlocked • AES-256-XTS"
@@ -609,12 +614,9 @@ fun SettingsScreen(
                     )
                 }
 
-                // Group 2: Personalization
+                // Group 2: Appearance Card (without group title)
                 item {
-                    M3ESectionHeader(
-                        title = "Personalization",
-                        modifier = Modifier.padding(top = 18.dp, bottom = 8.dp)
-                    )
+                    Spacer(modifier = Modifier.height(14.dp))
                 }
 
                 item {
@@ -641,12 +643,9 @@ fun SettingsScreen(
                     )
                 }
 
-                // Group 3: System & Info
+                // Group 3: System & Info Cards (without group title)
                 item {
-                    M3ESectionHeader(
-                        title = "System & Info",
-                        modifier = Modifier.padding(top = 18.dp, bottom = 8.dp)
-                    )
+                    Spacer(modifier = Modifier.height(14.dp))
                 }
 
                 item {

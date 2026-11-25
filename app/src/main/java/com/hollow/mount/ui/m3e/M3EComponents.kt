@@ -761,11 +761,11 @@ fun <T> M3EFloatingExpandableNavBar(
     val scheme = MaterialTheme.colorScheme
 
     Surface(
-        color = scheme.surfaceContainerHighest.copy(alpha = 0.96f),
+        color = scheme.surfaceContainer,
         shape = RoundedCornerShape(36.dp),
-        tonalElevation = 6.dp,
-        shadowElevation = 14.dp,
-        border = BorderStroke(0.8.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.28f)),
         modifier = modifier.testTag("m3e_floating_nav_bar")
     ) {
         Row(

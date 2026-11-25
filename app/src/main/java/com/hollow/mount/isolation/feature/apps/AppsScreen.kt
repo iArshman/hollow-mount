@@ -1,16 +1,30 @@
 package com.hollow.mount.isolation.feature.apps
 
 import android.graphics.drawable.BitmapDrawable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,11 +67,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import java.io.File
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -69,10 +85,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -80,18 +108,23 @@ import com.hollow.mount.isolation.model.IsolationMode
 import com.hollow.mount.isolation.pkg.InstalledAppInfo
 import com.hollow.mount.isolation.ui.components.ModeBadge
 import com.hollow.mount.isolation.ui.components.StatusBadge
+import com.hollow.mount.isolation.ui.components.rememberAppIconBitmap
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
 import com.hollow.mount.ui.m3e.M3EButton
 import com.hollow.mount.ui.m3e.M3EConnectedButtonGroup
 import com.hollow.mount.ui.m3e.M3EGroupPosition
 import com.hollow.mount.ui.m3e.M3EGroupedCard
 import com.hollow.mount.ui.m3e.M3ELoadingIndicator
+import com.hollow.mount.ui.m3e.M3EMotion
 import com.hollow.mount.ui.m3e.M3ESearchBar
 import com.hollow.mount.ui.m3e.M3ESectionHeader
 import com.hollow.mount.ui.m3e.M3ETonalIconButton
 import com.hollow.mount.ui.m3e.m3eGroupPosition
 import com.hollow.mount.ui.theme.JakartaFontFamily
 import com.hollow.mount.ui.theme.JetBrainsMonoFontFamily
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -146,248 +179,256 @@ fun AppsScreen(
             .fillMaxSize()
             .testTag("apps_screen")
     ) {
-        Column(
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp)
         ) {
-            Spacer(modifier = Modifier.height(6.dp))
+            item(key = "header_top_card") {
+                if (!isSelectAppsMode) {
+                    DashboardDriveLockStorageCard(
+                        vaultState = vaultState,
+                        protectedAppsCount = protectedAppsCount,
+                        onLockVault = onLockVault,
+                        onUnlockVaultQuick = onUnlockVaultQuick,
+                        onConfigureEncryptedVault = onConfigureEncryptedVault,
+                        onOpenFiles = onNavigateToFiles
+                    )
 
-            // 1. Material 3 Expressive Drive Locked/Unlocked Storage Card OR Select Apps Header
-            if (!isSelectAppsMode) {
-                DashboardDriveLockStorageCard(
-                    vaultState = vaultState,
-                    protectedAppsCount = protectedAppsCount,
-                    onLockVault = onLockVault,
-                    onUnlockVaultQuick = onUnlockVaultQuick,
-                    onConfigureEncryptedVault = onConfigureEncryptedVault,
-                    onOpenFiles = onNavigateToFiles
-                )
+                    Spacer(modifier = Modifier.height(16.dp))
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Expressive Section Row: Isolated Apps + Morphing Pill Add Button
-                M3ESectionHeader(
-                    title = "Isolated Apps",
-                    countBadge = if (isLoadingApps && protectedAppsCount == 0) null else "$protectedAppsCount",
-                    trailing = {
+                    // Expressive Section Row: Isolated Apps + Morphing Pill Add Button
+                    M3ESectionHeader(
+                        title = "Isolated Apps",
+                        countBadge = if (isLoadingApps && protectedAppsCount == 0) null else "$protectedAppsCount",
+                        trailing = {
+                            M3EButton(
+                                onClick = { viewModel.setFilter(AppListFilter.USER_APPS) },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .testTag("btn_add_apps_search_row")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Add App",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = JakartaFontFamily
+                                )
+                            }
+                        }
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            M3ETonalIconButton(
+                                onClick = {
+                                    viewModel.setFilter(AppListFilter.ISOLATED_ONLY)
+                                    viewModel.setSearchQuery("")
+                                },
+                                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                size = 40.dp,
+                                iconSize = 19.dp
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Select Apps",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.25).sp,
+                                    fontFamily = JakartaFontFamily,
+                                    color = scheme.onBackground
+                                )
+                                Text(
+                                    text = "Toggle apps to isolate into Hollow Drive",
+                                    fontSize = 13.sp,
+                                    color = scheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontFamily = JakartaFontFamily
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
                         M3EButton(
-                            onClick = { viewModel.setFilter(AppListFilter.USER_APPS) },
+                            onClick = {
+                                viewModel.setFilter(AppListFilter.ISOLATED_ONLY)
+                                viewModel.setSearchQuery("")
+                            },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
                             modifier = Modifier
                                 .height(38.dp)
-                                .testTag("btn_add_apps_search_row")
+                                .testTag("btn_done_isolate_select")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Add,
+                                imageVector = Icons.Default.Check,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = "Add App",
+                                text = "Done",
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 fontFamily = JakartaFontFamily
                             )
                         }
                     }
-                )
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        M3ETonalIconButton(
-                            onClick = {
-                                viewModel.setFilter(AppListFilter.ISOLATED_ONLY)
-                                viewModel.setSearchQuery("")
-                            },
-                            icon = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            size = 40.dp,
-                            iconSize = 19.dp
+                }
+            }
+
+            if (isSelectAppsMode) {
+                item(key = "header_search_and_filter") {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Material 3 Expressive Full-Pill Search Bar (Select Apps mode only)
+                        M3ESearchBar(
+                            value = searchQuery,
+                            onValueChange = { viewModel.setSearchQuery(it) },
+                            placeholder = "Search installed apps...",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("apps_search_input")
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Material 3 Expressive Connected Button Group (Select Apps mode only)
+                        M3EConnectedButtonGroup(
+                            items = listOf(
+                                AppListFilter.USER_APPS to "Apps",
+                                AppListFilter.SYSTEM_APPS to "System",
+                                AppListFilter.ALL to "All"
+                            ),
+                            selected = activeFilter,
+                            onSelect = { viewModel.setFilter(it) }
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                }
+            } else {
+                item(key = "header_dashboard_gap") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+
+            if (isLoadingApps && filteredApps.isEmpty()) {
+                item(key = "state_loading") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 72.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            M3ELoadingIndicator(size = 52.dp)
+                            Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = "Select Apps",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.25).sp,
-                                fontFamily = JakartaFontFamily,
-                                color = scheme.onBackground
-                            )
-                            Text(
-                                text = "Toggle apps to isolate into Hollow Drive",
-                                fontSize = 13.sp,
+                                text = "Loading apps...",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
                                 color = scheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                                 fontFamily = JakartaFontFamily
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    M3EButton(
-                        onClick = {
-                            viewModel.setFilter(AppListFilter.ISOLATED_ONLY)
-                            viewModel.setSearchQuery("")
-                        },
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
-                        modifier = Modifier
-                            .height(38.dp)
-                            .testTag("btn_done_isolate_select")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "Done",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = JakartaFontFamily
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // 2. Material 3 Expressive Full-Pill Search Bar
-            M3ESearchBar(
-                value = searchQuery,
-                onValueChange = { viewModel.setSearchQuery(it) },
-                placeholder = if (isSelectAppsMode) "Search installed apps..." else "Filter isolated apps...",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("apps_search_input")
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // 3. Material 3 Expressive Connected Button Group
-            M3EConnectedButtonGroup(
-                items = listOf(
-                    AppListFilter.ISOLATED_ONLY to "Isolated",
-                    AppListFilter.USER_APPS to "Apps",
-                    AppListFilter.SYSTEM_APPS to "System",
-                    AppListFilter.ALL to "All"
-                ),
-                selected = activeFilter,
-                onSelect = { viewModel.setFilter(it) }
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (isLoadingApps && filteredApps.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        M3ELoadingIndicator(size = 52.dp)
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = "Loading apps...",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = scheme.onSurfaceVariant,
-                            fontFamily = JakartaFontFamily
-                        )
-                    }
                 }
             } else if (filteredApps.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 32.dp)
+                item(key = "state_empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 56.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(60.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(scheme.primaryContainer)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 32.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Shield,
-                                contentDescription = null,
-                                tint = scheme.onPrimaryContainer,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = if (activeFilter == AppListFilter.ISOLATED_ONLY) {
-                                "No isolated apps yet"
-                            } else {
-                                "No matching apps"
-                            },
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = JakartaFontFamily,
-                            color = scheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Add apps to redirect their storage and gallery access into Hollow Drive.",
-                            fontSize = 14.sp,
-                            color = scheme.onSurfaceVariant,
-                            fontFamily = JakartaFontFamily
-                        )
-                        if (!isSelectAppsMode) {
-                            Spacer(modifier = Modifier.height(16.dp))
-                            M3EButton(
-                                onClick = { viewModel.setFilter(AppListFilter.USER_APPS) },
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                                modifier = Modifier.testTag("btn_add_apps_empty")
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(60.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(scheme.primaryContainer)
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Add Apps",
-                                    fontSize = 14.sp,
-                                    fontFamily = JakartaFontFamily,
-                                    fontWeight = FontWeight.SemiBold
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = null,
+                                    tint = scheme.onPrimaryContainer,
+                                    modifier = Modifier.size(28.dp)
                                 )
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = if (activeFilter == AppListFilter.ISOLATED_ONLY) {
+                                    "No isolated apps yet"
+                                } else {
+                                    "No matching apps"
+                                },
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = JakartaFontFamily,
+                                color = scheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Add apps to redirect their storage and gallery access into Hollow Drive.",
+                                fontSize = 14.sp,
+                                color = scheme.onSurfaceVariant,
+                                fontFamily = JakartaFontFamily
+                            )
+                            if (!isSelectAppsMode) {
+                                Spacer(modifier = Modifier.height(16.dp))
+                                M3EButton(
+                                    onClick = { viewModel.setFilter(AppListFilter.USER_APPS) },
+                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                    modifier = Modifier.testTag("btn_add_apps_empty")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Add Apps",
+                                        fontSize = 14.sp,
+                                        fontFamily = JakartaFontFamily,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
                 }
             } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    contentPadding = PaddingValues(bottom = 96.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    itemsIndexed(
-                        items = filteredApps,
-                        key = { _, app -> app.packageName }
-                    ) { index, appInfo ->
-                        AppItemCard(
-                            appInfo = appInfo,
-                            position = m3eGroupPosition(index, filteredApps.size),
-                            onToggleIsolation = { enable -> viewModel.toggleAppIsolation(appInfo, enable) },
-                            onClick = { viewModel.selectAppForDetail(appInfo) },
-                            modifier = Modifier.animateItem()
-                        )
-                    }
+                itemsIndexed(
+                    items = filteredApps,
+                    key = { _, app -> app.packageName }
+                ) { index, appInfo ->
+                    AppItemCard(
+                        appInfo = appInfo,
+                        position = m3eGroupPosition(index, filteredApps.size),
+                        onToggleIsolation = { enable -> viewModel.toggleAppIsolation(appInfo, enable) },
+                        onClick = { viewModel.selectAppForDetail(appInfo) },
+                        modifier = Modifier.animateItem()
+                    )
                 }
             }
         }
@@ -425,8 +466,9 @@ private fun DashboardDriveLockStorageCard(
     val hasVault = vaultState?.hasValidVault == true
     val isMounted = vaultState?.isMounted == true
     val isBusy = vaultState?.isBusy == true
+    val isLocked = hasVault && !isMounted
 
-    // Live unencrypted Hollow_Drive fallback storage calculation when dm-crypt container isn't enabled yet
+    // Live storage calculation for Hollow_Drive / dm-crypt container
     val driveUsedBytes = remember(vaultState) {
         if (hasVault) {
             if (isMounted) vaultState?.vaultFilesUsedBytes ?: 0L else vaultState?.physicalUsedBytes ?: 0L
@@ -446,236 +488,417 @@ private fun DashboardDriveLockStorageCard(
         com.hollow.mount.isolation.util.formatBytes(driveUsedBytes)
     }
     val ceilingGb = vaultState?.logicalCeilingGb ?: 32
-
-    val statusTitle = when {
-        !hasVault -> "Hollow Drive Unlocked"
-        isMounted -> "Hollow Drive Unlocked"
-        else -> "Hollow Drive Locked"
-    }
-    val statusBadgeText = when {
-        !hasVault -> "Standard Vault"
-        isMounted -> "AES-256-XTS Active"
-        else -> "Locked • Zero Plaintext"
-    }
-    val statusBadgeColor = when {
-        !hasVault -> scheme.primary
-        isMounted -> scheme.primary
-        else -> scheme.error
-    }
-
-    M3EGroupedCard(
-        position = M3EGroupPosition.SINGLE,
-        onClick = { onOpenFiles?.invoke() },
-        containerColor = if (hasVault && !isMounted) {
-            scheme.surfaceContainerHigh
+    val storageRatio = remember(driveUsedBytes, ceilingGb, hasVault) {
+        if (hasVault && ceilingGb > 0) {
+            (driveUsedBytes.toFloat() / (ceilingGb.toFloat() * 1024f * 1024f * 1024f)).coerceIn(0f, 1f)
         } else {
-            scheme.primaryContainer.copy(alpha = 0.55f)
-        },
-        borderColor = when {
-            hasVault && !isMounted -> scheme.error.copy(alpha = 0.45f)
-            else -> scheme.primary.copy(alpha = 0.35f)
-        },
-        outerRadius = 26.dp,
-        modifier = Modifier.testTag("card_dashboard_drive_lock_storage")
+            0f
+        }
+    }
+
+    val statusTitle = if (isLocked) "Drive Locked" else "Drive Unlocked"
+    val storageLabel = if (hasVault && isMounted) "$usedFormatted / $ceilingGb GB" else "$usedFormatted used"
+    val statusPillText = if (isLocked) "Locked" else "Active"
+
+    val leftBg by animateColorAsState(
+        targetValue = if (isLocked) scheme.errorContainer else scheme.primaryContainer,
+        animationSpec = M3EMotion.fastEffects(),
+        label = "drive_card_left_bg"
+    )
+    val leftFg by animateColorAsState(
+        targetValue = if (isLocked) scheme.onErrorContainer else scheme.onPrimaryContainer,
+        animationSpec = M3EMotion.fastEffects(),
+        label = "drive_card_left_fg"
+    )
+    val badgeBg by animateColorAsState(
+        targetValue = if (isLocked) scheme.error else scheme.primary,
+        animationSpec = M3EMotion.fastEffects(),
+        label = "drive_card_badge_bg"
+    )
+    val badgeFg by animateColorAsState(
+        targetValue = if (isLocked) scheme.onError else scheme.onPrimary,
+        animationSpec = M3EMotion.fastEffects(),
+        label = "drive_card_badge_fg"
+    )
+    val rightBg by animateColorAsState(
+        targetValue = scheme.primary,
+        animationSpec = M3EMotion.fastEffects(),
+        label = "drive_card_right_bg"
+    )
+    val rightFg by animateColorAsState(
+        targetValue = scheme.onPrimary,
+        animationSpec = M3EMotion.fastEffects(),
+        label = "drive_card_right_fg"
+    )
+
+    val rightInteraction = remember { MutableInteractionSource() }
+    val rightPressed by rightInteraction.collectIsPressedAsState()
+    val rightScale by animateFloatAsState(
+        targetValue = if (rightPressed && !isBusy) 0.96f else 1f,
+        animationSpec = M3EMotion.spatialFloatFast,
+        label = "drive_right_scale"
+    )
+    val rightInnerCorner by animateDpAsState(
+        targetValue = if (rightPressed && !isBusy) 16.dp else 10.dp,
+        animationSpec = M3EMotion.spatialDpFast,
+        label = "drive_right_corner"
+    )
+
+    val leftShape = RoundedCornerShape(
+        topStart = 26.dp,
+        bottomStart = 26.dp,
+        topEnd = 10.dp,
+        bottomEnd = 10.dp
+    )
+    val rightShape = RoundedCornerShape(
+        topStart = rightInnerCorner,
+        bottomStart = rightInnerCorner,
+        topEnd = 26.dp,
+        bottomEnd = 26.dp
+    )
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .testTag("card_dashboard_drive_lock_storage")
     ) {
-        Column(
+        // Left Expressive Status & Wavy Storage Panel
+        Surface(
+            color = leftBg,
+            contentColor = leftFg,
+            shape = leftShape,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 16.dp)
+                .weight(1f)
+                .fillMaxHeight()
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                verticalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
+                // Header Row: Scalloped Cookie Badge + Drive Title
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                if (hasVault && !isMounted) scheme.errorContainer
-                                else scheme.primary
-                            )
+                    M3EScallopedCookieBadge(
+                        containerColor = badgeBg,
+                        size = 40.dp
                     ) {
-                        if (isBusy) {
-                            M3ELoadingIndicator(
-                                size = 24.dp,
-                                contained = false,
-                                color = if (hasVault && !isMounted) scheme.onErrorContainer else scheme.onPrimary
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (hasVault && !isMounted) {
-                                    Icons.Default.Lock
-                                } else {
-                                    Icons.Default.LockOpen
-                                },
-                                contentDescription = null,
-                                tint = if (hasVault && !isMounted) scheme.onErrorContainer else scheme.onPrimary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        M3EPadlockIcon(
+                            locked = isLocked,
+                            tint = badgeFg,
+                            size = 19.dp
+                        )
                     }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = statusTitle,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.25).sp,
-                                color = scheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontFamily = JakartaFontFamily
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(3.dp))
-                        StatusBadge(
-                            text = statusBadgeText,
-                            color = statusBadgeColor
+
+                    Spacer(modifier = Modifier.width(11.dp))
+
+                    Text(
+                        text = statusTitle,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.3).sp,
+                        color = leftFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontFamily = JakartaFontFamily
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Storage Metric & Clean Pill Badge (NO dot)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = storageLabel,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = leftFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontFamily = JakartaFontFamily
+                    )
+
+                    Surface(
+                        color = scheme.surfaceContainerLowest.copy(alpha = 0.42f),
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = statusPillText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = leftFg,
+                            fontFamily = JakartaFontFamily,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 3.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
-                // Primary Expressive Lock / Unlock / Setup Lock Button
-                M3EButton(
+                // Material 3 Expressive Wavy Track
+                M3EWavyStorageTrack(
+                    progress = storageRatio,
+                    activeColor = badgeBg,
+                    trackColor = leftFg.copy(alpha = 0.25f),
+                    animateWave = isBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(12.dp)
+                )
+            }
+        }
+
+        // Right Expressive Split Action Panel (Lock / Unlock)
+        Surface(
+            color = rightBg,
+            contentColor = rightFg,
+            shape = rightShape,
+            modifier = Modifier
+                .width(92.dp)
+                .fillMaxHeight()
+                .graphicsLayer {
+                    scaleX = rightScale
+                    scaleY = rightScale
+                }
+                .clip(rightShape)
+                .clickable(
+                    enabled = !isBusy,
+                    interactionSource = rightInteraction,
+                    indication = ripple(color = rightFg),
                     onClick = {
                         when {
                             !hasVault -> onConfigureEncryptedVault?.invoke()
                             isMounted -> onLockVault?.invoke()
                             else -> onUnlockVaultQuick?.invoke()
                         }
-                    },
-                    enabled = !isBusy,
-                    containerColor = when {
-                        !hasVault -> scheme.primary
-                        isMounted -> scheme.errorContainer
-                        else -> scheme.primary
-                    },
-                    contentColor = when {
-                        !hasVault -> scheme.onPrimary
-                        isMounted -> scheme.onErrorContainer
-                        else -> scheme.onPrimary
-                    },
-                    contentPadding = PaddingValues(horizontal = 15.dp, vertical = 9.dp),
-                    modifier = Modifier
-                        .height(40.dp)
-                        .testTag("btn_dashboard_drive_lock_toggle")
-                ) {
-                    Icon(
-                        imageVector = when {
-                            !hasVault -> Icons.Default.Lock
-                            isMounted -> Icons.Default.Lock
-                            else -> Icons.Default.LockOpen
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = when {
-                            !hasVault -> "Lock Setup"
-                            isMounted -> "Lock Drive"
-                            else -> "Unlock Drive"
-                        },
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = JakartaFontFamily
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Storage & Isolation Telemetry Strip inside Card
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(scheme.surface.copy(alpha = 0.72f))
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-            ) {
-                Column {
-                    Text(
-                        text = "Drive Storage",
-                        fontSize = 11.5.sp,
-                        color = scheme.onSurfaceVariant,
-                        fontFamily = JakartaFontFamily
-                    )
-                    Text(
-                        text = if (hasVault) "$usedFormatted / $ceilingGb GB" else "$usedFormatted used",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = scheme.onSurface,
-                        fontFamily = JakartaFontFamily
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(26.dp)
-                        .background(scheme.outlineVariant.copy(alpha = 0.5f))
+                    }
                 )
-
-                Column {
-                    Text(
-                        text = "Protected Apps",
-                        fontSize = 11.5.sp,
-                        color = scheme.onSurfaceVariant,
-                        fontFamily = JakartaFontFamily
+                .testTag("btn_dashboard_drive_lock_toggle")
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp, vertical = 12.dp)
+            ) {
+                if (isBusy) {
+                    M3ELoadingIndicator(
+                        size = 22.dp,
+                        contained = false,
+                        color = rightFg
                     )
-                    Text(
-                        text = "$protectedAppsCount isolated",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = scheme.primary,
-                        fontFamily = JakartaFontFamily
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(scheme.primaryContainer.copy(alpha = 0.65f))
-                        .clickable { onOpenFiles?.invoke() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .testTag("btn_files_header")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Folder,
-                        contentDescription = "Browse Files",
-                        tint = scheme.onPrimaryContainer,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = "Files",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = scheme.onPrimaryContainer,
-                        fontFamily = JakartaFontFamily
-                    )
-                    Icon(
-                        imageVector = Icons.Default.ChevronRight,
-                        contentDescription = null,
-                        tint = scheme.onPrimaryContainer,
-                        modifier = Modifier.size(15.dp)
+                } else {
+                    M3EPadlockIcon(
+                        locked = !isLocked,
+                        tint = rightFg,
+                        size = 24.dp
                     )
                 }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (isLocked) "Unlock" else "Lock",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = rightFg,
+                    maxLines = 1,
+                    fontFamily = JakartaFontFamily
+                )
             }
         }
+    }
+}
+
+/**
+ * Material 3 Expressive 10-lobe scalloped "Cookie" shape badge.
+ */
+@Composable
+private fun M3EScallopedCookieBadge(
+    containerColor: Color,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier.size(size)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = this.size.width / 2f
+            val cy = this.size.height / 2f
+            val baseR = minOf(cx, cy) * 0.92f
+            val amp = minOf(cx, cy) * 0.08f
+            val lobes = 10
+            val steps = 140
+            val path = Path()
+            for (i in 0..steps) {
+                val theta = (2.0 * PI * i) / steps
+                val r = baseR + amp * cos(lobes * theta).toFloat()
+                val x = cx + r * cos(theta).toFloat()
+                val y = cy + r * sin(theta).toFloat()
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            path.close()
+            drawPath(path = path, color = containerColor)
+        }
+        content()
+    }
+}
+
+/**
+ * Clean rounded-stroke padlock icon (locked or unlocked) matching M3 Expressive aesthetics.
+ */
+@Composable
+private fun M3EPadlockIcon(
+    locked: Boolean,
+    tint: Color,
+    size: Dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokePx = w * 0.095f
+        val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        // Padlock body (rounded rectangle in lower 54%)
+        val bodyLeft = w * 0.19f
+        val bodyTop = h * 0.44f
+        val bodyW = w * 0.62f
+        val bodyH = h * 0.44f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(bodyLeft, bodyTop),
+            size = Size(bodyW, bodyH),
+            cornerRadius = CornerRadius(w * 0.13f, w * 0.13f),
+            style = stroke
+        )
+
+        // Shackle arch
+        val shackleLeft = w * 0.32f
+        val shackleRight = w * 0.68f
+        val shackleTop = h * 0.14f
+        val shackleArcBottom = h * 0.34f
+        val shacklePath = Path().apply {
+            moveTo(shackleLeft, bodyTop)
+            lineTo(shackleLeft, shackleTop + (shackleRight - shackleLeft) / 2f)
+            arcTo(
+                rect = androidx.compose.ui.geometry.Rect(
+                    left = shackleLeft,
+                    top = shackleTop,
+                    right = shackleRight,
+                    bottom = shackleTop + (shackleRight - shackleLeft)
+                ),
+                startAngleDegrees = 180f,
+                sweepAngleDegrees = if (locked) 180f else 135f,
+                forceMoveTo = false
+            )
+            if (locked) {
+                lineTo(shackleRight, bodyTop)
+            }
+        }
+        drawPath(path = shacklePath, color = tint, style = stroke)
+
+        // Subtle inner keyhole dot on locked padlock
+        if (!locked) {
+            drawLine(
+                color = tint,
+                start = Offset(w * 0.50f, h * 0.61f),
+                end = Offset(w * 0.50f, h * 0.71f),
+                strokeWidth = strokePx * 0.9f,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+/**
+ * Material 3 Expressive wavy progress / status track with subtle end-cap markers.
+ */
+@Composable
+private fun M3EWavyStorageTrack(
+    progress: Float,
+    activeColor: Color,
+    trackColor: Color,
+    animateWave: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val phase = if (animateWave) {
+        val infiniteTransition = rememberInfiniteTransition(label = "m3e_wave_phase")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1100, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "m3e_wave_shift"
+        )
+        animated
+    } else {
+        0f
+    }
+
+    Canvas(modifier = modifier) {
+        val w = this.size.width
+        val h = this.size.height
+        val cy = h / 2f
+        val pad = 4.dp.toPx()
+        val usableW = (w - pad * 2f).coerceAtLeast(1f)
+        val amp = (h * 0.30f).coerceAtMost(4.5.dp.toPx())
+        val waveLength = 24.dp.toPx()
+        val strokePx = 3.2.dp.toPx()
+        val steps = 120
+
+        val bgPath = Path()
+        for (i in 0..steps) {
+            val frac = i.toFloat() / steps
+            val x = pad + usableW * frac
+            val angle = (usableW * frac / waveLength) * (2.0 * PI).toFloat() + phase
+            val y = cy - amp * sin(angle)
+            if (i == 0) bgPath.moveTo(x, y) else bgPath.lineTo(x, y)
+        }
+        drawPath(
+            path = bgPath,
+            color = trackColor,
+            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        val clampedProgress = progress.coerceIn(0f, 1f)
+        if (clampedProgress > 0.01f) {
+            val activeEndX = pad + usableW * clampedProgress
+            val activePath = Path()
+            val activeSteps = (steps * clampedProgress).toInt().coerceAtLeast(2)
+            for (i in 0..activeSteps) {
+                val frac = (i.toFloat() / activeSteps) * clampedProgress
+                val x = (pad + usableW * frac).coerceAtMost(activeEndX)
+                val angle = (usableW * frac / waveLength) * (2.0 * PI).toFloat() + phase
+                val y = cy - amp * sin(angle)
+                if (i == 0) activePath.moveTo(x, y) else activePath.lineTo(x, y)
+            }
+            drawPath(
+                path = activePath,
+                color = activeColor,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+        }
+
+        // Crisp M3E end-cap markers
+        val dotRadius = 2.4.dp.toPx()
+        val startY = cy - amp * sin(phase)
+        val endAngle = (usableW / waveLength) * (2.0 * PI).toFloat() + phase
+        val endY = cy - amp * sin(endAngle)
+        drawCircle(color = activeColor, radius = dotRadius, center = Offset(pad, startY))
+        drawCircle(color = activeColor, radius = dotRadius, center = Offset(pad + usableW, endY))
     }
 }
 
@@ -698,22 +921,28 @@ fun AppItemCard(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            val drawable = appInfo.icon
-            if (drawable is BitmapDrawable) {
+            val iconBitmap = rememberAppIconBitmap(
+                packageName = appInfo.packageName,
+                drawable = appInfo.icon,
+                sizePx = 144
+            )
+            if (iconBitmap != null) {
                 Image(
-                    bitmap = drawable.bitmap.asImageBitmap(),
+                    bitmap = iconBitmap,
                     contentDescription = appInfo.appName,
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High,
                     modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
                 )
             } else {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(scheme.surfaceContainerHigh)
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(scheme.surfaceContainerHighest)
                 ) {
                     Text(
                         text = appInfo.appName.take(1).uppercase(),
