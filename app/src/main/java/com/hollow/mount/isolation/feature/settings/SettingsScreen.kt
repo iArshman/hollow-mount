@@ -101,7 +101,8 @@ private enum class SettingsSection(
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel = viewModel(factory = AppViewModelProvider.Factory),
-    onBack: () -> Unit = {},
+    initialSection: String? = null,
+    onBack: (() -> Unit)? = null,
     onOpenDiagnostics: () -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -111,7 +112,16 @@ fun SettingsScreen(
     val rootStatus by viewModel.rootStatus.collectAsState()
     val encryptedVaultState by viewModel.encryptedVaultState.collectAsState()
 
-    var activeSubSection by remember { mutableStateOf<SettingsSection?>(null) }
+    var activeSubSection by remember(initialSection) {
+        mutableStateOf(
+            when (initialSection) {
+                "ENCRYPTED_VAULT" -> SettingsSection.ENCRYPTED_VAULT
+                "APPEARANCE" -> SettingsSection.APPEARANCE
+                "SYSTEM_DIAGNOSTICS" -> SettingsSection.SYSTEM_DIAGNOSTICS
+                else -> null
+            }
+        )
+    }
     var showSetupGuideDialog by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var appLockPinInput by remember { mutableStateOf("") }
@@ -127,11 +137,11 @@ fun SettingsScreen(
     var showAboutDialog by remember { mutableStateOf(false) }
 
     // Sub-section or main back navigation
-    BackHandler(enabled = true) {
+    BackHandler(enabled = activeSubSection != null || onBack != null) {
         if (activeSubSection != null) {
             activeSubSection = null
         } else {
-            onBack()
+            onBack?.invoke()
         }
     }
 
@@ -526,7 +536,7 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp)
+                contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)
             ) {
                 // Group 1: Vault & Security
                 item {

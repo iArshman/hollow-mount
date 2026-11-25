@@ -164,7 +164,7 @@ fun FilesScreen(
     viewModel: VaultViewModel = viewModel(factory = AppViewModelProvider.Factory),
     fmViewModel: FileManagerViewModel = viewModel(factory = AppViewModelProvider.Factory),
     initialTab: Int = 0,
-    onNavigateToApps: () -> Unit = {}
+    onNavigateToApps: (() -> Unit)? = null
 ) {
     var subView by remember {
         mutableStateOf(
@@ -282,7 +282,7 @@ private fun GoogleFilesBrowseHome(
     onOpenFolder: (StorageRootType, String?) -> Unit,
     onOpenSeparateDrive: (packageName: String, appName: String) -> Unit = { _, _ -> },
     onOpenWorkspaceAppFolder: (packageName: String, appName: String) -> Unit = { _, _ -> },
-    onOpenApps: () -> Unit
+    onOpenApps: (() -> Unit)? = null
 ) {
     val scheme = MaterialTheme.colorScheme
     val uiState by fmViewModel.uiState.collectAsState()
@@ -336,7 +336,7 @@ private fun GoogleFilesBrowseHome(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 88.dp)
+                contentPadding = PaddingValues(top = 12.dp, bottom = 148.dp)
             ) {
                 if (notice != null) {
                     item {
@@ -571,7 +571,7 @@ private fun GoogleFilesBrowseHome(
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(16.dp)
+                .padding(end = 16.dp, bottom = 84.dp)
         ) {
             M3EExtendedFab(
                 text = "New",

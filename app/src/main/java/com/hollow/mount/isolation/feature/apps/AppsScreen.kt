@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
@@ -95,6 +97,10 @@ import com.hollow.mount.ui.theme.JetBrainsMonoFontFamily
 @Composable
 fun AppsScreen(
     viewModel: AppIsolationViewModel = viewModel(factory = AppViewModelProvider.Factory),
+    vaultState: com.hollow.mount.isolation.mount.EncryptedVaultState? = null,
+    onLockVault: (() -> Unit)? = null,
+    onUnlockVaultQuick: (() -> Unit)? = null,
+    onConfigureEncryptedVault: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     onNavigateToFiles: (() -> Unit)? = null
 ) {
@@ -147,72 +153,18 @@ fun AppsScreen(
         ) {
             Spacer(modifier = Modifier.height(6.dp))
 
-            // 1. Material 3 Expressive Hero Files & Vault Card OR Select Apps Header
+            // 1. Material 3 Expressive Drive Locked/Unlocked Storage Card OR Select Apps Header
             if (!isSelectAppsMode) {
-                M3EGroupedCard(
-                    position = M3EGroupPosition.SINGLE,
-                    onClick = { onNavigateToFiles?.invoke() },
-                    containerColor = scheme.primaryContainer,
-                    outerRadius = 24.dp,
-                    modifier = Modifier.testTag("btn_files_header")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(scheme.primary)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Folder,
-                                contentDescription = null,
-                                tint = scheme.onPrimary,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Files & Vault",
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.25).sp,
-                                color = scheme.onPrimaryContainer,
-                                fontFamily = JakartaFontFamily
-                            )
-                            Text(
-                                text = "Hollow Drive • Browse, import & export",
-                                fontSize = 13.sp,
-                                color = scheme.onPrimaryContainer.copy(alpha = 0.78f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontFamily = JakartaFontFamily
-                            )
-                        }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(scheme.onPrimaryContainer.copy(alpha = 0.12f))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ChevronRight,
-                                contentDescription = "Open Files",
-                                tint = scheme.onPrimaryContainer,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
+                DashboardDriveLockStorageCard(
+                    vaultState = vaultState,
+                    protectedAppsCount = protectedAppsCount,
+                    onLockVault = onLockVault,
+                    onUnlockVaultQuick = onUnlockVaultQuick,
+                    onConfigureEncryptedVault = onConfigureEncryptedVault,
+                    onOpenFiles = onNavigateToFiles
+                )
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 // Expressive Section Row: Isolated Apps + Morphing Pill Add Button
                 M3ESectionHeader(
@@ -421,7 +373,7 @@ fun AppsScreen(
             } else {
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp),
+                    contentPadding = PaddingValues(bottom = 96.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     itemsIndexed(
@@ -456,6 +408,273 @@ fun AppsScreen(
                 onUpdateMode = { mode -> viewModel.updateAppIsolationMode(appInfo.packageName, mode) },
                 onUpdateWhitelist = { whitelist -> viewModel.updateWhitelistedFolders(appInfo.packageName, whitelist) }
             )
+        }
+    }
+}
+
+@Composable
+private fun DashboardDriveLockStorageCard(
+    vaultState: com.hollow.mount.isolation.mount.EncryptedVaultState?,
+    protectedAppsCount: Int,
+    onLockVault: (() -> Unit)?,
+    onUnlockVaultQuick: (() -> Unit)?,
+    onConfigureEncryptedVault: (() -> Unit)?,
+    onOpenFiles: (() -> Unit)?
+) {
+    val scheme = MaterialTheme.colorScheme
+    val hasVault = vaultState?.hasValidVault == true
+    val isMounted = vaultState?.isMounted == true
+    val isBusy = vaultState?.isBusy == true
+
+    // Live unencrypted Hollow_Drive fallback storage calculation when dm-crypt container isn't enabled yet
+    val driveUsedBytes = remember(vaultState) {
+        if (hasVault) {
+            if (isMounted) vaultState?.vaultFilesUsedBytes ?: 0L else vaultState?.physicalUsedBytes ?: 0L
+        } else {
+            try {
+                val baseDir = File(com.hollow.mount.isolation.model.IsolationRuleManager.CANONICAL_BASE_PATH)
+                if (baseDir.exists()) {
+                    baseDir.walkTopDown().maxDepth(6).filter { it.isFile }.sumOf { it.length() }
+                } else 0L
+            } catch (_: Throwable) {
+                0L
+            }
+        }
+    }
+
+    val usedFormatted = remember(driveUsedBytes) {
+        com.hollow.mount.isolation.util.formatBytes(driveUsedBytes)
+    }
+    val ceilingGb = vaultState?.logicalCeilingGb ?: 32
+
+    val statusTitle = when {
+        !hasVault -> "Hollow Drive Unlocked"
+        isMounted -> "Hollow Drive Unlocked"
+        else -> "Hollow Drive Locked"
+    }
+    val statusBadgeText = when {
+        !hasVault -> "Standard Vault"
+        isMounted -> "AES-256-XTS Active"
+        else -> "Locked • Zero Plaintext"
+    }
+    val statusBadgeColor = when {
+        !hasVault -> scheme.primary
+        isMounted -> scheme.primary
+        else -> scheme.error
+    }
+
+    M3EGroupedCard(
+        position = M3EGroupPosition.SINGLE,
+        onClick = { onOpenFiles?.invoke() },
+        containerColor = if (hasVault && !isMounted) {
+            scheme.surfaceContainerHigh
+        } else {
+            scheme.primaryContainer.copy(alpha = 0.55f)
+        },
+        borderColor = when {
+            hasVault && !isMounted -> scheme.error.copy(alpha = 0.45f)
+            else -> scheme.primary.copy(alpha = 0.35f)
+        },
+        outerRadius = 26.dp,
+        modifier = Modifier.testTag("card_dashboard_drive_lock_storage")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 16.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (hasVault && !isMounted) scheme.errorContainer
+                                else scheme.primary
+                            )
+                    ) {
+                        if (isBusy) {
+                            M3ELoadingIndicator(
+                                size = 24.dp,
+                                contained = false,
+                                color = if (hasVault && !isMounted) scheme.onErrorContainer else scheme.onPrimary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (hasVault && !isMounted) {
+                                    Icons.Default.Lock
+                                } else {
+                                    Icons.Default.LockOpen
+                                },
+                                contentDescription = null,
+                                tint = if (hasVault && !isMounted) scheme.onErrorContainer else scheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = statusTitle,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.25).sp,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontFamily = JakartaFontFamily
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        StatusBadge(
+                            text = statusBadgeText,
+                            color = statusBadgeColor
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                // Primary Expressive Lock / Unlock / Setup Lock Button
+                M3EButton(
+                    onClick = {
+                        when {
+                            !hasVault -> onConfigureEncryptedVault?.invoke()
+                            isMounted -> onLockVault?.invoke()
+                            else -> onUnlockVaultQuick?.invoke()
+                        }
+                    },
+                    enabled = !isBusy,
+                    containerColor = when {
+                        !hasVault -> scheme.primary
+                        isMounted -> scheme.errorContainer
+                        else -> scheme.primary
+                    },
+                    contentColor = when {
+                        !hasVault -> scheme.onPrimary
+                        isMounted -> scheme.onErrorContainer
+                        else -> scheme.onPrimary
+                    },
+                    contentPadding = PaddingValues(horizontal = 15.dp, vertical = 9.dp),
+                    modifier = Modifier
+                        .height(40.dp)
+                        .testTag("btn_dashboard_drive_lock_toggle")
+                ) {
+                    Icon(
+                        imageVector = when {
+                            !hasVault -> Icons.Default.Lock
+                            isMounted -> Icons.Default.Lock
+                            else -> Icons.Default.LockOpen
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            !hasVault -> "Lock Setup"
+                            isMounted -> "Lock Drive"
+                            else -> "Unlock Drive"
+                        },
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = JakartaFontFamily
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Storage & Isolation Telemetry Strip inside Card
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(scheme.surface.copy(alpha = 0.72f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Column {
+                    Text(
+                        text = "Drive Storage",
+                        fontSize = 11.5.sp,
+                        color = scheme.onSurfaceVariant,
+                        fontFamily = JakartaFontFamily
+                    )
+                    Text(
+                        text = if (hasVault) "$usedFormatted / $ceilingGb GB" else "$usedFormatted used",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.onSurface,
+                        fontFamily = JakartaFontFamily
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(26.dp)
+                        .background(scheme.outlineVariant.copy(alpha = 0.5f))
+                )
+
+                Column {
+                    Text(
+                        text = "Protected Apps",
+                        fontSize = 11.5.sp,
+                        color = scheme.onSurfaceVariant,
+                        fontFamily = JakartaFontFamily
+                    )
+                    Text(
+                        text = "$protectedAppsCount isolated",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.primary,
+                        fontFamily = JakartaFontFamily
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(scheme.primaryContainer.copy(alpha = 0.65f))
+                        .clickable { onOpenFiles?.invoke() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("btn_files_header")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Folder,
+                        contentDescription = "Browse Files",
+                        tint = scheme.onPrimaryContainer,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Files",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onPrimaryContainer,
+                        fontFamily = JakartaFontFamily
+                    )
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = scheme.onPrimaryContainer,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
         }
     }
 }

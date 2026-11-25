@@ -116,10 +116,10 @@ fun HollowDynamicEmblem(
     val scheme = MaterialTheme.colorScheme
     val palette = when (iconTheme) {
         HollowIconTheme.DYNAMIC_MATERIAL_YOU -> EmblemPalette(
-            bgColors = listOf(scheme.primaryContainer, scheme.secondaryContainer),
+            bgColors = listOf(Color(0xFF0A0E17), Color(0xFF111827)),
             rimColors = listOf(scheme.primary, scheme.tertiary),
-            ringColors = listOf(scheme.primary, scheme.tertiary),
-            coreColor = scheme.onPrimaryContainer
+            ringColors = listOf(scheme.primary, Color(0xFF38BDF8)),
+            coreColor = Color(0xFF7DD3FC)
         )
         HollowIconTheme.CYBER_ECLIPSE -> EmblemPalette(
             bgColors = listOf(Color(0xFF060B18), Color(0xFF111C38)),
@@ -134,10 +134,10 @@ fun HollowDynamicEmblem(
             coreColor = Color(0xFFFFE4E6)
         )
         HollowIconTheme.OBSIDIAN_MINIMAL -> EmblemPalette(
-            bgColors = listOf(Color(0xFF0A0A0C), Color(0xFF18181C)),
+            bgColors = listOf(Color(0xFF0A0E17), Color(0xFF131B2E)),
             rimColors = listOf(Color(0xFFE2E8F0), Color(0xFF94A3B8)),
-            ringColors = listOf(Color(0xFFF8FAFC), Color(0xFFCBD5E1)),
-            coreColor = Color(0xFF38BDF8)
+            ringColors = listOf(Color(0xFF38BDF8), Color(0xFF00F0FF)),
+            coreColor = Color(0xFF7DD3FC)
         )
     }
     val (bgColors, rimColors, ringColors, coreColor) = palette
@@ -155,46 +155,55 @@ fun HollowDynamicEmblem(
             val cx = w / 2f
             val cy = h / 2f
 
-            val hexRadius = w * 0.38f
-            val hexPath = Path().apply {
-                moveTo(cx, cy - hexRadius)
-                lineTo(cx + hexRadius * 0.866f, cy - hexRadius * 0.5f)
-                lineTo(cx + hexRadius * 0.866f, cy + hexRadius * 0.5f)
-                lineTo(cx, cy + hexRadius)
-                lineTo(cx - hexRadius * 0.866f, cy + hexRadius * 0.5f)
-                lineTo(cx - hexRadius * 0.866f, cy - hexRadius * 0.5f)
+            // Outer Shield Crest
+            val shieldPath = Path().apply {
+                moveTo(cx, h * 0.14f)
+                lineTo(w * 0.82f, h * 0.31f)
+                lineTo(w * 0.78f, h * 0.63f)
+                lineTo(cx, h * 0.87f)
+                lineTo(w * 0.22f, h * 0.63f)
+                lineTo(w * 0.18f, h * 0.31f)
                 close()
             }
 
             drawPath(
-                path = hexPath,
-                color = bgColors.first().copy(alpha = 0.75f)
+                path = shieldPath,
+                color = bgColors.last().copy(alpha = 0.85f)
             )
             drawPath(
-                path = hexPath,
+                path = shieldPath,
                 brush = Brush.linearGradient(rimColors),
                 style = Stroke(
-                    width = w * 0.055f,
+                    width = w * 0.06f,
                     cap = StrokeCap.Round,
                     join = StrokeJoin.Round
                 )
             )
 
+            // Glowing Hollow Ring inside Shield
             drawCircle(
                 brush = Brush.linearGradient(ringColors),
-                radius = w * 0.24f,
-                center = Offset(cx, cy)
-            )
-            drawCircle(
-                color = bgColors.first(),
-                radius = w * 0.17f,
-                center = Offset(cx + w * 0.038f, cy - h * 0.01f)
+                radius = w * 0.21f,
+                center = Offset(cx, cy),
+                style = Stroke(width = w * 0.055f)
             )
 
+            // Keyhole Core (Circle + Trapezoid Stem)
             drawCircle(
                 color = coreColor,
-                radius = w * 0.055f,
-                center = Offset(cx - w * 0.06f, cy - h * 0.015f)
+                radius = w * 0.065f,
+                center = Offset(cx, cy - h * 0.03f)
+            )
+            val keyholeStem = Path().apply {
+                moveTo(cx - w * 0.035f, cy - h * 0.01f)
+                lineTo(cx + w * 0.035f, cy - h * 0.01f)
+                lineTo(cx + w * 0.052f, cy + h * 0.11f)
+                lineTo(cx - w * 0.052f, cy + h * 0.11f)
+                close()
+            }
+            drawPath(
+                path = keyholeStem,
+                color = coreColor
             )
         }
     }

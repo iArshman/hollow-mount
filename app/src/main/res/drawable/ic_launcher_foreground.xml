@@ -1,76 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-
-    <!-- Subtle Cyan Core Aura inside Vault Chamber -->
-    <path android:pathData="M54,40 A14,14 0 1,1 53.99,40 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:centerX="54"
-                android:centerY="54"
-                android:gradientRadius="14"
-                android:type="radial">
-                <item android:color="#5538BDF8" android:offset="0.0" />
-                <item android:color="#000A1121" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Outer Hexagonal Vault Frame -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,23.5 L80.41,38.75 L80.41,69.25 L54,84.5 L27.59,69.25 L27.59,38.75 Z"
-        android:strokeLineJoin="miter"
-        android:strokeWidth="5.4">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:endX="54"
-                android:endY="85"
-                android:startX="54"
-                android:startY="23"
-                android:type="linear">
-                <item android:color="#FFFFFF" android:offset="0.0" />
-                <item android:color="#E2EDF8" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Inner Vault Ring -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,36.5 A17.5,17.5 0 1,1 53.99,36.5 Z"
-        android:strokeWidth="4.6">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:endX="54"
-                android:endY="72"
-                android:startX="54"
-                android:startY="36"
-                android:type="linear">
-                <item android:color="#FFFFFF" android:offset="0.0" />
-                <item android:color="#DCE8F5" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Luminous Cyan Keyhole -->
-    <path android:pathData="M57.06,52.3 A4.5,4.5 0 1,0 50.94,52.3 L49.4,62.2 C49.3,62.7 49.7,63.2 50.2,63.2 L57.8,63.2 C58.3,63.2 58.7,62.7 58.6,62.2 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="54"
-                android:endY="63.5"
-                android:startX="54"
-                android:startY="44.5"
-                android:type="linear">
-                <item android:color="#F0FDFF" android:offset="0.0" />
-                <item android:color="#7DD3FC" android:offset="0.55" />
-                <item android:color="#38BDF8" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-</vector>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:width="66dp"
+        android:height="66dp"
+        android:drawable="@drawable/ic_hollow_mount_icon_1795590942481"
+        android:gravity="center" />
+</layer-list>

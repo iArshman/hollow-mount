@@ -117,6 +117,258 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         Log.i(TAG, "[IsoVault] Zygote initialized on Vector / LSPosed.")
     }
 
+    private val aliuHookBridgeInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * Prevents the fatal dual-LSPlant native crash (`SIGSEGV` / `SIGILL` / `SIGABRT`) in apps that
+     * embed `AliuHook` (`com.aliucord:Aliuhook` / `libaliuhook.so`, such as NagramXF and exteraGram)
+     * when those apps are enabled in LSPosed scope.
+     *
+     * Root cause:
+     *  - When an app is scoped in LSPosed, LSPosed's `liblspd.so` runs `lsplant::Init()` on `libart.so`
+     *    at process startup.
+     *  - NagramXF / exteraGram bundles `AliuHook` (`de.robv.android.xposed.XposedBridge` + `libaliuhook.so`)
+     *    for its Python `PluginsController`. When `XposedBridge.<clinit>` calls `System.loadLibrary("aliuhook")`,
+     *    `libaliuhook.so`'s `JNI_OnLoad` runs a second `lsplant::Init()` with Dobby inline hooks on the
+     *    already-hooked `libart.so` symbols, immediately crashing the process on launch.
+     *
+     * Solution:
+     *  1. Pre-define the app's bundled `de.robv.android.xposed.*` classes inside `lpparam.classLoader`
+     *     via `BaseDexClassLoader.findClass` (without running `<clinit>` yet).
+     *  2. Intercept `System.loadLibrary("aliuhook")` / `Runtime.loadLibrary0(..., "aliuhook")` so
+     *     `libaliuhook.so`'s duplicate `JNI_OnLoad` / `lsplant::Init()` never corrupts `libart.so`.
+     *  3. Bridge all native and hooking methods on the app's bundled `XposedBridge` directly to
+     *     LSPosed's active `XposedBridge` runtime so NagramXF's built-in Python plugins continue to work.
+     */
+    private fun installEmbeddedAliuHookLsposedBridge(
+        lpparam: XC_LoadPackage.LoadPackageParam,
+        pkg: String
+    ) {
+        if (!aliuHookBridgeInstalled.compareAndSet(false, true)) return
+        val cl = lpparam.classLoader ?: return
+        val prev = isHandlingHook.get() == true
+        isHandlingHook.set(true)
+        try {
+            val findClassMethod = try {
+                dalvik.system.BaseDexClassLoader::class.java.getDeclaredMethod("findClass", String::class.java).apply {
+                    isAccessible = true
+                }
+            } catch (_: Throwable) {
+                null
+            }
+
+            fun findAppBundledClass(name: String): Class<*>? {
+                if (findClassMethod != null && cl is dalvik.system.BaseDexClassLoader) {
+                    try {
+                        val c = findClassMethod.invoke(cl, name) as? Class<*>
+                        if (c != null && c.classLoader === cl) return c
+                    } catch (_: Throwable) {}
+                }
+                return try {
+                    val c = Class.forName(name, false, cl)
+                    if (c.classLoader === cl) c else null
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+
+            // Fast check: does this app's own APK DEX contain its own de.robv.android.xposed.XposedBridge?
+            val appBridgeCls = findAppBundledClass("de.robv.android.xposed.XposedBridge")
+            val isPluginClient = pkg.contains("nagram", ignoreCase = true) ||
+                pkg.contains("extera", ignoreCase = true) ||
+                pkg.contains("forkgram", ignoreCase = true) ||
+                pkg.contains("aliucord", ignoreCase = true)
+
+            if (appBridgeCls == null && !isPluginClient) {
+                return
+            }
+
+            // Pre-define all bundled AliuHook Xposed classes inside the app's PathClassLoader
+            val aliuHookClasses = listOf(
+                "de.robv.android.xposed.callbacks.XCallback",
+                "de.robv.android.xposed.callbacks.XCallback\$Param",
+                "de.robv.android.xposed.XC_MethodHook",
+                "de.robv.android.xposed.XC_MethodHook\$MethodHookParam",
+                "de.robv.android.xposed.XC_MethodHook\$Unhook",
+                "de.robv.android.xposed.XC_MethodReplacement",
+                "de.robv.android.xposed.XposedBridge\$CopyOnWriteSortedSet",
+                "de.robv.android.xposed.XposedBridge\$AdditionalHookInfo",
+                "de.robv.android.xposed.XposedHelpers"
+            )
+            for (cName in aliuHookClasses) {
+                findAppBundledClass(cName)
+            }
+
+            val interceptedLibs = setOf("aliuhook", "exterahook", "lsplant")
+
+            // 1. Intercept System.loadLibrary & Runtime.loadLibrary0 for libaliuhook.so
+            val loadLibHook = object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val libArg = param.args.firstOrNull { it is String } as? String ?: return
+                    val clean = libArg.trim().lowercase()
+                    if (clean in interceptedLibs) {
+                        XposedBridge.log("[IsoVault] Intercepted embedded $libArg load in $pkg (bridging AliuHook -> LSPosed)")
+                        param.result = null
+                    }
+                }
+            }
+            try {
+                XposedHelpers.findAndHookMethod(
+                    java.lang.System::class.java,
+                    "loadLibrary",
+                    String::class.java,
+                    loadLibHook
+                )
+            } catch (_: Throwable) {}
+            try {
+                for (m in java.lang.Runtime::class.java.declaredMethods) {
+                    if (m.name == "loadLibrary0" || m.name == "loadLibrary") {
+                        XposedBridge.hookMethod(m, loadLibHook)
+                    }
+                }
+            } catch (_: Throwable) {}
+
+            // 2. Bridge app-bundled de.robv.android.xposed.XposedBridge methods to LSPosed
+            if (appBridgeCls != null && appBridgeCls !== XposedBridge::class.java) {
+                val appMethodHookCls = findAppBundledClass("de.robv.android.xposed.XC_MethodHook")
+                val appParamCls = findAppBundledClass("de.robv.android.xposed.XC_MethodHook\$MethodHookParam")
+                val appUnhookCls = findAppBundledClass("de.robv.android.xposed.XC_MethodHook\$Unhook")
+
+                val unsafeObj: Any? = try {
+                    val unsafeCls = Class.forName("sun.misc.Unsafe")
+                    val f = unsafeCls.getDeclaredField("theUnsafe").apply { isAccessible = true }
+                    f.get(null)
+                } catch (_: Throwable) { null }
+                val allocateInstanceMethod = try {
+                    unsafeObj?.javaClass?.getMethod("allocateInstance", Class::class.java)
+                } catch (_: Throwable) { null }
+
+                // Hook all native methods on the app's bundled XposedBridge so they never throw UnsatisfiedLinkError
+                for (m in appBridgeCls.declaredMethods) {
+                    if (java.lang.reflect.Modifier.isNative(m.modifiers)) {
+                        XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                when (m.name) {
+                                    "allocateInstance" -> {
+                                        val targetCls = param.args.firstOrNull() as? Class<*>
+                                        param.result = if (targetCls != null && unsafeObj != null && allocateInstanceMethod != null) {
+                                            allocateInstanceMethod.invoke(unsafeObj, targetCls)
+                                        } else null
+                                    }
+                                    "invokeConstructor" -> {
+                                        param.result = null
+                                    }
+                                    else -> {
+                                        param.result = when (m.returnType) {
+                                            Boolean::class.javaPrimitiveType, java.lang.Boolean::class.java -> true
+                                            Int::class.javaPrimitiveType, java.lang.Integer::class.java -> 0
+                                            Long::class.javaPrimitiveType, java.lang.Long::class.java -> 0L
+                                            else -> null
+                                        }
+                                    }
+                                }
+                            }
+                        })
+                    }
+                }
+
+                // Bridge appXposedBridge.hookMethod(Member, XC_MethodHook) -> LSPosed XposedBridge.hookMethod
+                if (appMethodHookCls != null && appParamCls != null) {
+                    val beforeMethod = try {
+                        appMethodHookCls.getDeclaredMethod("beforeHookedMethod", appParamCls).apply { isAccessible = true }
+                    } catch (_: Throwable) { null }
+                    val afterMethod = try {
+                        appMethodHookCls.getDeclaredMethod("afterHookedMethod", appParamCls).apply { isAccessible = true }
+                    } catch (_: Throwable) { null }
+                    val paramCtor = try {
+                        appParamCls.declaredConstructors.firstOrNull { it.parameterCount == 0 }?.apply { isAccessible = true }
+                    } catch (_: Throwable) { null }
+
+                    val fMethod = try { appParamCls.getField("method").apply { isAccessible = true } } catch (_: Throwable) { null }
+                    val fThis = try { appParamCls.getField("thisObject").apply { isAccessible = true } } catch (_: Throwable) { null }
+                    val fArgs = try { appParamCls.getField("args").apply { isAccessible = true } } catch (_: Throwable) { null }
+                    val mGetResult = try { appParamCls.getMethod("getResult").apply { isAccessible = true } } catch (_: Throwable) { null }
+                    val mSetResult = try { appParamCls.getMethod("setResult", Any::class.java).apply { isAccessible = true } } catch (_: Throwable) { null }
+                    val mGetThrowable = try { appParamCls.getMethod("getThrowable").apply { isAccessible = true } } catch (_: Throwable) { null }
+                    val mSetThrowable = try { appParamCls.getMethod("setThrowable", Throwable::class.java).apply { isAccessible = true } } catch (_: Throwable) { null }
+                    val fReturnEarly = try {
+                        appParamCls.getDeclaredField("returnEarly").apply { isAccessible = true }
+                    } catch (_: Throwable) { null }
+
+                    val unhookCtor = try {
+                        appUnhookCls?.declaredConstructors?.firstOrNull { it.parameterCount == 2 }?.apply { isAccessible = true }
+                    } catch (_: Throwable) { null }
+
+                    for (m in appBridgeCls.declaredMethods) {
+                        if (m.name == "hookMethod" && m.parameterCount == 2) {
+                            XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                                override fun beforeHookedMethod(param: MethodHookParam) {
+                                    val targetMember = param.args[0] as? java.lang.reflect.Member ?: return
+                                    val appCallback = param.args[1] ?: return
+                                    try {
+                                        val lspUnhook = XposedBridge.hookMethod(targetMember, object : XC_MethodHook() {
+                                            private val tlAppParam = ThreadLocal<Any>()
+
+                                            override fun beforeHookedMethod(lspParam: MethodHookParam) {
+                                                val p = paramCtor?.newInstance()
+                                                    ?: (if (unsafeObj != null && allocateInstanceMethod != null) allocateInstanceMethod.invoke(unsafeObj, appParamCls) else null)
+                                                    ?: return
+                                                tlAppParam.set(p)
+                                                fMethod?.set(p, lspParam.method)
+                                                fThis?.set(p, lspParam.thisObject)
+                                                fArgs?.set(p, lspParam.args)
+                                                if (lspParam.result != null) mSetResult?.invoke(p, lspParam.result)
+                                                if (lspParam.throwable != null) mSetThrowable?.invoke(p, lspParam.throwable)
+                                                beforeMethod?.invoke(appCallback, p)
+                                                lspParam.args = (fArgs?.get(p) as? Array<Any?>) ?: lspParam.args
+                                                val early = (fReturnEarly?.get(p) as? Boolean) == true
+                                                val th = mGetThrowable?.invoke(p) as? Throwable
+                                                if (th != null) {
+                                                    lspParam.throwable = th
+                                                } else if (early) {
+                                                    lspParam.result = mGetResult?.invoke(p)
+                                                }
+                                            }
+
+                                            override fun afterHookedMethod(lspParam: MethodHookParam) {
+                                                val p = tlAppParam.get() ?: return
+                                                tlAppParam.remove()
+                                                fMethod?.set(p, lspParam.method)
+                                                fThis?.set(p, lspParam.thisObject)
+                                                fArgs?.set(p, lspParam.args)
+                                                if (lspParam.throwable != null) {
+                                                    mSetThrowable?.invoke(p, lspParam.throwable)
+                                                } else {
+                                                    mSetResult?.invoke(p, lspParam.result)
+                                                }
+                                                afterMethod?.invoke(appCallback, p)
+                                                val th = mGetThrowable?.invoke(p) as? Throwable
+                                                if (th != null) {
+                                                    lspParam.throwable = th
+                                                } else {
+                                                    lspParam.result = mGetResult?.invoke(p)
+                                                }
+                                            }
+                                        })
+                                        param.result = unhookCtor?.newInstance(appCallback, targetMember) ?: lspUnhook
+                                    } catch (t: Throwable) {
+                                        XposedBridge.log("[IsoVault] AliuHook->LSPosed bridge hookMethod error: ${t.message}")
+                                        param.result = unhookCtor?.newInstance(appCallback, targetMember)
+                                    }
+                                }
+                            })
+                        }
+                    }
+                }
+                XposedBridge.log("[IsoVault] Installed AliuHook -> LSPosed compatibility bridge for $pkg")
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("[IsoVault] AliuHook compatibility check skipped for $pkg: ${t.message}")
+        } finally {
+            isHandlingHook.set(prev)
+        }
+    }
+
     /**
      * Ensures the process umask is standard Android `0077` (63) and strips any group/world write
      * bits (`0022`) from files inside the app's private `/data/user/0/<pkg>/{files,cache,code_cache}`.
@@ -298,6 +550,10 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
         // Ensure standard 0077 umask so Android 14-16 DCL never rejects extracted Chaquopy/plugin DEX files
         try { android.system.Os.umask(63) } catch (_: Throwable) {}
+
+        // Neutralize dual-LSPlant native collision in apps that embed AliuHook (e.g. NagramXF / exteraGram)
+        // when scoped in LSPosed, and bridge their embedded de.robv.android.xposed.XposedBridge to LSPosed.
+        installEmbeddedAliuHookLsposedBridge(lpparam, pkg)
 
         // Capture Application context & heal any world-writable DCL files before Application.onCreate()
         try {

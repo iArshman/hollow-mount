@@ -733,3 +733,141 @@ fun M3EExtendedFab(
         }
     }
 }
+
+/**
+ * Item model for the Material 3 Expressive Floating Expandable Navigation Bar.
+ */
+data class M3EFloatingNavItem<T>(
+    val route: T,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector = selectedIcon,
+    val testTag: String? = null
+)
+
+/**
+ * Material 3 Expressive Floating Expandable Navigation Bar (Not full-width).
+ * Centers a floating capsule dock above the system navigation bar; the active destination
+ * expands smoothly into a wide primary pill showing both icon and title, while inactive
+ * destinations render as compact circular icon pills.
+ */
+@Composable
+fun <T> M3EFloatingExpandableNavBar(
+    items: List<M3EFloatingNavItem<T>>,
+    selectedRoute: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+
+    Surface(
+        color = scheme.surfaceContainerHighest.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(36.dp),
+        tonalElevation = 6.dp,
+        shadowElevation = 14.dp,
+        border = BorderStroke(0.8.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
+        modifier = modifier.testTag("m3e_floating_nav_bar")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+        ) {
+            items.forEach { item ->
+                val isSelected = item.route == selectedRoute
+                val interactionSource = remember { MutableInteractionSource() }
+                val pressed by interactionSource.collectIsPressedAsState()
+
+                val corner by animateDpAsState(
+                    targetValue = when {
+                        pressed -> 14.dp
+                        else -> 24.dp
+                    },
+                    animationSpec = M3EMotion.spatialDpFast,
+                    label = "m3e_nav_pill_corner"
+                )
+                val scale by animateFloatAsState(
+                    targetValue = if (pressed) 0.93f else 1f,
+                    animationSpec = M3EMotion.spatialFloatFast,
+                    label = "m3e_nav_pill_scale"
+                )
+                val pillBg by animateColorAsState(
+                    targetValue = if (isSelected) scheme.primary else Color.Transparent,
+                    animationSpec = M3EMotion.fastEffects(),
+                    label = "m3e_nav_pill_bg"
+                )
+                val pillFg by animateColorAsState(
+                    targetValue = if (isSelected) scheme.onPrimary else scheme.onSurfaceVariant,
+                    animationSpec = M3EMotion.fastEffects(),
+                    label = "m3e_nav_pill_fg"
+                )
+                val horizontalPad by animateDpAsState(
+                    targetValue = if (isSelected) 18.dp else 13.dp,
+                    animationSpec = M3EMotion.defaultSpatial(),
+                    label = "m3e_nav_pill_hpad"
+                )
+                val shape = RoundedCornerShape(corner)
+
+                Surface(
+                    color = pillBg,
+                    contentColor = pillFg,
+                    shape = shape,
+                    modifier = Modifier
+                        .height(46.dp)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                        .clip(shape)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = ripple(color = pillFg),
+                            onClick = { onSelect(item.route) }
+                        )
+                        .then(
+                            if (item.testTag != null) Modifier.testTag(item.testTag) else Modifier
+                        )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = horizontalPad)
+                    ) {
+                        Icon(
+                            imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                            contentDescription = item.label,
+                            tint = pillFg,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        AnimatedVisibility(
+                            visible = isSelected,
+                            enter = androidx.compose.animation.expandHorizontally(
+                                animationSpec = M3EMotion.defaultSpatial(),
+                                expandFrom = Alignment.Start
+                            ) + fadeIn(animationSpec = M3EMotion.fastEffects()),
+                            exit = androidx.compose.animation.shrinkHorizontally(
+                                animationSpec = M3EMotion.fastSpatial(),
+                                shrinkTowards = Alignment.Start
+                            ) + fadeOut(animationSpec = M3EMotion.fastEffects())
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = item.label,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.15).sp,
+                                    color = pillFg,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontFamily = JakartaFontFamily
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

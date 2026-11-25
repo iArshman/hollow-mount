@@ -26,9 +26,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -67,12 +71,14 @@ import com.hollow.mount.isolation.ui.components.HollowDynamicEmblem
 import com.hollow.mount.isolation.ui.navigation.Motion
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
 import com.hollow.mount.ui.m3e.M3EButton
+import com.hollow.mount.ui.m3e.M3EFloatingExpandableNavBar
+import com.hollow.mount.ui.m3e.M3EFloatingNavItem
 import com.hollow.mount.ui.m3e.M3ETonalIconButton
 import com.hollow.mount.ui.theme.IsoVaultTheme
 import com.hollow.mount.ui.theme.JakartaFontFamily
 
 enum class NavDestination(val label: String) {
-    APPS("Dashboard"),
+    APPS("Home"),
     FILES("Files"),
     SETTINGS("Settings"),
     MOUNTS("Mount Terminal")
@@ -117,6 +123,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
     var unlockError by remember { mutableStateOf<String?>(null) }
 
     var currentScreen by remember { mutableStateOf(NavDestination.APPS) }
+    var initialSettingsSection by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val statusMessage by viewModel.statusMessage.collectAsState()
     val encryptedVaultState by viewModel.encryptedVaultState.collectAsState()
@@ -230,8 +237,35 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
         currentScreen = if (currentScreen == NavDestination.MOUNTS) {
             NavDestination.SETTINGS
         } else {
+            initialSettingsSection = null
             NavDestination.APPS
         }
+    }
+
+    val navItems = remember {
+        listOf(
+            M3EFloatingNavItem(
+                route = NavDestination.APPS,
+                label = "Home",
+                selectedIcon = Icons.Filled.Home,
+                unselectedIcon = Icons.Outlined.Home,
+                testTag = "nav_pill_home"
+            ),
+            M3EFloatingNavItem(
+                route = NavDestination.FILES,
+                label = "Files",
+                selectedIcon = Icons.Filled.Folder,
+                unselectedIcon = Icons.Filled.Folder,
+                testTag = "nav_pill_files"
+            ),
+            M3EFloatingNavItem(
+                route = NavDestination.SETTINGS,
+                label = "Settings",
+                selectedIcon = Icons.Filled.Settings,
+                unselectedIcon = Icons.Outlined.Settings,
+                testTag = "nav_pill_settings"
+            )
+        )
     }
 
     Scaffold(
@@ -240,7 +274,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
         contentWindowInsets = WindowInsets.navigationBars,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            // Dedicated Material 3 Expressive header ONLY on Dashboard; Files, Settings & Terminal render their own M3ETopAppBar
+            // Dedicated Material 3 Expressive header ONLY on Home Dashboard; Files, Settings & Terminal render their own M3ETopAppBar
             if (currentScreen == NavDestination.APPS) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -254,7 +288,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         HollowDynamicEmblem(
                             iconTheme = com.hollow.mount.isolation.model.HollowIconTheme.OBSIDIAN_MINIMAL,
-                            size = 30.dp
+                            size = 32.dp
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
@@ -304,7 +338,10 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                             }
                         }
                         M3ETonalIconButton(
-                            onClick = { currentScreen = NavDestination.SETTINGS },
+                            onClick = {
+                                initialSettingsSection = null
+                                currentScreen = NavDestination.SETTINGS
+                            },
                             icon = Icons.Default.Settings,
                             contentDescription = "Settings",
                             size = 40.dp,
@@ -332,12 +369,25 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
             ) { screen ->
                 when (screen) {
                     NavDestination.APPS -> AppsScreen(
+                        vaultState = encryptedVaultState,
+                        onLockVault = {
+                            viewModel.lockEncryptedContainer(requirePinNextUnlock = false)
+                        },
+                        onUnlockVaultQuick = {
+                            viewModel.unlockEncryptedContainerQuick(
+                                onNeedsPassphrase = { showVaultUnlockDialog = true }
+                            )
+                        },
+                        onConfigureEncryptedVault = {
+                            initialSettingsSection = "ENCRYPTED_VAULT"
+                            currentScreen = NavDestination.SETTINGS
+                        },
                         onBack = null,
                         onNavigateToFiles = { currentScreen = NavDestination.FILES }
                     )
                     NavDestination.FILES -> FilesScreen(
                         initialTab = 0,
-                        onNavigateToApps = { currentScreen = NavDestination.APPS }
+                        onNavigateToApps = null
                     )
                     NavDestination.MOUNTS -> MountTerminalScreen(
                         viewModel = viewModel,
@@ -345,10 +395,28 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                     )
                     NavDestination.SETTINGS -> SettingsScreen(
                         viewModel = viewModel,
-                        onBack = { currentScreen = NavDestination.APPS },
+                        initialSection = initialSettingsSection,
+                        onBack = null,
                         onOpenDiagnostics = { currentScreen = NavDestination.MOUNTS }
                     )
                 }
+            }
+
+            // Floating Material 3 Expressive Expandable Pill Navigation Bar (centered, non-full-width)
+            if (currentScreen != NavDestination.MOUNTS) {
+                M3EFloatingExpandableNavBar(
+                    items = navItems,
+                    selectedRoute = currentScreen,
+                    onSelect = { dest ->
+                        if (dest != NavDestination.SETTINGS) {
+                            initialSettingsSection = null
+                        }
+                        currentScreen = dest
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp)
+                )
             }
         }
     }
@@ -369,3 +437,4 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
         )
     }
 }
+
