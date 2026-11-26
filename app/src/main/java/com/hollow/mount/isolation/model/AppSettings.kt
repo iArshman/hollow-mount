@@ -37,7 +37,9 @@ data class AppSettings(
     /** Unlock behavior: Auto-Unlock on App Open vs Manual / PIN Session Unlock (reboot always locks). */
     val encryptedContainerUnlockMode: EncryptedVaultUnlockMode = EncryptedVaultUnlockMode.AUTO_ON_APP_OPEN,
     /** Maximum logical ceiling (in GB) of the sparse encrypted ext4 container (default 32 GB). */
-    val encryptedContainerSizeGb: Int = 32
+    val encryptedContainerSizeGb: Int = 32,
+    /** Whether the user has completed the initial Getting Started & permissions walkthrough. */
+    val onboardingCompleted: Boolean = false
 )
 
 object SettingsStore {
@@ -53,6 +55,7 @@ object SettingsStore {
     private const val K_ENC_CONTAINER_ENABLED = "encrypted_container_enabled"
     private const val K_ENC_CONTAINER_UNLOCK_MODE = "encrypted_container_unlock_mode"
     private const val K_ENC_CONTAINER_SIZE_GB = "encrypted_container_size_gb"
+    private const val K_ONBOARDING_COMPLETED = "onboarding_completed_v1"
 
     fun load(context: Context): AppSettings {
         val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -76,7 +79,8 @@ object SettingsStore {
             encryptedContainerUnlockMode = EncryptedVaultUnlockMode.fromStoredName(
                 p.getString(K_ENC_CONTAINER_UNLOCK_MODE, null)
             ),
-            encryptedContainerSizeGb = p.getInt(K_ENC_CONTAINER_SIZE_GB, 32).coerceIn(4, 128)
+            encryptedContainerSizeGb = p.getInt(K_ENC_CONTAINER_SIZE_GB, 32).coerceIn(4, 128),
+            onboardingCompleted = p.getBoolean(K_ONBOARDING_COMPLETED, false)
         )
     }
 
@@ -93,6 +97,7 @@ object SettingsStore {
             .putBoolean(K_ENC_CONTAINER_ENABLED, settings.encryptedContainerEnabled)
             .putString(K_ENC_CONTAINER_UNLOCK_MODE, settings.encryptedContainerUnlockMode.name)
             .putInt(K_ENC_CONTAINER_SIZE_GB, settings.encryptedContainerSizeGb)
+            .putBoolean(K_ONBOARDING_COMPLETED, settings.onboardingCompleted)
             .commit()
     }
 }

@@ -131,9 +131,12 @@ import kotlin.math.sin
 fun AppsScreen(
     viewModel: AppIsolationViewModel = viewModel(factory = AppViewModelProvider.Factory),
     vaultState: com.hollow.mount.isolation.mount.EncryptedVaultState? = null,
+    isLsposedActive: Boolean = false,
+    rootStatus: String = "Not checked",
     onLockVault: (() -> Unit)? = null,
     onUnlockVaultQuick: (() -> Unit)? = null,
     onConfigureEncryptedVault: (() -> Unit)? = null,
+    onOpenSetup: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     onNavigateToFiles: (() -> Unit)? = null
 ) {
@@ -190,10 +193,13 @@ fun AppsScreen(
                 if (!isSelectAppsMode) {
                     DashboardDriveLockStorageCard(
                         vaultState = vaultState,
+                        isLsposedActive = isLsposedActive,
+                        rootStatus = rootStatus,
                         protectedAppsCount = protectedAppsCount,
                         onLockVault = onLockVault,
                         onUnlockVaultQuick = onUnlockVaultQuick,
                         onConfigureEncryptedVault = onConfigureEncryptedVault,
+                        onOpenSetup = onOpenSetup,
                         onOpenFiles = onNavigateToFiles
                     )
 
@@ -456,10 +462,13 @@ fun AppsScreen(
 @Composable
 private fun DashboardDriveLockStorageCard(
     vaultState: com.hollow.mount.isolation.mount.EncryptedVaultState?,
+    isLsposedActive: Boolean,
+    rootStatus: String,
     protectedAppsCount: Int,
     onLockVault: (() -> Unit)?,
     onUnlockVaultQuick: (() -> Unit)?,
     onConfigureEncryptedVault: (() -> Unit)?,
+    onOpenSetup: (() -> Unit)?,
     onOpenFiles: (() -> Unit)?
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -467,6 +476,12 @@ private fun DashboardDriveLockStorageCard(
     val isMounted = vaultState?.isMounted == true
     val isBusy = vaultState?.isBusy == true
     val isLocked = hasVault && !isMounted
+    val hasRoot = remember(rootStatus) {
+        val s = rootStatus.lowercase()
+        s.contains("uid 0") || s.contains("uid=0") || s.contains("verified")
+    }
+    val isCheckingRoot = rootStatus.equals("Checking...", ignoreCase = true) || rootStatus.equals("Not checked", ignoreCase = true)
+    val isEnvironmentReady = hasRoot && isLsposedActive
 
     // Live storage calculation for Hollow_Drive / dm-crypt container
     val driveUsedBytes = remember(vaultState) {
@@ -496,66 +511,81 @@ private fun DashboardDriveLockStorageCard(
         }
     }
 
-    val statusTitle = if (isLocked) "Drive Locked" else "Drive Unlocked"
-    val storageLabel = if (hasVault && isMounted) "$usedFormatted / $ceilingGb GB" else "$usedFormatted used"
-    val statusPillText = if (isLocked) "Locked" else "Active"
+    val statusTitle = when {
+        hasVault && isLocked -> "Drive Locked"
+        hasVault && isMounted -> "Drive Unlocked"
+        isEnvironmentReady -> "Hollow Drive"
+        isCheckingRoot -> "Checking System"
+        else -> "Setup Required"
+    }
+
+    val storageLabel = when {
+        hasVault && isMounted -> "$usedFormatted / $ceilingGb GB"
+        hasVault && isLocked -> "$usedFormatted encrypted"
+        isEnvironmentReady -> "$usedFormatted used • Standard"
+        !hasRoot && !isLsposedActive && !isCheckingRoot -> "No root • LSPosed inactive"
+        !hasRoot && !isCheckingRoot -> "Root access unavailable"
+        !isLsposedActive -> "LSPosed module inactive"
+        else -> "Verifying root & hooks…"
+    }
+
+    val statusPillText = when {
+        hasVault && isLocked -> "Locked"
+        hasVault && isMounted -> "Encrypted"
+        isEnvironmentReady -> "Active"
+        isCheckingRoot -> "Checking"
+        else -> "Inactive"
+    }
+
+    val isAlertState = isLocked || (!hasVault && !isEnvironmentReady && !isCheckingRoot)
 
     val leftBg by animateColorAsState(
-        targetValue = if (isLocked) scheme.errorContainer else scheme.primaryContainer,
+        targetValue = when {
+            isLocked -> scheme.errorContainer
+            !hasVault && !isEnvironmentReady -> scheme.surfaceContainerHigh
+            else -> scheme.primaryContainer
+        },
         animationSpec = M3EMotion.fastEffects(),
         label = "drive_card_left_bg"
     )
     val leftFg by animateColorAsState(
-        targetValue = if (isLocked) scheme.onErrorContainer else scheme.onPrimaryContainer,
+        targetValue = when {
+            isLocked -> scheme.onErrorContainer
+            !hasVault && !isEnvironmentReady -> scheme.onSurface
+            else -> scheme.onPrimaryContainer
+        },
         animationSpec = M3EMotion.fastEffects(),
         label = "drive_card_left_fg"
     )
     val badgeBg by animateColorAsState(
-        targetValue = if (isLocked) scheme.error else scheme.primary,
+        targetValue = when {
+            isLocked -> scheme.error
+            !hasVault && !isEnvironmentReady -> scheme.errorContainer
+            else -> scheme.primary
+        },
         animationSpec = M3EMotion.fastEffects(),
         label = "drive_card_badge_bg"
     )
     val badgeFg by animateColorAsState(
-        targetValue = if (isLocked) scheme.onError else scheme.onPrimary,
+        targetValue = when {
+            isLocked -> scheme.onError
+            !hasVault && !isEnvironmentReady -> scheme.onErrorContainer
+            else -> scheme.onPrimary
+        },
         animationSpec = M3EMotion.fastEffects(),
         label = "drive_card_badge_fg"
     )
-    val rightBg by animateColorAsState(
-        targetValue = scheme.primary,
-        animationSpec = M3EMotion.fastEffects(),
-        label = "drive_card_right_bg"
-    )
-    val rightFg by animateColorAsState(
-        targetValue = scheme.onPrimary,
-        animationSpec = M3EMotion.fastEffects(),
-        label = "drive_card_right_fg"
-    )
 
-    val rightInteraction = remember { MutableInteractionSource() }
-    val rightPressed by rightInteraction.collectIsPressedAsState()
-    val rightScale by animateFloatAsState(
-        targetValue = if (rightPressed && !isBusy) 0.96f else 1f,
-        animationSpec = M3EMotion.spatialFloatFast,
-        label = "drive_right_scale"
-    )
-    val rightInnerCorner by animateDpAsState(
-        targetValue = if (rightPressed && !isBusy) 16.dp else 10.dp,
-        animationSpec = M3EMotion.spatialDpFast,
-        label = "drive_right_corner"
-    )
-
-    val leftShape = RoundedCornerShape(
-        topStart = 26.dp,
-        bottomStart = 26.dp,
-        topEnd = 10.dp,
-        bottomEnd = 10.dp
-    )
-    val rightShape = RoundedCornerShape(
-        topStart = rightInnerCorner,
-        bottomStart = rightInnerCorner,
-        topEnd = 26.dp,
-        bottomEnd = 26.dp
-    )
+    val leftShape = if (hasVault) {
+        RoundedCornerShape(
+            topStart = 26.dp,
+            bottomStart = 26.dp,
+            topEnd = 10.dp,
+            bottomEnd = 10.dp
+        )
+    } else {
+        RoundedCornerShape(26.dp)
+    }
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -564,7 +594,7 @@ private fun DashboardDriveLockStorageCard(
             .height(IntrinsicSize.Min)
             .testTag("card_dashboard_drive_lock_storage")
     ) {
-        // Left Expressive Status & Wavy Storage Panel
+        // Expressive Status & Wavy Storage Panel
         Surface(
             color = leftBg,
             contentColor = leftFg,
@@ -572,6 +602,20 @@ private fun DashboardDriveLockStorageCard(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
+                .clip(leftShape)
+                .then(
+                    if (!hasVault) {
+                        Modifier.clickable {
+                            if (!isEnvironmentReady && !isCheckingRoot) {
+                                onOpenSetup?.invoke()
+                            } else {
+                                onConfigureEncryptedVault?.invoke()
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             Column(
                 verticalArrangement = Arrangement.SpaceBetween,
@@ -588,11 +632,20 @@ private fun DashboardDriveLockStorageCard(
                         containerColor = badgeBg,
                         size = 40.dp
                     ) {
-                        M3EPadlockIcon(
-                            locked = isLocked,
-                            tint = badgeFg,
-                            size = 19.dp
-                        )
+                        if (hasVault) {
+                            M3EPadlockIcon(
+                                locked = isLocked,
+                                tint = badgeFg,
+                                size = 19.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isEnvironmentReady) Icons.Default.Folder else Icons.Default.Shield,
+                                contentDescription = null,
+                                tint = badgeFg,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.width(11.dp))
@@ -605,13 +658,30 @@ private fun DashboardDriveLockStorageCard(
                         color = leftFg,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        fontFamily = JakartaFontFamily
+                        fontFamily = JakartaFontFamily,
+                        modifier = Modifier.weight(1f)
                     )
+
+                    if (!hasVault) {
+                        Surface(
+                            color = if (isAlertState) scheme.errorContainer else scheme.surfaceContainerLowest.copy(alpha = 0.45f),
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = statusPillText,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isAlertState) scheme.onErrorContainer else leftFg,
+                                fontFamily = JakartaFontFamily,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Storage Metric & Clean Pill Badge (NO dot)
+                // Storage / Environment Metric Row
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -619,25 +689,44 @@ private fun DashboardDriveLockStorageCard(
                 ) {
                     Text(
                         text = storageLabel,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = leftFg,
+                        color = if (!hasVault && !isEnvironmentReady) scheme.onSurfaceVariant else leftFg,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        fontFamily = JakartaFontFamily
+                        fontFamily = JakartaFontFamily,
+                        modifier = Modifier.weight(1f)
                     )
 
-                    Surface(
-                        color = scheme.surfaceContainerLowest.copy(alpha = 0.42f),
-                        shape = CircleShape
-                    ) {
+                    if (hasVault) {
+                        Surface(
+                            color = scheme.surfaceContainerLowest.copy(alpha = 0.42f),
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = statusPillText,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = leftFg,
+                                fontFamily = JakartaFontFamily,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 3.dp)
+                            )
+                        }
+                    } else if (isEnvironmentReady) {
                         Text(
-                            text = statusPillText,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = leftFg,
-                            fontFamily = JakartaFontFamily,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 3.dp)
+                            text = "Encrypt →",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = leftFg.copy(alpha = 0.85f),
+                            fontFamily = JakartaFontFamily
+                        )
+                    } else if (!isCheckingRoot) {
+                        Text(
+                            text = "Setup →",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = scheme.primary,
+                            fontFamily = JakartaFontFamily
                         )
                     }
                 }
@@ -646,10 +735,10 @@ private fun DashboardDriveLockStorageCard(
 
                 // Material 3 Expressive Wavy Track
                 M3EWavyStorageTrack(
-                    progress = storageRatio,
-                    activeColor = badgeBg,
-                    trackColor = leftFg.copy(alpha = 0.25f),
-                    animateWave = isBusy,
+                    progress = if (hasVault) storageRatio else if (isEnvironmentReady) 0.18f else 0f,
+                    activeColor = if (isAlertState) scheme.error else badgeBg,
+                    trackColor = leftFg.copy(alpha = 0.22f),
+                    animateWave = isBusy || isCheckingRoot,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(12.dp)
@@ -657,62 +746,89 @@ private fun DashboardDriveLockStorageCard(
             }
         }
 
-        // Right Expressive Split Action Panel (Lock / Unlock)
-        Surface(
-            color = rightBg,
-            contentColor = rightFg,
-            shape = rightShape,
-            modifier = Modifier
-                .width(92.dp)
-                .fillMaxHeight()
-                .graphicsLayer {
-                    scaleX = rightScale
-                    scaleY = rightScale
-                }
-                .clip(rightShape)
-                .clickable(
-                    enabled = !isBusy,
-                    interactionSource = rightInteraction,
-                    indication = ripple(color = rightFg),
-                    onClick = {
-                        when {
-                            !hasVault -> onConfigureEncryptedVault?.invoke()
-                            isMounted -> onLockVault?.invoke()
-                            else -> onUnlockVaultQuick?.invoke()
-                        }
-                    }
-                )
-                .testTag("btn_dashboard_drive_lock_toggle")
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+        // Right Expressive Split Action Panel (ONLY shown when Encrypted Hollow Mount is enabled!)
+        if (hasVault) {
+            val rightBg by animateColorAsState(
+                targetValue = scheme.primary,
+                animationSpec = M3EMotion.fastEffects(),
+                label = "drive_card_right_bg"
+            )
+            val rightFg by animateColorAsState(
+                targetValue = scheme.onPrimary,
+                animationSpec = M3EMotion.fastEffects(),
+                label = "drive_card_right_fg"
+            )
+            val rightInteraction = remember { MutableInteractionSource() }
+            val rightPressed by rightInteraction.collectIsPressedAsState()
+            val rightScale by animateFloatAsState(
+                targetValue = if (rightPressed && !isBusy) 0.96f else 1f,
+                animationSpec = M3EMotion.spatialFloatFast,
+                label = "drive_right_scale"
+            )
+            val rightInnerCorner by animateDpAsState(
+                targetValue = if (rightPressed && !isBusy) 16.dp else 10.dp,
+                animationSpec = M3EMotion.spatialDpFast,
+                label = "drive_right_corner"
+            )
+            val rightShape = RoundedCornerShape(
+                topStart = rightInnerCorner,
+                bottomStart = rightInnerCorner,
+                topEnd = 26.dp,
+                bottomEnd = 26.dp
+            )
+
+            Surface(
+                color = rightBg,
+                contentColor = rightFg,
+                shape = rightShape,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 10.dp, vertical = 12.dp)
-            ) {
-                if (isBusy) {
-                    M3ELoadingIndicator(
-                        size = 22.dp,
-                        contained = false,
-                        color = rightFg
+                    .width(92.dp)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        scaleX = rightScale
+                        scaleY = rightScale
+                    }
+                    .clip(rightShape)
+                    .clickable(
+                        enabled = !isBusy,
+                        interactionSource = rightInteraction,
+                        indication = ripple(color = rightFg),
+                        onClick = {
+                            if (isMounted) onLockVault?.invoke() else onUnlockVaultQuick?.invoke()
+                        }
                     )
-                } else {
-                    M3EPadlockIcon(
-                        locked = !isLocked,
-                        tint = rightFg,
-                        size = 24.dp
+                    .testTag("btn_dashboard_drive_lock_toggle")
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp, vertical = 12.dp)
+                ) {
+                    if (isBusy) {
+                        M3ELoadingIndicator(
+                            size = 22.dp,
+                            contained = false,
+                            color = rightFg
+                        )
+                    } else {
+                        M3EPadlockIcon(
+                            locked = !isLocked,
+                            tint = rightFg,
+                            size = 24.dp
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (isLocked) "Unlock" else "Lock",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = rightFg,
+                        maxLines = 1,
+                        fontFamily = JakartaFontFamily
                     )
                 }
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = if (isLocked) "Unlock" else "Lock",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = rightFg,
-                    maxLines = 1,
-                    fontFamily = JakartaFontFamily
-                )
             }
         }
     }

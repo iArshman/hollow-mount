@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hollow.mount.isolation.feature.apps.AppsScreen
 import com.hollow.mount.isolation.feature.files.FilesScreen
+import com.hollow.mount.isolation.feature.onboarding.OnboardingScreen
 import com.hollow.mount.isolation.feature.settings.SettingsScreen
 import com.hollow.mount.isolation.feature.settings.SettingsViewModel
 import com.hollow.mount.isolation.feature.terminal.MountTerminalScreen
@@ -125,9 +126,17 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
     var currentScreen by remember { mutableStateOf(NavDestination.APPS) }
     var initialSettingsSection by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val settings by viewModel.settings.collectAsState()
+    val isLsposedActive by viewModel.isLsposedActive.collectAsState()
+    val rootStatus by viewModel.rootStatus.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
     val encryptedVaultState by viewModel.encryptedVaultState.collectAsState()
     var showVaultUnlockDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.checkRoot()
+        com.hollow.mount.isolation.util.AppUpdater.checkInBackgroundAndNotify(context)
+    }
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let { msg ->
@@ -233,6 +242,14 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
         return
     }
 
+    if (!settings.onboardingCompleted) {
+        OnboardingScreen(
+            viewModel = viewModel,
+            onContinue = { viewModel.setOnboardingCompleted(true) }
+        )
+        return
+    }
+
     BackHandler(enabled = currentScreen != NavDestination.APPS) {
         currentScreen = if (currentScreen == NavDestination.MOUNTS) {
             NavDestination.SETTINGS
@@ -332,6 +349,8 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                 when (screen) {
                     NavDestination.APPS -> AppsScreen(
                         vaultState = encryptedVaultState,
+                        isLsposedActive = isLsposedActive,
+                        rootStatus = rootStatus,
                         onLockVault = {
                             viewModel.lockEncryptedContainer(requirePinNextUnlock = false)
                         },
@@ -343,6 +362,9 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         onConfigureEncryptedVault = {
                             initialSettingsSection = "ENCRYPTED_VAULT"
                             currentScreen = NavDestination.SETTINGS
+                        },
+                        onOpenSetup = {
+                            viewModel.setOnboardingCompleted(false)
                         },
                         onBack = null,
                         onNavigateToFiles = { currentScreen = NavDestination.FILES }

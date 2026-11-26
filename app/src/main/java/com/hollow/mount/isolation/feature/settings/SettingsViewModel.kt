@@ -58,6 +58,10 @@ class SettingsViewModel(
         settingsRepository.updateSettings { it.copy(dynamicColor = dynamic) }
     }
 
+    fun setOnboardingCompleted(completed: Boolean) {
+        settingsRepository.updateSettings { it.copy(onboardingCompleted = completed) }
+    }
+
     fun setRootVolumesEnabled(enabled: Boolean) {
         settingsRepository.updateSettings { it.copy(rootVolumesEnabled = enabled) }
         if (enabled) checkRoot()

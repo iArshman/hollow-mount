@@ -12,8 +12,8 @@ android {
     applicationId = "com.hollow.mount"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "2.5.0"
+    versionCode = 4
+    versionName = "3.0.0"
 
   }
 

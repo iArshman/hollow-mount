@@ -433,13 +433,13 @@ fun SettingsScreen(
                                             }
                                         }
                                         OutlinedButton(
-                                            onClick = { showSetupGuideDialog = true },
+                                            onClick = { viewModel.setOnboardingCompleted(false) },
                                             shape = RoundedCornerShape(50),
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                             modifier = Modifier.testTag("btn_open_setup_guide")
                                         ) {
                                             Text(
-                                                text = "Guide",
+                                                text = "Setup",
                                                 fontSize = 13.5.sp,
                                                 fontFamily = JakartaFontFamily,
                                                 fontWeight = FontWeight.SemiBold
@@ -678,10 +678,15 @@ fun SettingsScreen(
                 }
 
                 item {
+                    val availableUpdate by AppUpdater.availableUpdate.collectAsState()
                     SettingsCardItem(
                         icon = Icons.Default.Refresh,
                         title = "Check updates",
-                        subtitle = "Check for a new version.",
+                        subtitle = if (availableUpdate != null) {
+                            "Update available: v${availableUpdate!!.latestVersion}"
+                        } else {
+                            "Check for a new version."
+                        },
                         position = M3EGroupPosition.MIDDLE,
                         onClick = { showUpdateDialog = true },
                         testTag = "settings_card_check_updates",
@@ -689,7 +694,7 @@ fun SettingsScreen(
                             Icon(
                                 imageVector = Icons.Default.ChevronRight,
                                 contentDescription = null,
-                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                tint = if (availableUpdate != null) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.65f),
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -951,7 +956,7 @@ fun SettingsScreen(
                                 fontFamily = JakartaFontFamily
                             )
                             Text(
-                                "You are running the latest release (v${state.latestVersion}).",
+                                "You are running the latest version.",
                                 fontSize = 14.sp,
                                 color = scheme.onSurfaceVariant,
                                 fontFamily = JakartaFontFamily
