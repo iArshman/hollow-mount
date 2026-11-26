@@ -519,25 +519,34 @@ private fun DashboardDriveLockStorageCard(
         else -> "Setup Required"
     }
 
-    val storageLabel = when {
-        hasVault && isMounted -> "$usedFormatted / $ceilingGb GB"
-        hasVault && isLocked -> "$usedFormatted encrypted"
-        isEnvironmentReady -> "$usedFormatted used • Standard"
-        !hasRoot && !isLsposedActive && !isCheckingRoot -> "No root • LSPosed inactive"
-        !hasRoot && !isCheckingRoot -> "Root access unavailable"
-        !isLsposedActive -> "LSPosed module inactive"
-        else -> "Verifying root & hooks…"
-    }
-
-    val statusPillText = when {
-        hasVault && isLocked -> "Locked"
-        hasVault && isMounted -> "Encrypted"
+    val engineStatusText = when {
         isEnvironmentReady -> "Active"
         isCheckingRoot -> "Checking"
         else -> "Inactive"
     }
 
-    val isAlertState = isLocked || (!hasVault && !isEnvironmentReady && !isCheckingRoot)
+    val engineContextNote = when {
+        hasVault && isLocked -> "Locked"
+        hasVault && isMounted -> "Encrypted"
+        isEnvironmentReady -> "Working"
+        !isCheckingRoot -> "Setup needed"
+        else -> null
+    }
+
+    val storageLabel = when {
+        !isEnvironmentReady && !isCheckingRoot && !hasVault -> when {
+            !hasRoot && !isLsposedActive -> "No root • LSPosed inactive"
+            !hasRoot -> "Root access unavailable"
+            else -> "LSPosed module inactive"
+        }
+        hasVault && isMounted -> "$usedFormatted / $ceilingGb GB"
+        hasVault && isLocked -> "$usedFormatted encrypted"
+        isEnvironmentReady -> "$usedFormatted used • Standard"
+        else -> "Verifying root & hooks…"
+    }
+
+    val isEngineAlert = !isEnvironmentReady && !isCheckingRoot
+    val isAlertState = isLocked || (!hasVault && isEngineAlert)
 
     val leftBg by animateColorAsState(
         targetValue = when {
@@ -603,19 +612,13 @@ private fun DashboardDriveLockStorageCard(
                 .weight(1f)
                 .fillMaxHeight()
                 .clip(leftShape)
-                .then(
-                    if (!hasVault) {
-                        Modifier.clickable {
-                            if (!isEnvironmentReady && !isCheckingRoot) {
-                                onOpenSetup?.invoke()
-                            } else {
-                                onConfigureEncryptedVault?.invoke()
-                            }
-                        }
+                .clickable {
+                    if (isEngineAlert) {
+                        onOpenSetup?.invoke()
                     } else {
-                        Modifier
+                        onConfigureEncryptedVault?.invoke()
                     }
-                )
+                }
         ) {
             Column(
                 verticalArrangement = Arrangement.SpaceBetween,
@@ -623,7 +626,7 @@ private fun DashboardDriveLockStorageCard(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
-                // Header Row: Scalloped Cookie Badge + Drive Title
+                // Header Row: Scalloped Cookie Badge + Drive Title + Live Active/Working Pill
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -650,38 +653,83 @@ private fun DashboardDriveLockStorageCard(
 
                     Spacer(modifier = Modifier.width(11.dp))
 
-                    Text(
-                        text = statusTitle,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.3).sp,
-                        color = leftFg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontFamily = JakartaFontFamily,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = statusTitle,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.3).sp,
+                            color = leftFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontFamily = JakartaFontFamily
+                        )
 
-                    if (!hasVault) {
-                        Surface(
-                            color = if (isAlertState) scheme.errorContainer else scheme.surfaceContainerLowest.copy(alpha = 0.45f),
-                            shape = CircleShape
+                        Spacer(modifier = Modifier.height(3.dp))
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = statusPillText,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isAlertState) scheme.onErrorContainer else leftFg,
-                                fontFamily = JakartaFontFamily,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp)
-                            )
+                            Surface(
+                                color = if (isEngineAlert) {
+                                    scheme.errorContainer
+                                } else {
+                                    scheme.surfaceContainerLowest.copy(alpha = 0.50f)
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("badge_drive_engine_status")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    isEngineAlert -> scheme.error
+                                                    isEnvironmentReady -> scheme.primary
+                                                    else -> scheme.outline
+                                                }
+                                            )
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = engineStatusText,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isEngineAlert) scheme.onErrorContainer else leftFg,
+                                        maxLines = 1,
+                                        fontFamily = JakartaFontFamily
+                                    )
+                                }
+                            }
+
+                            if (engineContextNote != null) {
+                                Text(
+                                    text = engineContextNote,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isEngineAlert && !hasVault) {
+                                        scheme.onSurfaceVariant
+                                    } else {
+                                        leftFg.copy(alpha = 0.82f)
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontFamily = JakartaFontFamily
+                                )
+                            }
                         }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Storage / Environment Metric Row
+                // Storage / Environment Metric Row (unobstructed full width)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -698,34 +746,30 @@ private fun DashboardDriveLockStorageCard(
                         modifier = Modifier.weight(1f)
                     )
 
-                    if (hasVault) {
-                        Surface(
-                            color = scheme.surfaceContainerLowest.copy(alpha = 0.42f),
-                            shape = CircleShape
-                        ) {
-                            Text(
-                                text = statusPillText,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = leftFg,
-                                fontFamily = JakartaFontFamily,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 3.dp)
-                            )
-                        }
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    if (isEngineAlert) {
+                        Text(
+                            text = "Setup →",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (hasVault) leftFg.copy(alpha = 0.9f) else scheme.primary,
+                            fontFamily = JakartaFontFamily
+                        )
+                    } else if (hasVault) {
+                        Text(
+                            text = "Vault →",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = leftFg.copy(alpha = 0.82f),
+                            fontFamily = JakartaFontFamily
+                        )
                     } else if (isEnvironmentReady) {
                         Text(
                             text = "Encrypt →",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = leftFg.copy(alpha = 0.85f),
-                            fontFamily = JakartaFontFamily
-                        )
-                    } else if (!isCheckingRoot) {
-                        Text(
-                            text = "Setup →",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = scheme.primary,
                             fontFamily = JakartaFontFamily
                         )
                     }
