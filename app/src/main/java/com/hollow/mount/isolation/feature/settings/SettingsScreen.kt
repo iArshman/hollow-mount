@@ -62,7 +62,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.hollow.mount.BuildConfig
 import com.hollow.mount.isolation.model.DarkThemeSurface
 import com.hollow.mount.isolation.model.HollowIconTheme
 import com.hollow.mount.isolation.ui.components.GroupedList
@@ -71,6 +79,8 @@ import com.hollow.mount.isolation.ui.components.SectionRow
 import com.hollow.mount.isolation.ui.components.VercelScreenTopBar
 import com.hollow.mount.isolation.ui.navigation.Motion
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
+import com.hollow.mount.isolation.util.AppUpdater
+import com.hollow.mount.isolation.util.UpdateCheckResult
 import com.hollow.mount.ui.m3e.M3EButton
 import com.hollow.mount.ui.m3e.M3EGroupPosition
 import com.hollow.mount.ui.m3e.M3EGroupedCard
@@ -869,6 +879,22 @@ fun SettingsScreen(
     }
 
     if (showUpdateDialog) {
+        var updateState by remember { mutableStateOf<UpdateCheckResult>(UpdateCheckResult.Checking) }
+        var retryKey by remember { mutableIntStateOf(0) }
+
+        LaunchedEffect(retryKey) {
+            updateState = UpdateCheckResult.Checking
+            updateState = AppUpdater.checkLatestRelease()
+        }
+
+        val openUrl: (String) -> Unit = { url ->
+            try {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (_: Throwable) {}
+        }
+
         AlertDialog(
             onDismissRequest = { showUpdateDialog = false },
             shape = RoundedCornerShape(24.dp),
@@ -889,25 +915,154 @@ fun SettingsScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        "Hollow Mount v1.0",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = scheme.primary,
-                        fontFamily = JakartaFontFamily
-                    )
-                    Text(
-                        "You are running the latest version. Storage isolation hooks and PBKDF2 encryption ciphers are active and up to date.",
-                        fontSize = 14.sp,
-                        color = scheme.onSurfaceVariant,
-                        fontFamily = JakartaFontFamily
-                    )
+                when (val state = updateState) {
+                    is UpdateCheckResult.Checking -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                            Column {
+                                Text(
+                                    "Checking GitHub releases…",
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.onSurface,
+                                    fontFamily = JakartaFontFamily
+                                )
+                                Text(
+                                    "Installed: v${BuildConfig.VERSION_NAME}",
+                                    fontSize = 12.5.sp,
+                                    color = scheme.onSurfaceVariant,
+                                    fontFamily = JakartaFontFamily
+                                )
+                            }
+                        }
+                    }
+
+                    is UpdateCheckResult.UpToDate -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "Hollow Mount v${state.currentVersion}",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.primary,
+                                fontFamily = JakartaFontFamily
+                            )
+                            Text(
+                                "You are running the latest release (v${state.latestVersion}).",
+                                fontSize = 14.sp,
+                                color = scheme.onSurfaceVariant,
+                                fontFamily = JakartaFontFamily
+                            )
+                        }
+                    }
+
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .height(220.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(
+                                "New Version Available: v${state.latestVersion}",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.primary,
+                                fontFamily = JakartaFontFamily
+                            )
+                            Text(
+                                buildString {
+                                    append("Installed: v${state.currentVersion}")
+                                    if (state.apkSizeBytes > 0L) {
+                                        append(" • APK: ${android.text.format.Formatter.formatShortFileSize(context, state.apkSizeBytes)}")
+                                    }
+                                },
+                                fontSize = 12.5.sp,
+                                color = scheme.onSurfaceVariant,
+                                fontFamily = JakartaFontFamily
+                            )
+                            if (state.changelog.isNotBlank()) {
+                                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.4f))
+                                Text(
+                                    state.changelog.take(1200),
+                                    fontSize = 13.sp,
+                                    color = scheme.onSurface,
+                                    fontFamily = JakartaFontFamily
+                                )
+                            }
+                        }
+                    }
+
+                    is UpdateCheckResult.Error -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "Installed: v${BuildConfig.VERSION_NAME}",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onSurface,
+                                fontFamily = JakartaFontFamily
+                            )
+                            Text(
+                                state.message,
+                                fontSize = 13.5.sp,
+                                color = scheme.onSurfaceVariant,
+                                fontFamily = JakartaFontFamily
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                when (val state = updateState) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        TextButton(onClick = { showUpdateDialog = false }) {
+                            Text("Later", fontFamily = JakartaFontFamily)
+                        }
+                    }
+                    is UpdateCheckResult.Error -> {
+                        TextButton(onClick = { openUrl(state.releaseUrl) }) {
+                            Text("Open Releases", fontFamily = JakartaFontFamily)
+                        }
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        TextButton(onClick = { openUrl(state.releaseUrl) }) {
+                            Text("Releases", fontFamily = JakartaFontFamily)
+                        }
+                    }
+                    is UpdateCheckResult.Checking -> {}
                 }
             },
             confirmButton = {
-                Button(onClick = { showUpdateDialog = false }, shape = RoundedCornerShape(50)) {
-                    Text("OK", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                when (val state = updateState) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        Button(
+                            onClick = {
+                                openUrl(state.downloadUrl)
+                                showUpdateDialog = false
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.testTag("btn_download_update")
+                        ) {
+                            Text("Download APK", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    is UpdateCheckResult.Error -> {
+                        Button(
+                            onClick = { retryKey++ },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.testTag("btn_retry_update")
+                        ) {
+                            Text("Retry", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    else -> {
+                        Button(onClick = { showUpdateDialog = false }, shape = RoundedCornerShape(50)) {
+                            Text("OK", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
         )
@@ -936,7 +1091,7 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        "Hollow Mount v1.0",
+                        "Hollow Mount v${BuildConfig.VERSION_NAME}",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = scheme.onSurface,
