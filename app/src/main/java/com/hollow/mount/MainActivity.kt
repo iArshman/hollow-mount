@@ -300,55 +300,17 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                             color = scheme.onBackground
                         )
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (encryptedVaultState.hasValidVault) {
-                            val isMounted = encryptedVaultState.isMounted
-                            M3EButton(
-                                onClick = {
-                                    if (isMounted) {
-                                        viewModel.lockEncryptedContainer(requirePinNextUnlock = false)
-                                    } else {
-                                        viewModel.unlockEncryptedContainerQuick(
-                                            onNeedsPassphrase = { showVaultUnlockDialog = true }
-                                        )
-                                    }
-                                },
-                                containerColor = if (isMounted) scheme.primaryContainer else scheme.errorContainer,
-                                contentColor = if (isMounted) scheme.onPrimaryContainer else scheme.onErrorContainer,
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 7.dp),
-                                modifier = Modifier
-                                    .height(38.dp)
-                                    .testTag("btn_top_vault_lock_toggle")
-                            ) {
-                                Icon(
-                                    imageVector = if (isMounted) Icons.Default.Shield else Icons.Default.Lock,
-                                    contentDescription = if (isMounted) "Lock encrypted vault" else "Unlock encrypted vault",
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = if (isMounted) "Lock" else "Unlock",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFamily = JakartaFontFamily
-                                )
-                            }
-                        }
-                        M3ETonalIconButton(
-                            onClick = {
-                                initialSettingsSection = null
-                                currentScreen = NavDestination.SETTINGS
-                            },
-                            icon = Icons.Default.Settings,
-                            contentDescription = "Settings",
-                            size = 40.dp,
-                            iconSize = 19.dp,
-                            modifier = Modifier.testTag("btn_top_settings")
-                        )
-                    }
+                    M3ETonalIconButton(
+                        onClick = {
+                            initialSettingsSection = null
+                            currentScreen = NavDestination.SETTINGS
+                        },
+                        icon = Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        size = 40.dp,
+                        iconSize = 19.dp,
+                        modifier = Modifier.testTag("btn_top_settings")
+                    )
                 }
             }
         }

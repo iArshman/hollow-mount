@@ -172,7 +172,7 @@ fun SettingsScreen(
                     .weight(1f)
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
+                contentPadding = PaddingValues(top = 12.dp, bottom = 124.dp)
             ) {
                 when (currentSub) {
                     SettingsSection.ENCRYPTED_VAULT -> {
@@ -548,7 +548,7 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 104.dp)
+                contentPadding = PaddingValues(top = 8.dp, bottom = 124.dp)
             ) {
                 // Group 1: Vault & Security Cards (without group title)
                 item {
