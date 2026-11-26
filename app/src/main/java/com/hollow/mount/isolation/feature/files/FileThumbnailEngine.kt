@@ -25,7 +25,7 @@ import java.security.MessageDigest
 import java.util.Collections
 
 /**
- * High-performance 2-tier thumbnail engine modeled on Findex's Thumbnails pipeline:
+ * High-performance 2-tier thumbnail engine for fast media previews:
  * - Parallelism capped at 3 concurrent decoders so fast scrolling stays 60/120fps smooth.
  * - Memory LruCache + persistent WebP disk cache keyed by (path, lastModified, maxSidePx).
  * - Negative/missing-thumb cache so audio files without album art or unreadable files aren't re-decoded.

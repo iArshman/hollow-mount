@@ -92,7 +92,7 @@ data class FileOperationResult(
 )
 
 /**
- * Queued background operation manager modeled on Findex's OperationManager.
+ * Queued background operation manager for serialized copy, move, delete, and archive jobs.
  * Operations run inside [FileOperationForegroundService] so minimizing the app never interrupts transfers.
  */
 object FileOperationQueue {
@@ -173,7 +173,7 @@ object FileOperationQueue {
 }
 
 /**
- * Chunked 256 KB cancellable file operation engine modeled on Findex's FileOperationExecutor:
+ * Chunked 256 KB cancellable file operation engine for reliable large-file transfers:
  * - Same-volume Move tries instant `File.renameTo()` first, falling back to chunked copy + delete.
  * - Checks cancellation every 256 KB and cleans up partial destination files or archives.
  * - Never overwrites existing files (auto-generates `name (1).ext`).

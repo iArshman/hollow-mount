@@ -24,7 +24,7 @@ data class ArchiveEntryItem(
 )
 
 /**
- * Read-only in-archive browser modeled on Findex's ArchiveBrowser:
+ * Read-only in-archive browser for inspecting archive contents without extraction:
  * - Lists entries inside ZIP/APK/JAR archives without extracting the whole archive.
  * - Extracts a single tapped entry into a self-cleaning preview cache (`cacheDir/archive-preview`)
  *   with strict Zip Slip path-traversal protection.
@@ -156,7 +156,7 @@ data class ImageCompressOutcome(
 )
 
 /**
- * Pure-Android batch image compressor & format converter modeled on Findex's ImageTransformer.
+ * Pure-Android batch image compressor & format converter for optimizing vault media.
  * Preserves EXIF orientation, respects cancellation, and skips animated WebP/GIF safely.
  */
 object HollowImageCompressor {

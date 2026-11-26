@@ -116,7 +116,7 @@ import com.hollow.mount.ui.theme.JetBrainsMonoFontFamily as MonoFontFamily
 import kotlinx.coroutines.delay
 
 /**
- * Google Photos-style Drag-to-Select modifier modeled on Findex's ExplorerContent:
+ * Google Photos-style Drag-to-Select modifier for fast multi-file selection:
  * Long-press selects the item under the finger, then dragging selects the contiguous range
  * while smoothly auto-scrolling when the finger approaches the top/bottom edges.
  */

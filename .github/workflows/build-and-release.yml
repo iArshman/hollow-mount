@@ -1,10 +1,11 @@
-name: Build & Release Android APK
+name: Build & Release Hollow Mount
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ "main" ]
+    tags: [ "v*" ]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: [ "main" ]
   workflow_dispatch:
 
 jobs:
@@ -36,40 +37,51 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare Keystore and Environment
+      - name: Prepare Environment & Keystore
         run: |
-          if [ -f "debug.keystore.base64" ]; then
-            base64 -d debug.keystore.base64 > debug.keystore || true
+          touch .env .env.example
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > my-upload-key.jks
           fi
           if [ ! -f "debug.keystore" ]; then
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Hollow Mount Debug,O=Hollow Mount,C=US"
           fi
-          touch .env
 
-      - name: Build Debug APK
+      - name: Build Signed Release APK (Tags & Dispatch)
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace
-          else
-            gradle assembleDebug --no-daemon --stacktrace
-          fi
+          gradle assembleRelease --no-daemon --stacktrace
+          TAG_NAME="${GITHUB_REF_NAME:-release}"
+          cp app/build/outputs/apk/release/app-release.apk "HollowMount-${TAG_NAME}-release.apk"
 
-      - name: Upload APK Artifact
+      - name: Build Verification Debug APK (Push & PR)
+        if: "!startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'"
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: IsoVault-Debug-APK
-          path: app/build/outputs/apk/debug/*.apk
+          name: HollowMount-${{ startsWith(github.ref, 'refs/tags/v') && 'Release' || 'Debug' }}-APK
+          path: |
+            HollowMount-*-release.apk
+            app/build/outputs/apk/debug/*.apk
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Publish APK to GitHub Releases
+      - name: Attach Signed APK to GitHub Release
         uses: ncipollo/release-action@v1
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
-          artifacts: "app/build/outputs/apk/debug/*.apk"
-          tag: "latest"
-          name: "IsoVault Latest APK Release"
-          body: "Auto-generated IsoVault LSPosed Module APK for commit ${{ github.sha }}"
+          artifacts: "HollowMount-*-release.apk"
+          tag: ${{ github.ref_name }}
+          name: "Hollow Mount ${{ github.ref_name }}"
           allowUpdates: true
+          omitBodyDuringUpdate: true
+          omitNameDuringUpdate: true
           makeLatest: true

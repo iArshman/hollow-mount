@@ -603,7 +603,7 @@ fun GalleryScreen(
                 onDismiss = { gallery.clearNotice() }
             )
 
-            // Main Content: Albums Grid OR Findex-Optimized Drag-Select Photo/Video/Audio Grid
+            // Main Content: Albums Grid OR Drag-Select Photo/Video/Audio Grid
             if (proState.isLoading && proState.items.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -721,13 +721,13 @@ fun GalleryScreen(
         )
     }
 
-    // Findex-Style Full-Screen Media Viewer with HorizontalPager, Filmstrip, Inline VideoView & EXIF Details Sheet
+    // Full-Screen Media Viewer with HorizontalPager, Filmstrip, Inline VideoView & EXIF Details Sheet
     activeLightboxItem?.let { initialItem ->
         val viewerItems = remember(proState.items, initialItem.id) {
             val mediaOnly = proState.items.filter { it.kind == FileKind.IMAGE || it.kind == FileKind.VIDEO }
             if (mediaOnly.any { it.id == initialItem.id }) mediaOnly else listOf(initialItem)
         }
-        FindexMediaViewerDialog(
+        HollowMediaViewerDialog(
             items = viewerItems,
             initialItem = initialItem,
             gallery = gallery,
@@ -968,7 +968,7 @@ private fun GalleryCategoryEmptyState(
 }
 
 /**
- * Google Photos / Findex-style Drag-to-Select modifier for Gallery LazyVerticalGrid.
+ * Drag-to-Select modifier for Gallery LazyVerticalGrid.
  */
 @Composable
 private fun Modifier.galleryDragToSelect(
@@ -1302,7 +1302,7 @@ private fun CleanPhotoTile(
 }
 
 /**
- * Findex-Ported Full-Screen Media Viewer with:
+ * Full-Screen Media Viewer with:
  * - HorizontalPager swipe between all photos & videos
  * - Animated Bottom Thumbnail Filmstrip bar (`MediaFilmstripBar`)
  * - Pass-through single-finger swipe when unzoomed + smooth 1x..6x pinch-to-zoom & pan when zoomed
@@ -1312,7 +1312,7 @@ private fun CleanPhotoTile(
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun FindexMediaViewerDialog(
+private fun HollowMediaViewerDialog(
     items: List<GalleryMediaItem>,
     initialItem: GalleryMediaItem,
     gallery: GalleryViewModel,
@@ -1375,7 +1375,7 @@ private fun FindexMediaViewerDialog(
                     val pageIsVideo = pageItem.kind == FileKind.VIDEO
                     val isCurrentPage = page == pagerState.currentPage
                     if (pageIsVideo) {
-                        FindexMediaVideoSlide(
+                        HollowMediaVideoSlide(
                             item = pageItem,
                             gallery = gallery,
                             isCurrentPage = isCurrentPage,
@@ -1383,7 +1383,7 @@ private fun FindexMediaViewerDialog(
                             onOpenExternal = { ShareHelper.playMediaItem(context, pageItem) }
                         )
                     } else {
-                        FindexMediaImageSlide(
+                        HollowMediaImageSlide(
                             item = pageItem,
                             gallery = gallery,
                             rotationDegrees = if (isCurrentPage) pageRotation else 0f,
@@ -1500,7 +1500,7 @@ private fun FindexMediaViewerDialog(
                     }
                 }
 
-                // Bottom Chrome: Filter Studio + Floating Action Pill + Findex Thumbnail Filmstrip
+                // Bottom Chrome: Filter Studio + Floating Action Pill + Thumbnail Filmstrip
                 AnimatedVisibility(
                     visible = showChrome,
                     enter = fadeIn() + slideInVertically { it / 2 },
@@ -1655,10 +1655,10 @@ private fun FindexMediaViewerDialog(
                             }
                         }
 
-                        // Findex Horizontal Thumbnail Filmstrip Bar
+                        // Horizontal Thumbnail Filmstrip Bar
                         if (items.size > 1) {
                             Spacer(modifier = Modifier.height(10.dp))
-                            FindexMediaFilmstripBar(
+                            HollowMediaFilmstripBar(
                                 items = items,
                                 selectedIndex = currentIndex,
                                 gallery = gallery,
@@ -1743,11 +1743,11 @@ private fun ExifDetailRow(label: String, value: String) {
 }
 
 /**
- * Findex-ported bottom horizontal filmstrip showing thumbnail previews of all images and videos
+ * Bottom horizontal filmstrip showing thumbnail previews of all images and videos
  * in the current gallery list with expressive size/border transition on the active item.
  */
 @Composable
-private fun FindexMediaFilmstripBar(
+private fun HollowMediaFilmstripBar(
     items: List<GalleryMediaItem>,
     selectedIndex: Int,
     gallery: GalleryViewModel,
@@ -1860,12 +1860,12 @@ private fun FindexMediaFilmstripBar(
 }
 
 /**
- * Findex-ported interactive zoomable, rotatable image page.
+ * Interactive zoomable, rotatable image page.
  * Single-finger horizontal drags pass through to HorizontalPager when unzoomed (`scale <= 1.01f`),
  * preventing gesture conflicts while preserving smooth pinch-to-zoom (1x..6x) and pan.
  */
 @Composable
-private fun FindexMediaImageSlide(
+private fun HollowMediaImageSlide(
     item: GalleryMediaItem,
     gallery: GalleryViewModel,
     rotationDegrees: Float,
@@ -1988,12 +1988,12 @@ private fun FindexMediaImageSlide(
 }
 
 /**
- * Findex-ported inline Video Slide inside the Media Viewer:
+ * Inline Video Slide inside the Media Viewer:
  * Shows the cached video frame thumbnail with a prominent inline Play button (using Android VideoView)
  * plus a one-tap option to open in an external video player.
  */
 @Composable
-private fun FindexMediaVideoSlide(
+private fun HollowMediaVideoSlide(
     item: GalleryMediaItem,
     gallery: GalleryViewModel,
     isCurrentPage: Boolean,
