@@ -114,7 +114,7 @@ jobs:
           makeLatest: true
 
       - name: Publish Signed APK to Public Release Repo
-        if: (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_public)) && secrets.PUBLIC_RELEASE_TOKEN != ''
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_public)
         env:
           DEV_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PUB_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
@@ -125,10 +125,14 @@ jobs:
           INPUT_NAME: ${{ github.event.inputs.release_name }}
         run: |
           python3 - << 'PYEOF'
-          import json, os, urllib.error, urllib.parse, urllib.request
+          import json, os, sys, urllib.error, urllib.parse, urllib.request
 
           dev_token = os.environ["DEV_TOKEN"]
-          pub_token = os.environ["PUB_TOKEN"]
+          pub_token = os.environ.get("PUB_TOKEN", "").strip()
+          if not pub_token:
+              print("PUBLIC_RELEASE_TOKEN secret is not set; skipping public release.")
+              sys.exit(0)
+
           dev_repo = os.environ["DEV_REPO"]
           pub_repo = os.environ["PUB_REPO"]
           tag_name = os.environ["TAG_NAME"]
