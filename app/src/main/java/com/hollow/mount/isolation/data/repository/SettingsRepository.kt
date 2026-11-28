@@ -109,6 +109,19 @@ class SettingsRepository(
         return next
     }
 
+    fun setOnboardingCompleted(completed: Boolean) {
+        val currentOnDisk = SettingsStore.load(context)
+        val next = _settings.value.copy(
+            encryptedContainerEnabled = currentOnDisk.encryptedContainerEnabled,
+            encryptedContainerSizeGb = currentOnDisk.encryptedContainerSizeGb,
+            onboardingCompleted = completed
+        )
+        _settings.value = next
+        runHollowCatching("SettingsRepository") {
+            SettingsStore.save(context, next)
+        }
+    }
+
     fun setHideAppFromLauncher(hide: Boolean) {
         updateSettings { it.copy(hideAppFromLauncher = hide) }
         appScope.launch(Dispatchers.IO) {

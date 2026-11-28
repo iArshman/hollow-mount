@@ -49,9 +49,9 @@ sealed class UpdateCheckResult {
 }
 
 object AppUpdater {
-    const val REPO_URL = "https://github.com/irexanon/hollow-mount"
+    const val REPO_URL = "https://github.com/iArshman/hollow-mount"
     const val RELEASES_URL = "$REPO_URL/releases"
-    private const val LATEST_RELEASE_API = "https://api.github.com/repos/irexanon/hollow-mount/releases/latest"
+    private const val LATEST_RELEASE_API = "https://api.github.com/repos/iArshman/hollow-mount/releases/latest"
     private const val PREF_FILE = "hollow_updater_prefs"
     private const val KEY_LAST_CHECK_MS = "last_auto_check_ms"
     private const val KEY_LAST_NOTIFIED_VERSION = "last_notified_version"

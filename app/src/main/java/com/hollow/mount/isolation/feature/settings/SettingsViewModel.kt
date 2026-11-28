@@ -59,7 +59,7 @@ class SettingsViewModel(
     }
 
     fun setOnboardingCompleted(completed: Boolean) {
-        settingsRepository.updateSettings { it.copy(onboardingCompleted = completed) }
+        settingsRepository.setOnboardingCompleted(completed)
     }
 
     fun setRootVolumesEnabled(enabled: Boolean) {

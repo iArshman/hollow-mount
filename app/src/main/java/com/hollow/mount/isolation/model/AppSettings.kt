@@ -66,6 +66,19 @@ object SettingsStore {
         if (storedDriveName != activeVaultFolder) {
             IsolationRuleManager.updateActiveBaseFolderNameInMemory(storedDriveName)
         }
+        val onboardingDone = if (p.contains(K_ONBOARDING_COMPLETED)) {
+            p.getBoolean(K_ONBOARDING_COMPLETED, false)
+        } else {
+            val hasPriorSettings = p.all.isNotEmpty()
+            val hasPriorRules = runCatching {
+                context.getSharedPreferences("isovault_isolation_rules", Context.MODE_PRIVATE).all.isNotEmpty()
+            }.getOrDefault(false)
+            val isExistingInstall = hasPriorSettings || hasPriorRules
+            if (isExistingInstall) {
+                p.edit().putBoolean(K_ONBOARDING_COMPLETED, true).commit()
+            }
+            isExistingInstall
+        }
         return AppSettings(
             rootVolumesEnabled = p.getBoolean(K_ROOT, false),
             encryptVolumesAtRest = p.getBoolean(K_ENCRYPT, true),
@@ -80,7 +93,7 @@ object SettingsStore {
                 p.getString(K_ENC_CONTAINER_UNLOCK_MODE, null)
             ),
             encryptedContainerSizeGb = p.getInt(K_ENC_CONTAINER_SIZE_GB, 32).coerceIn(4, 128),
-            onboardingCompleted = p.getBoolean(K_ONBOARDING_COMPLETED, false)
+            onboardingCompleted = onboardingDone
         )
     }
 

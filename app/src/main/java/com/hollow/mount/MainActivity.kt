@@ -132,6 +132,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
     val statusMessage by viewModel.statusMessage.collectAsState()
     val encryptedVaultState by viewModel.encryptedVaultState.collectAsState()
     var showVaultUnlockDialog by remember { mutableStateOf(false) }
+    var showSetupGuide by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.checkRoot()
@@ -245,7 +246,18 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
     if (!settings.onboardingCompleted) {
         OnboardingScreen(
             viewModel = viewModel,
+            initialPage = 0,
             onContinue = { viewModel.setOnboardingCompleted(true) }
+        )
+        return
+    }
+
+    if (showSetupGuide) {
+        OnboardingScreen(
+            viewModel = viewModel,
+            initialPage = 2,
+            onDismiss = { showSetupGuide = false },
+            onContinue = { showSetupGuide = false }
         )
         return
     }
@@ -364,7 +376,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                             currentScreen = NavDestination.SETTINGS
                         },
                         onOpenSetup = {
-                            viewModel.setOnboardingCompleted(false)
+                            showSetupGuide = true
                         },
                         onBack = null,
                         onNavigateToFiles = { currentScreen = NavDestination.FILES }

@@ -142,6 +142,8 @@ internal fun isRootVerifiedStatus(status: String): Boolean {
 @Composable
 fun OnboardingScreen(
     viewModel: SettingsViewModel,
+    initialPage: Int = 0,
+    onDismiss: (() -> Unit)? = null,
     onContinue: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -157,11 +159,20 @@ fun OnboardingScreen(
     var notificationsGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
     val rootGranted = remember(rootStatus) { isRootVerifiedStatus(rootStatus) }
 
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
+    val pagerState = rememberPagerState(
+        initialPage = initialPage.coerceIn(0, 2),
+        pageCount = { 3 }
+    )
 
-    BackHandler(enabled = pagerState.currentPage > 0) {
-        scope.launch {
-            pagerState.animateScrollToPage(pagerState.currentPage - 1)
+    BackHandler(enabled = pagerState.currentPage > 0 || onDismiss != null) {
+        if (onDismiss != null && pagerState.currentPage == initialPage.coerceIn(0, 2)) {
+            onDismiss()
+        } else if (pagerState.currentPage > 0) {
+            scope.launch {
+                pagerState.animateScrollToPage(pagerState.currentPage - 1)
+            }
+        } else {
+            onDismiss?.invoke()
         }
     }
 
