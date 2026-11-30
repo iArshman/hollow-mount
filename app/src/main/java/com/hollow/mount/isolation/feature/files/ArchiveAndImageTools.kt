@@ -24,7 +24,7 @@ data class ArchiveEntryItem(
 )
 
 /**
- * Read-only in-archive browser for inspecting archive contents without extraction:
+ * Read-only in-archive browser:
  * - Lists entries inside ZIP/APK/JAR archives without extracting the whole archive.
  * - Extracts a single tapped entry into a self-cleaning preview cache (`cacheDir/archive-preview`)
  *   with strict Zip Slip path-traversal protection.
@@ -33,6 +33,8 @@ object HollowArchiveBrowser {
 
     private const val PREVIEW_DIR = "archive-preview"
     private const val CACHE_TTL_MS = 60L * 60L * 1000L
+    private const val MAX_LIST_ENTRIES = 50_000
+    private const val MAX_PREVIEW_BYTES = 128L * 1024L * 1024L // 128 MiB cap
 
     suspend fun listAllEntries(archivePath: String): List<ArchiveEntryItem> = withContext(Dispatchers.IO) {
         val file = File(archivePath)
@@ -40,7 +42,7 @@ object HollowArchiveBrowser {
         val items = mutableListOf<ArchiveEntryItem>()
         ZipFile(file).use { zip ->
             val entries = zip.entries()
-            while (entries.hasMoreElements()) {
+            while (entries.hasMoreElements() && items.size < MAX_LIST_ENTRIES) {
                 currentCoroutineContext().ensureActive()
                 val e = entries.nextElement()
                 val normalized = e.name.replace('\\', '/').trimStart('/').trimEnd('/')
@@ -109,28 +111,42 @@ object HollowArchiveBrowser {
 
         val safeLeaf = entryFullPath.substringAfterLast('/').replace("..", "_").ifBlank { "preview.bin" }
         val target = File(slot, safeLeaf)
-        require(target.canonicalPath.startsWith(slot.canonicalPath)) { "Invalid archive entry path" }
+        val slotCanon = slot.canonicalPath.trimEnd(File.separatorChar)
+        val targetCanon = target.canonicalPath.trimEnd(File.separatorChar)
+        require(targetCanon == slotCanon || targetCanon.startsWith("$slotCanon${File.separator}")) {
+            "Invalid archive entry path"
+        }
 
         if (target.isFile && target.length() > 0L) {
             target.setLastModified(System.currentTimeMillis())
             return@withContext target
         }
 
-        ZipFile(File(archivePath)).use { zip ->
-            val zipEntry = zip.getEntry(entryFullPath)
-                ?: zip.getEntry("/$entryFullPath")
-                ?: throw IllegalStateException("Entry not found in archive")
-            zip.getInputStream(zipEntry).use { input ->
-                FileOutputStream(target).use { output ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buf)
-                        if (read < 0) break
-                        output.write(buf, 0, read)
+        try {
+            ZipFile(File(archivePath)).use { zip ->
+                val zipEntry = zip.getEntry(entryFullPath)
+                    ?: zip.getEntry("/$entryFullPath")
+                    ?: throw IllegalStateException("Entry not found in archive")
+                zip.getInputStream(zipEntry).use { input ->
+                    FileOutputStream(target).use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        var copied = 0L
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            copied += read
+                            if (copied > MAX_PREVIEW_BYTES) {
+                                throw java.io.IOException("Archive preview exceeds 128 MiB safety limit")
+                            }
+                            output.write(buf, 0, read)
+                        }
                     }
                 }
             }
+        } catch (t: Throwable) {
+            try { target.delete() } catch (_: Throwable) {}
+            throw t
         }
         target
     }
@@ -156,7 +172,7 @@ data class ImageCompressOutcome(
 )
 
 /**
- * Pure-Android batch image compressor & format converter for optimizing vault media.
+ * Pure-Android batch image compressor & format converter.
  * Preserves EXIF orientation, respects cancellation, and skips animated WebP/GIF safely.
  */
 object HollowImageCompressor {
@@ -180,6 +196,7 @@ object HollowImageCompressor {
             if (ext == "gif" || isAnimatedWebp(src)) return@forEachIndexed
 
             val origSize = src.length()
+            if (origSize <= 0L) return@forEachIndexed
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(src.absolutePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@forEachIndexed
@@ -222,43 +239,53 @@ object HollowImageCompressor {
                 }
 
                 val tmp = File(parent, ".compress_${System.nanoTime()}.${config.format.ext}")
-                FileOutputStream(tmp).use { out ->
-                    val compressFmt = when (config.format) {
-                        ImageOutputFormat.JPEG -> Bitmap.CompressFormat.JPEG
-                        ImageOutputFormat.PNG -> Bitmap.CompressFormat.PNG
-                        ImageOutputFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            Bitmap.CompressFormat.WEBP_LOSSY
-                        } else {
-                            @Suppress("DEPRECATION")
-                            Bitmap.CompressFormat.WEBP
+                try {
+                    val compressedOk = FileOutputStream(tmp).use { out ->
+                        val compressFmt = when (config.format) {
+                            ImageOutputFormat.JPEG -> Bitmap.CompressFormat.JPEG
+                            ImageOutputFormat.PNG -> Bitmap.CompressFormat.PNG
+                            ImageOutputFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                Bitmap.CompressFormat.WEBP_LOSSY
+                            } else {
+                                @Suppress("DEPRECATION")
+                                Bitmap.CompressFormat.WEBP
+                            }
+                        }
+                        bitmap.compress(compressFmt, config.quality.coerceIn(20, 100), out)
+                    }
+                    if (!compressedOk || !tmp.isFile || tmp.length() <= 0L) {
+                        tmp.delete()
+                        return@forEachIndexed
+                    }
+
+                    val newSize = tmp.length()
+                    val moved = if (tmp.renameTo(targetFile)) {
+                        true
+                    } else {
+                        try {
+                            tmp.copyTo(targetFile, overwrite = true)
+                            tmp.delete()
+                            targetFile.isFile && targetFile.length() > 0L
+                        } catch (_: Throwable) {
+                            false
                         }
                     }
-                    bitmap.compress(compressFmt, config.quality.coerceIn(20, 100), out)
-                }
-
-                val newSize = tmp.length()
-                if (config.replaceOriginal) {
-                    if (src.absolutePath != targetFile.absolutePath) {
-                        src.delete()
-                    } else {
+                    if (!moved) {
+                        tmp.delete()
+                        return@forEachIndexed
+                    }
+                    if (config.replaceOriginal && src.absolutePath != targetFile.absolutePath) {
                         src.delete()
                     }
-                    if (!tmp.renameTo(targetFile)) {
-                        tmp.copyTo(targetFile, overwrite = true)
-                        tmp.delete()
-                    }
-                } else {
-                    if (!tmp.renameTo(targetFile)) {
-                        tmp.copyTo(targetFile, overwrite = true)
-                        tmp.delete()
-                    }
-                }
 
-                FileThumbnailEngine.invalidate(src.absolutePath)
-                FileThumbnailEngine.invalidate(targetFile.absolutePath)
-                savedBytes += (origSize - newSize).coerceAtLeast(0L)
-                outputs += targetFile
-                processed++
+                    FileThumbnailEngine.invalidate(src.absolutePath)
+                    FileThumbnailEngine.invalidate(targetFile.absolutePath)
+                    savedBytes += (origSize - newSize).coerceAtLeast(0L)
+                    outputs += targetFile
+                    processed++
+                } finally {
+                    if (tmp.exists()) tmp.delete()
+                }
             } finally {
                 if (!bitmap.isRecycled) bitmap.recycle()
             }

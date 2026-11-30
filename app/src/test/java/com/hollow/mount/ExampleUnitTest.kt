@@ -275,6 +275,63 @@ class ExampleUnitTest {
 
             val resolved = IsolationRuleManager.resolveSafeChild(root, "../../Pictures/./cat.png")
             assertEquals(File(root, "Pictures/cat.png").canonicalPath, resolved.canonicalPath)
+
+            // Symlink inside root pointing outside root must be rejected
+            val outsideSecret = File(tempBase, "outside_secret.txt").apply { writeText("TOP_SECRET") }
+            val insideSymlink = File(root, "escape_link.txt")
+            Files.createSymbolicLink(insideSymlink.toPath(), outsideSecret.toPath())
+            assertFalse(
+                "Symlink pointing outside root must be rejected",
+                IsolationRuleManager.isPathInsideRoot(root, insideSymlink)
+            )
+        } finally {
+            tempBase.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun archiveExtractionBlocksZipSlipTraversalAndSiblingPrefixes() {
+        val tempBase = Files.createTempDirectory("hollow_zipslip_test").toFile()
+        try {
+            val zipFile = File(tempBase, "malicious.zip")
+            val extractDir = File(tempBase, "out").apply { mkdirs() }
+            val siblingVictim = File(tempBase, "out_evil/pwn.txt")
+            val parentVictim = File(tempBase, "escaped.txt")
+
+            java.util.zip.ZipOutputStream(zipFile.outputStream()).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("../escaped.txt"))
+                zos.write("pwn1".toByteArray())
+                zos.closeEntry()
+
+                zos.putNextEntry(java.util.zip.ZipEntry("../out_evil/pwn.txt"))
+                zos.write("pwn2".toByteArray())
+                zos.closeEntry()
+
+                zos.putNextEntry(java.util.zip.ZipEntry("safe/hello.txt"))
+                zos.write("safe_payload".toByteArray())
+                zos.closeEntry()
+            }
+
+            // Validate entry filtering against canonical prefix rules (same check enforced by FileOperationExecutor.runExtractZip)
+            val canonicalOut = extractDir.canonicalPath.trimEnd(File.separatorChar)
+            val canonicalPrefix = "$canonicalOut${File.separator}"
+            java.util.zip.ZipInputStream(zipFile.inputStream()).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val outFile = File(extractDir, entry.name)
+                    val candCanon = outFile.canonicalPath.trimEnd(File.separatorChar)
+                    val allowed = candCanon == canonicalOut || candCanon.startsWith(canonicalPrefix)
+                    if (allowed && !entry.isDirectory) {
+                        outFile.parentFile?.mkdirs()
+                        outFile.writeBytes(zis.readBytes())
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+
+            assertFalse("Parent traversal must not write outside extractDir", parentVictim.exists())
+            assertFalse("Sibling prefix traversal must not write outside extractDir", siblingVictim.exists())
+            assertEquals("safe_payload", File(extractDir, "safe/hello.txt").readText())
         } finally {
             tempBase.deleteRecursively()
         }

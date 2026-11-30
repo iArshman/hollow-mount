@@ -32,7 +32,7 @@ data class HollowTrashItem(
 }
 
 /**
- * Privacy-preserving 30-day Recycle Bin for recoverable file deletion inside the vault:
+ * Privacy-preserving 30-day Recycle Bin:
  * - Files deleted from Hollow Drive stay inside Hollow Drive's `.HollowTrash` (never leaking out of the encrypted vault).
  * - Files deleted from Phone Storage go into `/storage/emulated/0/.HollowTrash` (with app-internal fallback).
  * - Uses instant same-volume `renameTo()` first, falling back to copy+delete across volumes.
@@ -68,9 +68,9 @@ object HollowTrashManager {
         return when {
             IsolationRuleManager.isVaultPath(abs) -> {
                 if (abs.startsWith(sepBase.absolutePath)) {
-                    File(sepBase, TRASH_DIR_NAME).apply { mkdirs() }
+                    File(sepBase, TRASH_DIR_NAME).also { IsolationRuleManager.mkdirsInVault(it) }
                 } else {
-                    File(vaultRoot, TRASH_DIR_NAME).apply { mkdirs() }
+                    File(vaultRoot, TRASH_DIR_NAME).also { IsolationRuleManager.mkdirsInVault(it) }
                 }
             }
             else -> {
@@ -93,6 +93,7 @@ object HollowTrashManager {
                 return
             }
             val loaded = mutableListOf<HollowTrashItem>()
+            var parseFailed = false
             try {
                 val arr = JSONArray(file.readText())
                 for (i in 0 until arr.length()) {
@@ -118,10 +119,13 @@ object HollowTrashManager {
                     )
                 }
             } catch (_: Throwable) {
+                parseFailed = true
             }
-            loaded.sortByDescending { it.deletedAt }
-            _items.value = loaded
-            saveLocked(ctx, loaded)
+            if (!parseFailed) {
+                loaded.sortByDescending { it.deletedAt }
+                _items.value = loaded
+                saveLocked(ctx, loaded)
+            }
         }
     }
 
@@ -211,9 +215,15 @@ object HollowTrashManager {
             removeRecord(context, id)
             return null
         }
-        val origFile = File(item.originalPath)
+        val origFile = File(item.originalPath.ifBlank { File(FileManagerViewModel.resolveHollowDriveRoot(context), item.name).absolutePath })
         val parent = origFile.parentFile ?: FileManagerViewModel.resolveHollowDriveRoot(context)
-        if (!parent.exists()) parent.mkdirs()
+        if (!parent.exists()) {
+            if (IsolationRuleManager.isVaultPath(parent.absolutePath)) {
+                IsolationRuleManager.mkdirsInVault(parent)
+            } else {
+                parent.mkdirs()
+            }
+        }
 
         val dest = uniqueTarget(parent, origFile.name)
         val moved = src.renameTo(dest) || run {

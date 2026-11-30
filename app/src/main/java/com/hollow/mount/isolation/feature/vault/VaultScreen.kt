@@ -1,5 +1,6 @@
 package com.hollow.mount.isolation.feature.vault
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -68,6 +69,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -128,6 +131,11 @@ fun VaultScreen(
     var pinError by remember { mutableStateOf<String?>(null) }
     var confirmPin by remember { mutableStateOf("") }
     var isConfirmingPinStep by remember { mutableStateOf(false) }
+    var showPinText by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = onBack != null) {
+        onBack?.invoke()
+    }
 
     if (!isUnlocked) {
         Box(
@@ -196,21 +204,31 @@ fun VaultScreen(
                     OutlinedTextField(
                         value = if (!isPinSetup && isConfirmingPinStep) confirmPin else enteredPin,
                         onValueChange = { input ->
-                            val filtered = input.filter { it.isDigit() }.take(8)
+                            val sanitized = input.take(64)
                             pinError = null
                             if (!isPinSetup && isConfirmingPinStep) {
-                                confirmPin = filtered
+                                confirmPin = sanitized
                             } else {
-                                enteredPin = filtered
+                                enteredPin = sanitized
                             }
                         },
                         label = {
                             Text(
-                                if (!isPinSetup && isConfirmingPinStep) "Confirm PIN" else "Enter PIN (4-8 digits)",
+                                if (!isPinSetup && isConfirmingPinStep) "Confirm PIN / Password" else "Enter PIN / Password (4+ chars)",
                                 fontFamily = JakartaFontFamily
                             )
                         },
                         singleLine = true,
+                        visualTransformation = if (showPinText) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPinText = !showPinText }) {
+                                Icon(
+                                    imageVector = Icons.Default.Visibility,
+                                    contentDescription = if (showPinText) "Hide PIN" else "Show PIN",
+                                    tint = if (showPinText) scheme.primary else scheme.onSurfaceVariant
+                                )
+                            }
+                        },
                         isError = pinError != null,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -265,7 +283,12 @@ fun VaultScreen(
                                 } else {
                                     val success = viewModel.unlockWithPin(enteredPin)
                                     if (!success) {
-                                        pinError = "Incorrect PIN. Encryption key could not be derived."
+                                        val cooldown = viewModel.remainingCooldownSeconds()
+                                        pinError = if (cooldown > 0L) {
+                                            "Too many failed attempts. Wait ${cooldown}s before retrying."
+                                        } else {
+                                            "Incorrect PIN. Encryption key could not be derived."
+                                        }
                                     }
                                 }
                             },

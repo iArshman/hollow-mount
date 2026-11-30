@@ -111,8 +111,7 @@ abstract class IsoVaultDatabase : RoomDatabase() {
                     "isovault_database"
                 )
                     .addMigrations(MIGRATION_8_9, MIGRATION_9_10)
-                    .fallbackToDestructiveMigration(dropAllTables = true)
-                    .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
+                    .fallbackToDestructiveMigrationFrom(dropAllTables = true, 1, 2, 3, 4, 5, 6, 7)
                     .build()
                 INSTANCE = instance
                 instance

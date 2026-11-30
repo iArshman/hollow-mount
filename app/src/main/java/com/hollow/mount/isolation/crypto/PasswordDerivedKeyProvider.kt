@@ -20,7 +20,7 @@ import javax.crypto.spec.SecretKeySpec
  * 2. Without the user's PIN, no attacker, root process, or forensic tool can decrypt the files.
  */
 class PasswordDerivedKeyProvider(
-    private val passwordChars: CharArray,
+    passwordChars: CharArray,
     saltBytes: ByteArray
 ) : MasterKeyProvider {
 
@@ -28,10 +28,18 @@ class PasswordDerivedKeyProvider(
     private val secretKey: SecretKey
 
     init {
-        val spec = PBEKeySpec(passwordChars, salt, PBKDF2_ITERATIONS, KEY_LENGTH_BITS)
-        val factory = SecretKeyFactory.getInstance(PBKDF2_ALGORITHM)
-        val derivedBytes = factory.generateSecret(spec).encoded
-        secretKey = SecretKeySpec(derivedBytes, "AES")
+        val localChars = passwordChars.copyOf()
+        val spec = PBEKeySpec(localChars, salt, PBKDF2_ITERATIONS, KEY_LENGTH_BITS)
+        var derivedBytes: ByteArray? = null
+        try {
+            val factory = SecretKeyFactory.getInstance(PBKDF2_ALGORITHM)
+            derivedBytes = factory.generateSecret(spec).encoded
+            secretKey = SecretKeySpec(derivedBytes, "AES")
+        } finally {
+            localChars.fill('\u0000')
+            spec.clearPassword()
+            derivedBytes?.fill(0)
+        }
     }
 
     companion object {
@@ -39,6 +47,9 @@ class PasswordDerivedKeyProvider(
         const val PBKDF2_ITERATIONS = 100_000
         const val KEY_LENGTH_BITS = 256
         const val SALT_LENGTH_BYTES = 16
+        const val MIN_PIN_LENGTH = 4
+        private const val FREE_ATTEMPTS_BEFORE_BACKOFF = 5
+        private const val BASE_BACKOFF_MS = 30_000L
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_LENGTH = 12
         private const val TAG_BITS = 128
@@ -53,11 +64,45 @@ class PasswordDerivedKeyProvider(
         private const val KEY_APP_LOCK_VERIFIER_HEX = "app_lock_pin_verifier"
         private const val APP_LOCK_VERIFIER_MAGIC = "HOLLOW_APP_LOCK_VERIFIED_V1"
 
+        private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
+        private const val KEY_LOCKOUT_UNTIL_MS = "lockout_until_ms"
+
         @Volatile
         private var appSessionUnlocked: Boolean = false
 
         fun generateRandomSalt(): ByteArray {
             return ByteArray(SALT_LENGTH_BYTES).also { SecureRandom().nextBytes(it) }
+        }
+
+        fun getRemainingCooldownSeconds(context: Context, isAppLock: Boolean): Long {
+            val prefName = if (isAppLock) PREFS_APP_LOCK_AUTH else PREFS_VAULT_AUTH
+            val prefs = context.getSharedPreferences(prefName, Context.MODE_PRIVATE)
+            val untilMs = prefs.getLong(KEY_LOCKOUT_UNTIL_MS, 0L)
+            val remainingMs = untilMs - System.currentTimeMillis()
+            if (remainingMs <= 0L) return 0L
+            return ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
+        }
+
+        private fun recordFailedAttempt(context: Context, prefName: String) {
+            val prefs = context.getSharedPreferences(prefName, Context.MODE_PRIVATE)
+            val nextAttempts = prefs.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
+            val editor = prefs.edit().putInt(KEY_FAILED_ATTEMPTS, nextAttempts)
+            if (nextAttempts >= FREE_ATTEMPTS_BEFORE_BACKOFF) {
+                val shift = (nextAttempts - FREE_ATTEMPTS_BEFORE_BACKOFF).coerceIn(0, 4)
+                val backoffMs = BASE_BACKOFF_MS shl shift
+                editor.putLong(KEY_LOCKOUT_UNTIL_MS, System.currentTimeMillis() + backoffMs)
+            }
+            editor.commit()
+        }
+
+        private fun resetFailedAttempts(context: Context, prefName: String) {
+            val prefs = context.getSharedPreferences(prefName, Context.MODE_PRIVATE)
+            if (prefs.contains(KEY_FAILED_ATTEMPTS) || prefs.contains(KEY_LOCKOUT_UNTIL_MS)) {
+                prefs.edit()
+                    .remove(KEY_FAILED_ATTEMPTS)
+                    .remove(KEY_LOCKOUT_UNTIL_MS)
+                    .commit()
+            }
         }
 
         // =====================================================================
@@ -85,13 +130,23 @@ class PasswordDerivedKeyProvider(
          * Completely independent from the App Lock PIN.
          */
         fun setPin(context: Context, pin: String) {
+            require(pin.length >= MIN_PIN_LENGTH) {
+                "Vault PIN / Password must be at least $MIN_PIN_LENGTH characters"
+            }
             val salt = getOrCreateSalt(context)
-            val provider = PasswordDerivedKeyProvider(pin.toCharArray(), salt)
-            val verifierCiphertext = provider.wrap(VERIFIER_MAGIC.toByteArray(Charsets.UTF_8))
-            context.getSharedPreferences(PREFS_VAULT_AUTH, Context.MODE_PRIVATE).edit()
-                .putString(KEY_VERIFIER_HEX, bytesToHex(verifierCiphertext))
-                .commit()
-            AesVaultCipher.setKeyProvider(provider)
+            val chars = pin.toCharArray()
+            try {
+                val provider = PasswordDerivedKeyProvider(chars, salt)
+                val verifierCiphertext = provider.wrap(VERIFIER_MAGIC.toByteArray(Charsets.UTF_8))
+                context.getSharedPreferences(PREFS_VAULT_AUTH, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_VERIFIER_HEX, bytesToHex(verifierCiphertext))
+                    .remove(KEY_FAILED_ATTEMPTS)
+                    .remove(KEY_LOCKOUT_UNTIL_MS)
+                    .commit()
+                AesVaultCipher.setKeyProvider(provider)
+            } finally {
+                chars.fill('\u0000')
+            }
         }
 
         /**
@@ -99,29 +154,42 @@ class PasswordDerivedKeyProvider(
          * Returns true and activates the AES-256 key provider if valid, or false if incorrect.
          */
         fun verifyAndUnlock(context: Context, pin: String): Boolean {
+            if (getRemainingCooldownSeconds(context, isAppLock = false) > 0L) {
+                return false
+            }
             val prefs = context.getSharedPreferences(PREFS_VAULT_AUTH, Context.MODE_PRIVATE)
             val saltHex = prefs.getString(KEY_SALT_HEX, null) ?: return false
             val verifierHex = prefs.getString(KEY_VERIFIER_HEX, null) ?: return false
 
             val salt = hexToBytes(saltHex)
             val verifierCiphertext = hexToBytes(verifierHex)
+            val chars = pin.toCharArray()
 
             return try {
-                val provider = PasswordDerivedKeyProvider(pin.toCharArray(), salt)
+                val provider = PasswordDerivedKeyProvider(chars, salt)
                 val decrypted = provider.unwrap(verifierCiphertext)
                 val matches = VERIFIER_MAGIC == String(decrypted, Charsets.UTF_8)
+                decrypted.fill(0)
                 if (matches) {
+                    resetFailedAttempts(context, PREFS_VAULT_AUTH)
                     AesVaultCipher.setKeyProvider(provider)
+                } else {
+                    recordFailedAttempt(context, PREFS_VAULT_AUTH)
                 }
                 matches
             } catch (_: Throwable) {
+                recordFailedAttempt(context, PREFS_VAULT_AUTH)
                 false
+            } finally {
+                chars.fill('\u0000')
             }
         }
 
         fun clearPin(context: Context) {
             context.getSharedPreferences(PREFS_VAULT_AUTH, Context.MODE_PRIVATE).edit()
                 .remove(KEY_VERIFIER_HEX)
+                .remove(KEY_FAILED_ATTEMPTS)
+                .remove(KEY_LOCKOUT_UNTIL_MS)
                 .commit()
             AesVaultCipher.setKeyProvider(null)
         }
@@ -159,13 +227,23 @@ class PasswordDerivedKeyProvider(
          * Does NOT modify or unlock the Safe Folder Encryption key.
          */
         fun setAppLockPin(context: Context, pin: String) {
+            require(pin.length >= MIN_PIN_LENGTH) {
+                "App Lock PIN / Password must be at least $MIN_PIN_LENGTH characters"
+            }
             val salt = getOrCreateAppLockSalt(context)
-            val provider = PasswordDerivedKeyProvider(pin.toCharArray(), salt)
-            val verifierCiphertext = provider.wrap(APP_LOCK_VERIFIER_MAGIC.toByteArray(Charsets.UTF_8))
-            context.getSharedPreferences(PREFS_APP_LOCK_AUTH, Context.MODE_PRIVATE).edit()
-                .putString(KEY_APP_LOCK_VERIFIER_HEX, bytesToHex(verifierCiphertext))
-                .commit()
-            appSessionUnlocked = true
+            val chars = pin.toCharArray()
+            try {
+                val provider = PasswordDerivedKeyProvider(chars, salt)
+                val verifierCiphertext = provider.wrap(APP_LOCK_VERIFIER_MAGIC.toByteArray(Charsets.UTF_8))
+                context.getSharedPreferences(PREFS_APP_LOCK_AUTH, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_APP_LOCK_VERIFIER_HEX, bytesToHex(verifierCiphertext))
+                    .remove(KEY_FAILED_ATTEMPTS)
+                    .remove(KEY_LOCKOUT_UNTIL_MS)
+                    .commit()
+                appSessionUnlocked = true
+            } finally {
+                chars.fill('\u0000')
+            }
         }
 
         /**
@@ -173,23 +251,34 @@ class PasswordDerivedKeyProvider(
          * Does NOT touch Safe Folder encryption keys.
          */
         fun verifyAndUnlockApp(context: Context, pin: String): Boolean {
+            if (getRemainingCooldownSeconds(context, isAppLock = true) > 0L) {
+                return false
+            }
             val prefs = context.getSharedPreferences(PREFS_APP_LOCK_AUTH, Context.MODE_PRIVATE)
             val saltHex = prefs.getString(KEY_APP_LOCK_SALT_HEX, null) ?: return false
             val verifierHex = prefs.getString(KEY_APP_LOCK_VERIFIER_HEX, null) ?: return false
 
             val salt = hexToBytes(saltHex)
             val verifierCiphertext = hexToBytes(verifierHex)
+            val chars = pin.toCharArray()
 
             return try {
-                val provider = PasswordDerivedKeyProvider(pin.toCharArray(), salt)
+                val provider = PasswordDerivedKeyProvider(chars, salt)
                 val decrypted = provider.unwrap(verifierCiphertext)
                 val matches = APP_LOCK_VERIFIER_MAGIC == String(decrypted, Charsets.UTF_8)
+                decrypted.fill(0)
                 if (matches) {
+                    resetFailedAttempts(context, PREFS_APP_LOCK_AUTH)
                     appSessionUnlocked = true
+                } else {
+                    recordFailedAttempt(context, PREFS_APP_LOCK_AUTH)
                 }
                 matches
             } catch (_: Throwable) {
+                recordFailedAttempt(context, PREFS_APP_LOCK_AUTH)
                 false
+            } finally {
+                chars.fill('\u0000')
             }
         }
 
@@ -197,6 +286,8 @@ class PasswordDerivedKeyProvider(
             context.getSharedPreferences(PREFS_APP_LOCK_AUTH, Context.MODE_PRIVATE).edit()
                 .remove(KEY_APP_LOCK_VERIFIER_HEX)
                 .remove(KEY_APP_LOCK_SALT_HEX)
+                .remove(KEY_FAILED_ATTEMPTS)
+                .remove(KEY_LOCKOUT_UNTIL_MS)
                 .commit()
             appSessionUnlocked = false
         }

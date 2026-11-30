@@ -202,7 +202,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 mode = com.hollow.mount.isolation.model.IsolationMode.SHARED_WORKSPACE
             )
             var canUseCanonical = try {
-                if (!canonicalDrive.exists()) canonicalDrive.mkdirs()
+                if (!canonicalDrive.exists()) IsolationRuleManager.mkdirsInVault(canonicalDrive)
                 IsolationRuleManager.makeWorldAccessibleInVault(canonicalDrive)
                 canonicalDrive.exists() && (canonicalDrive.canWrite() || canonicalDrive.canRead())
             } catch (_: Throwable) {
@@ -212,7 +212,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             if (!canUseCanonical && File("/data/local").exists()) {
                 try {
                     com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(null)
-                    if (!canonicalDrive.exists()) canonicalDrive.mkdirs()
+                    if (!canonicalDrive.exists()) IsolationRuleManager.mkdirsInVault(canonicalDrive)
                     IsolationRuleManager.makeWorldAccessibleInVault(canonicalDrive)
                     canUseCanonical = canonicalDrive.exists()
                 } catch (_: Throwable) {}
@@ -235,7 +235,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             IsolationRuleManager.getActiveBaseFolderName(context)
             val canonicalAppDrive = IsolationRuleManager.getCanonicalDriveRoot(packageName, IsolationMode.SANDBOX_REDIRECT)
             var canUseCanonical = try {
-                if (!canonicalAppDrive.exists()) canonicalAppDrive.mkdirs()
+                if (!canonicalAppDrive.exists()) IsolationRuleManager.mkdirsInVault(canonicalAppDrive)
                 IsolationRuleManager.makeWorldAccessibleInVault(canonicalAppDrive)
                 canonicalAppDrive.exists() && (canonicalAppDrive.canWrite() || canonicalAppDrive.canRead())
             } catch (_: Throwable) {
@@ -245,7 +245,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             if (!canUseCanonical && File("/data/local").exists()) {
                 try {
                     com.hollow.mount.isolation.mount.RootStorageShield.ensureMountedBlocking(packageName)
-                    if (!canonicalAppDrive.exists()) canonicalAppDrive.mkdirs()
+                    if (!canonicalAppDrive.exists()) IsolationRuleManager.mkdirsInVault(canonicalAppDrive)
                     IsolationRuleManager.makeWorldAccessibleInVault(canonicalAppDrive)
                     canUseCanonical = canonicalAppDrive.exists()
                 } catch (_: Throwable) {}
@@ -980,7 +980,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) {
             val target = File(path)
             if (!target.exists()) {
-                try { target.mkdirs() } catch (_: Throwable) {}
+                try { IsolationRuleManager.mkdirsInVault(target) } catch (_: Throwable) {}
             }
             if (!target.exists() || !target.isDirectory) {
                 _notice.value = "Folder is not accessible."
@@ -1231,7 +1231,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                     if (!currentDir.exists()) {
                         try {
-                            currentDir.mkdirs()
+                            IsolationRuleManager.mkdirsInVault(currentDir)
                             IsolationRuleManager.makeWorldAccessibleInVault(currentDir)
                         } catch (_: Throwable) {}
                     }
@@ -1244,7 +1244,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(currentDir)
                             if (!currentDir.exists()) {
                                 try {
-                                    currentDir.mkdirs()
+                                    IsolationRuleManager.mkdirsInVault(currentDir)
                                     IsolationRuleManager.makeWorldAccessibleInVault(currentDir)
                                 } catch (_: Throwable) {}
                             }
@@ -1638,7 +1638,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 _notice.value = "A folder or file named '$clean' already exists."
                 return@launch
             }
-            if (target.mkdirs()) {
+            val created = if (IsolationRuleManager.isVaultPath(target.absolutePath)) {
+                IsolationRuleManager.mkdirsInVault(target)
+            } else {
+                target.mkdirs()
+            }
+            if (created) {
                 IsolationRuleManager.makeWorldAccessibleInVault(target)
                 if (IsolationRuleManager.isVaultPath(target.absolutePath)) {
                     com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(target)
@@ -1656,7 +1661,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             .let { if (it.isBlank()) "untitled.txt" else if (!it.contains('.')) "$it.txt" else it }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val parentDir = File(_uiState.value.currentPath).apply { mkdirs() }
+                val parentDir = File(_uiState.value.currentPath).also { IsolationRuleManager.mkdirsInVault(it) }
                 val target = uniqueDestination(parentDir, clean)
                 target.writeText(content, Charsets.UTF_8)
                 IsolationRuleManager.makeWorldAccessibleInVault(target)
@@ -1828,7 +1833,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
             }
-            val baseDestDir = if (fromBrowseHome) hollowRoot else File(_uiState.value.currentPath).apply { mkdirs() }
+            val baseDestDir = if (fromBrowseHome) hollowRoot else File(_uiState.value.currentPath).also { IsolationRuleManager.mkdirsInVault(it) }
             IsolationRuleManager.makeWorldAccessibleInVault(baseDestDir)
             var count = 0
             var lastFolderUsed: File = baseDestDir
@@ -1846,7 +1851,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             tempCategory == FileCategory.AUDIO || declaredMime?.startsWith("audio/") == true -> "Music"
                             else -> "Download"
                         }
-                        File(hollowRoot, subName).apply { mkdirs() }
+                        File(hollowRoot, subName).also { IsolationRuleManager.mkdirsInVault(it) }
                     } else {
                         baseDestDir
                     }
@@ -1919,8 +1924,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 } ?: treeDocId.substringAfterLast(':').substringAfterLast('/').ifBlank { "Imported_Folder" }
 
                 val cleanFolderName = rawFolderName.replace("/", "_").ifBlank { "Imported_Folder" }
-                val currentDir = if (fromBrowseHome) hollowRoot else File(_uiState.value.currentPath).apply { mkdirs() }
-                val targetRootDir = uniqueDestination(currentDir, cleanFolderName).apply { mkdirs() }
+                val currentDir = if (fromBrowseHome) hollowRoot else File(_uiState.value.currentPath).also { IsolationRuleManager.mkdirsInVault(it) }
+                val targetRootDir = uniqueDestination(currentDir, cleanFolderName).also { IsolationRuleManager.mkdirsInVault(it) }
                 IsolationRuleManager.makeWorldAccessibleInVault(targetRootDir)
 
                 var copiedFiles = 0
@@ -1948,7 +1953,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             val mimeType = if (mimeIdx >= 0) cursor.getString(mimeIdx) else ""
 
                             if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
-                                val subDir = File(destFolder, rawChildName).apply { mkdirs() }
+                                val subDir = File(destFolder, rawChildName).also { IsolationRuleManager.mkdirsInVault(it) }
                                 IsolationRuleManager.makeWorldAccessibleInVault(subDir)
                                 createdDirs++
                                 copyTreeRecursive(childDocId, subDir, depth + 1)

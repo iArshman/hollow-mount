@@ -36,7 +36,7 @@ class VaultViewModel(
     val operationProgress: StateFlow<Float?> = _operationProgress.asStateFlow()
 
     private val _isUnlocked = MutableStateFlow(
-        !com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isPinConfigured(vaultRepository.context) ||
+        com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isPinConfigured(vaultRepository.context) &&
             com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isUnlocked()
     )
     val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
@@ -63,6 +63,12 @@ class VaultViewModel(
 
     val allInstalledApps: StateFlow<List<InstalledAppInfo>> = configRepository.allInstalledApps
 
+    fun remainingCooldownSeconds(): Long =
+        com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.getRemainingCooldownSeconds(
+            vaultRepository.context,
+            isAppLock = false
+        )
+
     fun unlockWithPin(pin: String): Boolean {
         val success = com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.verifyAndUnlock(vaultRepository.context, pin)
         if (success) {
@@ -72,6 +78,10 @@ class VaultViewModel(
     }
 
     fun setupNewPin(pin: String) {
+        if (pin.length < com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.MIN_PIN_LENGTH) {
+            settingsRepository.postStatusMessage("PIN / Password must be at least ${com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.MIN_PIN_LENGTH} characters.")
+            return
+        }
         com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setPin(vaultRepository.context, pin)
         _isPinSetup.value = true
         _isUnlocked.value = true

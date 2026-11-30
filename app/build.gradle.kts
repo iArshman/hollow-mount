@@ -12,8 +12,8 @@ android {
     applicationId = "com.hollow.mount"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "3.0.0"
+    versionCode = 5
+    versionName = "3.0.1"
 
   }
 
@@ -42,9 +42,8 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      isMinifyEnabled = true
-      isShrinkResources = true
-      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      isMinifyEnabled = false
+      isShrinkResources = false
       signingConfig = signingConfigs.getByName("debugConfig")
     }
   }

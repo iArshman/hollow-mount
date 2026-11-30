@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -80,8 +81,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -214,7 +218,7 @@ fun AppsScreen(
                                 onClick = { viewModel.setFilter(AppListFilter.USER_APPS) },
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
                                 modifier = Modifier
-                                    .height(38.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("btn_add_apps_search_row")
                             ) {
                                 Icon(
@@ -280,7 +284,7 @@ fun AppsScreen(
                             },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
                             modifier = Modifier
-                                .height(38.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("btn_done_isolate_select")
                         ) {
                             Icon(
@@ -484,17 +488,26 @@ private fun DashboardDriveLockStorageCard(
     val isEnvironmentReady = hasRoot && isLsposedActive
 
     // Live storage calculation for Hollow_Drive / dm-crypt container
-    val driveUsedBytes = remember(vaultState) {
-        if (hasVault) {
+    val driveUsedBytes by produceState(
+        initialValue = if (hasVault) {
+            if (isMounted) vaultState?.vaultFilesUsedBytes ?: 0L else vaultState?.physicalUsedBytes ?: 0L
+        } else 0L,
+        vaultState,
+        hasVault,
+        isMounted
+    ) {
+        value = if (hasVault) {
             if (isMounted) vaultState?.vaultFilesUsedBytes ?: 0L else vaultState?.physicalUsedBytes ?: 0L
         } else {
-            try {
-                val baseDir = File(com.hollow.mount.isolation.model.IsolationRuleManager.CANONICAL_BASE_PATH)
-                if (baseDir.exists()) {
-                    baseDir.walkTopDown().maxDepth(6).filter { it.isFile }.sumOf { it.length() }
-                } else 0L
-            } catch (_: Throwable) {
-                0L
+            withContext(Dispatchers.IO) {
+                try {
+                    val baseDir = File(com.hollow.mount.isolation.model.IsolationRuleManager.CANONICAL_BASE_PATH)
+                    if (baseDir.exists()) {
+                        baseDir.walkTopDown().maxDepth(6).filter { it.isFile }.sumOf { it.length() }
+                    } else 0L
+                } catch (_: Throwable) {
+                    0L
+                }
             }
         }
     }
@@ -1418,8 +1431,10 @@ private fun SharedFoldersBrowserDialog(
 ) {
     val scheme = MaterialTheme.colorScheme
     var currentRelPath by remember { mutableStateOf("") }
-    val foldersInCurrentDir = remember(currentRelPath) {
-        listPhoneFoldersAtRelativePath(currentRelPath)
+    val foldersInCurrentDir by produceState<List<String>>(initialValue = emptyList(), currentRelPath) {
+        value = withContext(Dispatchers.IO) {
+            listPhoneFoldersAtRelativePath(currentRelPath)
+        }
     }
 
     AlertDialog(
@@ -1469,7 +1484,7 @@ private fun SharedFoldersBrowserDialog(
                                     ""
                                 }
                             },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,

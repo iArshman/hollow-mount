@@ -19,3 +19,4 @@ debug.keystore
 *.jks
 *.keystore
 *.keystore.base64
+AGENT_CONTEXT.md

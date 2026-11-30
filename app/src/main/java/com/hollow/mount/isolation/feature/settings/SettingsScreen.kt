@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -57,6 +58,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -144,6 +147,7 @@ fun SettingsScreen(
         mutableStateOf(com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isPinConfigured(context))
     }
     var folderNameInput by remember(settings.customDriveName) { mutableStateOf(settings.customDriveName) }
+    var folderNameError by remember { mutableStateOf<String?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
 
@@ -341,15 +345,28 @@ fun SettingsScreen(
                                     )
                                     OutlinedTextField(
                                         value = folderNameInput,
-                                        onValueChange = { folderNameInput = it },
+                                        onValueChange = {
+                                            folderNameInput = it
+                                            folderNameError = null
+                                        },
                                         label = { Text("Folder name (e.g. .HollowMount)", fontFamily = JakartaFontFamily) },
                                         singleLine = true,
+                                        isError = folderNameError != null,
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(top = 10.dp)
                                             .testTag("input_hollow_folder_name")
                                     )
+                                    folderNameError?.let { err ->
+                                        Text(
+                                            text = err,
+                                            fontSize = 12.sp,
+                                            color = scheme.error,
+                                            fontFamily = JakartaFontFamily,
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -358,6 +375,7 @@ fun SettingsScreen(
                                         M3EButton(
                                             onClick = {
                                                 folderNameInput = ".HollowMount"
+                                                folderNameError = null
                                                 viewModel.renameHollowMountFolder(".HollowMount")
                                             },
                                             containerColor = scheme.surfaceContainerHigh,
@@ -368,8 +386,14 @@ fun SettingsScreen(
                                         }
                                         M3EButton(
                                             onClick = {
-                                                if (folderNameInput.isNotBlank()) {
-                                                    viewModel.renameHollowMountFolder(folderNameInput)
+                                                val trimmed = folderNameInput.trim()
+                                                if (trimmed.isEmpty() || trimmed == "." || trimmed == ".." ||
+                                                    '/' in trimmed || '\\' in trimmed || '\u0000' in trimmed
+                                                ) {
+                                                    folderNameError = "Use a single folder name without slashes or dots."
+                                                } else {
+                                                    folderNameError = null
+                                                    viewModel.renameHollowMountFolder(trimmed)
                                                 }
                                             },
                                             modifier = Modifier
@@ -729,11 +753,16 @@ fun SettingsScreen(
     }
 
     if (showPinDialog) {
+        var pinDialogError by remember { mutableStateOf<String?>(null) }
+        var showAppLockText by remember { mutableStateOf(false) }
+        var showEncPinText by remember { mutableStateOf(false) }
+
         AlertDialog(
             onDismissRequest = {
                 showPinDialog = false
                 appLockPinInput = ""
                 encryptionPinInput = ""
+                pinDialogError = null
             },
             shape = RoundedCornerShape(24.dp),
             containerColor = scheme.surface,
@@ -753,7 +782,18 @@ fun SettingsScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
+                    if (pinDialogError != null) {
+                        Text(
+                            text = pinDialogError!!,
+                            fontSize = 12.5.sp,
+                            color = scheme.error,
+                            fontFamily = JakartaFontFamily
+                        )
+                    }
                     // Section 1: App Lock PIN
                     Text(
                         text = "1. App Lock PIN (Hollow Mount Startup)",
@@ -763,16 +803,29 @@ fun SettingsScreen(
                         fontFamily = JakartaFontFamily
                     )
                     Text(
-                        text = "Locks opening the Hollow Mount app. Separate from Safe Folder encryption.",
+                        text = "Locks opening the Hollow Mount app. Minimum 4 characters.",
                         fontSize = 12.5.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
                     OutlinedTextField(
                         value = appLockPinInput,
-                        onValueChange = { appLockPinInput = it },
+                        onValueChange = {
+                            appLockPinInput = it
+                            pinDialogError = null
+                        },
                         label = { Text("App Lock PIN / Password", fontFamily = JakartaFontFamily) },
                         singleLine = true,
+                        visualTransformation = if (showAppLockText) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showAppLockText = !showAppLockText }) {
+                                Icon(
+                                    imageVector = Icons.Default.Visibility,
+                                    contentDescription = if (showAppLockText) "Hide App Lock PIN" else "Show App Lock PIN",
+                                    tint = if (showAppLockText) scheme.primary else scheme.onSurfaceVariant
+                                )
+                            }
+                        },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().testTag("input_app_lock_pin")
                     )
@@ -786,6 +839,7 @@ fun SettingsScreen(
                                     com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.clearAppLockPin(context)
                                     isAppLockConfigured = false
                                     appLockPinInput = ""
+                                    pinDialogError = null
                                     viewModel.postStatusMessage("App Lock PIN removed")
                                 },
                                 shape = RoundedCornerShape(50),
@@ -796,10 +850,13 @@ fun SettingsScreen(
                         }
                         Button(
                             onClick = {
-                                if (appLockPinInput.isNotBlank()) {
+                                if (appLockPinInput.length < com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.MIN_PIN_LENGTH) {
+                                    pinDialogError = "App Lock PIN / Password must be at least 4 characters."
+                                } else {
                                     com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setAppLockPin(context, appLockPinInput)
                                     isAppLockConfigured = true
                                     appLockPinInput = ""
+                                    pinDialogError = null
                                     viewModel.postStatusMessage("App Lock PIN saved")
                                 }
                             },
@@ -821,16 +878,29 @@ fun SettingsScreen(
                         fontFamily = JakartaFontFamily
                     )
                     Text(
-                        text = "Derives the AES-256-GCM master key (PBKDF2-SHA256) exclusively for Safe Folder files.",
+                        text = "Derives the AES-256-GCM master key (PBKDF2-SHA256) exclusively for Safe Folder files. Minimum 4 characters.",
                         fontSize = 12.5.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
                     OutlinedTextField(
                         value = encryptionPinInput,
-                        onValueChange = { encryptionPinInput = it },
+                        onValueChange = {
+                            encryptionPinInput = it
+                            pinDialogError = null
+                        },
                         label = { Text("Encryption PIN / Password", fontFamily = JakartaFontFamily) },
                         singleLine = true,
+                        visualTransformation = if (showEncPinText) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showEncPinText = !showEncPinText }) {
+                                Icon(
+                                    imageVector = Icons.Default.Visibility,
+                                    contentDescription = if (showEncPinText) "Hide Encryption PIN" else "Show Encryption PIN",
+                                    tint = if (showEncPinText) scheme.primary else scheme.onSurfaceVariant
+                                )
+                            }
+                        },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().testTag("input_pin_password")
                     )
@@ -844,6 +914,7 @@ fun SettingsScreen(
                                     com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.clearPin(context)
                                     isEncryptionPinConfigured = false
                                     encryptionPinInput = ""
+                                    pinDialogError = null
                                     viewModel.postStatusMessage("Encryption PIN reset")
                                 },
                                 shape = RoundedCornerShape(50),
@@ -854,10 +925,13 @@ fun SettingsScreen(
                         }
                         Button(
                             onClick = {
-                                if (encryptionPinInput.isNotBlank()) {
+                                if (encryptionPinInput.length < com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.MIN_PIN_LENGTH) {
+                                    pinDialogError = "Encryption PIN / Password must be at least 4 characters."
+                                } else {
                                     com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setPin(context, encryptionPinInput)
                                     isEncryptionPinConfigured = true
                                     encryptionPinInput = ""
+                                    pinDialogError = null
                                     viewModel.postStatusMessage("Safe Folder Encryption PIN saved")
                                 }
                             },
@@ -875,6 +949,7 @@ fun SettingsScreen(
                         showPinDialog = false
                         appLockPinInput = ""
                         encryptionPinInput = ""
+                        pinDialogError = null
                     }
                 ) {
                     Text("Done", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)

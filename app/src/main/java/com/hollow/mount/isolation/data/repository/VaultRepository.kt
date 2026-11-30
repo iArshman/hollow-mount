@@ -181,7 +181,9 @@ class VaultRepository(
         onProgress: ((progress: Float) -> Unit)? = null
     ): HollowResult<String> =
         runHollowCatching("VaultRepository") {
-            val workspaceExports = File(FileManagerViewModel.resolveHollowDriveRoot(context), "Decrypted").apply { mkdirs() }
+            val workspaceExports = File(FileManagerViewModel.resolveHollowDriveRoot(context), "Decrypted").also {
+                com.hollow.mount.isolation.model.IsolationRuleManager.mkdirsInVault(it)
+            }
             val cleanName = item.relativePath.substringAfterLast('/').ifBlank { "decrypted_${item.id}" }
             val dest = File(workspaceExports, cleanName)
             val totalBytes = item.originalSizeBytes

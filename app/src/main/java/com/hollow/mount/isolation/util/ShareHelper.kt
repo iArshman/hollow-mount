@@ -11,6 +11,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.UUID
 
 object ShareHelper {
 
@@ -45,14 +46,26 @@ object ShareHelper {
         }
     }
 
+    private fun pruneOldSharedTemp(shareRoot: File) {
+        val cutoff = System.currentTimeMillis() - 60L * 60L * 1000L
+        shareRoot.listFiles()?.forEach { child ->
+            if (child.lastModified() < cutoff) {
+                child.deleteRecursively()
+            }
+        }
+    }
+
     private fun getShareableUri(context: Context, file: File): Uri {
         val authority = "${context.packageName}$AUTHORITY_SUFFIX"
         return try {
             FileProvider.getUriForFile(context, authority, file)
         } catch (_: IllegalArgumentException) {
-            // Fallback for paths outside configured FileProvider roots: stage into cacheDir
-            val shareCacheDir = File(context.cacheDir, "shared_temp").apply { mkdirs() }
-            val staged = File(shareCacheDir, file.name)
+            // Fallback for paths outside configured FileProvider roots: stage into an isolated UUID subdir
+            val shareRoot = File(context.cacheDir, "shared_temp").apply { mkdirs() }
+            pruneOldSharedTemp(shareRoot)
+            val sessionDir = File(shareRoot, UUID.randomUUID().toString()).apply { mkdirs() }
+            val safeName = File(file.name).name.ifBlank { "shared_file" }
+            val staged = File(sessionDir, safeName)
             FileInputStream(file).use { input ->
                 FileOutputStream(staged).use { output ->
                     input.copyTo(output)

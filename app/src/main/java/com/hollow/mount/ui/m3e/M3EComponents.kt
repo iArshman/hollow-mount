@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -270,31 +271,38 @@ fun M3ETonalIconButton(
         label = "m3e_icon_btn_scale"
     )
     val shape = RoundedCornerShape(corner)
+    val touchSize = maxOf(size, 48.dp)
 
-    Surface(
-        color = containerColor,
-        contentColor = contentColor,
-        shape = shape,
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(size)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(shape)
+            .defaultMinSize(minWidth = touchSize, minHeight = touchSize)
+            .clip(CircleShape)
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(),
+                indication = ripple(bounded = false, radius = touchSize / 2),
                 onClick = onClick
             )
     ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = contentColor,
-                modifier = Modifier.size(iconSize)
-            )
+        Surface(
+            color = containerColor,
+            contentColor = contentColor,
+            shape = shape,
+            modifier = Modifier
+                .size(size)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = contentColor,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
         }
     }
 }
@@ -370,7 +378,7 @@ fun <T> M3EConnectedButtonGroup(
                 shape = shape,
                 modifier = Modifier
                     .weight(if (isSelected) baseWeight * 1.06f else baseWeight)
-                    .height(40.dp)
+                    .height(48.dp)
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
@@ -469,17 +477,24 @@ fun M3ESearchBar(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(scheme.surfaceContainerHighest)
                         .clickable { onValueChange("") }
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Clear",
-                        tint = scheme.onSurface,
-                        modifier = Modifier.size(15.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(scheme.surfaceContainerHighest)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear",
+                            tint = scheme.onSurface,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
             }
         }
@@ -821,7 +836,7 @@ fun <T> M3EFloatingExpandableNavBar(
                     contentColor = pillFg,
                     shape = shape,
                     modifier = Modifier
-                        .height(46.dp)
+                        .height(48.dp)
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale

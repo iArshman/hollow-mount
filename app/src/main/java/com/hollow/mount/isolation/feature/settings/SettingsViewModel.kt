@@ -81,7 +81,14 @@ class SettingsViewModel(
                 settingsRepository.postStatusMessage("Lock or disable Encrypted Hollow Mount before renaming the mount folder.")
                 return@launch
             }
-            val applied = settingsRepository.renameHollowMountFolder(newName)
+            val trimmed = newName.trim()
+            if (trimmed.isEmpty() || trimmed == "." || trimmed == ".." ||
+                '/' in trimmed || '\\' in trimmed || '\u0000' in trimmed
+            ) {
+                settingsRepository.postStatusMessage("Invalid folder name: avoid blanks, slashes, '.' or '..'")
+                return@launch
+            }
+            val applied = settingsRepository.renameHollowMountFolder(trimmed)
             settingsRepository.postStatusMessage("Hollow Mount folder renamed to /data/local/$applied")
         }
     }

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
@@ -47,20 +48,26 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hollow.mount.isolation.feature.apps.AppsScreen
 import com.hollow.mount.isolation.feature.files.FilesScreen
@@ -122,6 +129,9 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
     }
     var unlockInput by remember { mutableStateOf("") }
     var unlockError by remember { mutableStateOf<String?>(null) }
+    var showUnlockPin by remember { mutableStateOf(false) }
+    var backgroundedAtMs by remember { mutableLongStateOf(0L) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var currentScreen by remember { mutableStateOf(NavDestination.APPS) }
     var initialSettingsSection by remember { mutableStateOf<String?>(null) }
@@ -134,9 +144,34 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
     var showVaultUnlockDialog by remember { mutableStateOf(false) }
     var showSetupGuide by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        viewModel.checkRoot()
-        com.hollow.mount.isolation.util.AppUpdater.checkInBackgroundAndNotify(context)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    backgroundedAtMs = System.currentTimeMillis()
+                }
+                Lifecycle.Event.ON_START -> {
+                    val elapsed = if (backgroundedAtMs > 0L) System.currentTimeMillis() - backgroundedAtMs else 0L
+                    backgroundedAtMs = 0L
+                    if (elapsed > 30_000L &&
+                        com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isAppLockConfigured(context)
+                    ) {
+                        com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.lockApp()
+                        isUnlocked = false
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(isUnlocked) {
+        if (isUnlocked) {
+            viewModel.checkRoot()
+            com.hollow.mount.isolation.util.AppUpdater.checkInBackgroundAndNotify(context)
+        }
     }
 
     LaunchedEffect(statusMessage) {
@@ -198,7 +233,16 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                             },
                             label = { Text("PIN / Password", fontSize = 13.5.sp, fontFamily = JakartaFontFamily) },
                             singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (showUnlockPin) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showUnlockPin = !showUnlockPin }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Visibility,
+                                        contentDescription = if (showUnlockPin) "Hide PIN" else "Show PIN",
+                                        tint = if (showUnlockPin) scheme.primary else scheme.onSurfaceVariant
+                                    )
+                                }
+                            },
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -221,7 +265,13 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                                     unlockInput = ""
                                     unlockError = null
                                 } else {
-                                    unlockError = "Incorrect App Lock PIN or password"
+                                    val rem = com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider
+                                        .getRemainingCooldownSeconds(context, isAppLock = true)
+                                    unlockError = if (rem > 0L) {
+                                        "Too many wrong attempts. Try again in ${rem}s."
+                                    } else {
+                                        "Incorrect App Lock PIN or password"
+                                    }
                                 }
                             },
                             modifier = Modifier
@@ -336,8 +386,8 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         },
                         icon = Icons.Default.Settings,
                         contentDescription = "Settings",
-                        size = 40.dp,
-                        iconSize = 19.dp,
+                        size = 48.dp,
+                        iconSize = 20.dp,
                         modifier = Modifier.testTag("btn_top_settings")
                     )
                 }

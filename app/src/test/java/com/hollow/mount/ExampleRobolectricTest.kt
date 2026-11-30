@@ -185,4 +185,155 @@ class ExampleRobolectricTest {
         assertFalse(com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.verifyAndUnlockApp(context, "9999"))
         assertTrue(com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.verifyAndUnlockApp(context, "1111"))
     }
+
+    @Test
+    fun `pin rejects fewer than 4 chars and triggers cooldown after 5 wrong attempts`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.clearPin(context)
+
+        var threwOnShortPin = false
+        try {
+            com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setPin(context, "123")
+        } catch (_: IllegalArgumentException) {
+            threwOnShortPin = true
+        }
+        assertTrue("PIN shorter than 4 characters must throw IllegalArgumentException", threwOnShortPin)
+
+        com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setPin(context, "2468")
+        assertEquals(0L, com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.getRemainingCooldownSeconds(context, isAppLock = false))
+
+        repeat(5) {
+            assertFalse(com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.verifyAndUnlock(context, "0000"))
+        }
+
+        val cooldownSec = com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.getRemainingCooldownSeconds(context, isAppLock = false)
+        assertTrue("Cooldown must activate after 5 failed attempts", cooldownSec > 0L)
+        assertFalse(
+            "Even the valid PIN must be blocked during active lockout",
+            com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.verifyAndUnlock(context, "2468")
+        )
+    }
+
+    @Test
+    fun `trash manager preserves corrupt index file instead of wiping it`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val indexFile = File(context.filesDir, "hollow_trash_index.json")
+        val corruptJson = "{not_valid_json_array"
+        indexFile.writeText(corruptJson)
+
+        try {
+            com.hollow.mount.isolation.feature.files.HollowTrashManager.init(context)
+            com.hollow.mount.isolation.feature.files.HollowTrashManager.reloadFromDisk()
+
+            assertTrue("Corrupt index file must remain intact on disk", indexFile.exists())
+            assertEquals("Corrupt index content must not be overwritten", corruptJson, indexFile.readText())
+            assertTrue("Loaded items should be empty while index is corrupt", com.hollow.mount.isolation.feature.files.HollowTrashManager.items.value.isEmpty())
+        } finally {
+            indexFile.delete()
+        }
+    }
+
+    @Test
+    fun `zip slip extraction via FileOperationExecutor ignores traversal and preserves valid files`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val baseDir = File(context.cacheDir, "zip_exec_test_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val zipFile = File(baseDir, "test.zip")
+            val outDir = File(baseDir, "target").apply { mkdirs() }
+            val evilTarget = File(baseDir, "target_sibling/evil.txt")
+
+            java.util.zip.ZipOutputStream(zipFile.outputStream()).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("../target_sibling/evil.txt"))
+                zos.write("bad".toByteArray())
+                zos.closeEntry()
+
+                zos.putNextEntry(java.util.zip.ZipEntry("nested/good.txt"))
+                zos.write("good".toByteArray())
+                zos.closeEntry()
+            }
+
+            val result = com.hollow.mount.isolation.feature.files.FileOperationExecutor.execute(
+                context = context,
+                task = com.hollow.mount.isolation.feature.files.FileOpTask.ExtractZip(
+                    zipPath = zipFile.absolutePath,
+                    destinationDir = outDir.absolutePath
+                ),
+                onProgress = {}
+            )
+
+            assertTrue(result.succeeded)
+            assertFalse("Sibling prefix Zip-Slip target must not be created", evilTarget.exists())
+            assertEquals("good", File(outDir, "nested/good.txt").readText())
+        } finally {
+            baseDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `image compressor preserves skipped originals and leaves no temp files on replace`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(context.cacheDir, "img_compress_test_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            // 1. Empty 0-byte file must be skipped safely without deletion
+            val emptyJpg = File(dir, "empty.jpg").apply { writeBytes(ByteArray(0)) }
+            val skipOutcome = com.hollow.mount.isolation.feature.files.HollowImageCompressor.compressFiles(
+                paths = listOf(emptyJpg.absolutePath),
+                config = com.hollow.mount.isolation.feature.files.ImageCompressConfig(
+                    format = com.hollow.mount.isolation.feature.files.ImageOutputFormat.WEBP,
+                    quality = 80,
+                    replaceOriginal = true
+                ),
+                onItemProgress = { _, _, _ -> }
+            )
+            assertEquals(0, skipOutcome.processed)
+            assertTrue("Empty file must not be deleted on skipped compression", emptyJpg.exists())
+
+            // 2. Animated WebP must be skipped without deletion even with replaceOriginal = true
+            val animWebp = File(dir, "anim.webp").apply {
+                val hdr = ByteArray(21)
+                "RIFF".toByteArray().copyInto(hdr, 0)
+                "WEBP".toByteArray().copyInto(hdr, 8)
+                "VP8X".toByteArray().copyInto(hdr, 12)
+                hdr[20] = 0x02
+                writeBytes(hdr)
+            }
+            val animOutcome = com.hollow.mount.isolation.feature.files.HollowImageCompressor.compressFiles(
+                paths = listOf(animWebp.absolutePath),
+                config = com.hollow.mount.isolation.feature.files.ImageCompressConfig(
+                    format = com.hollow.mount.isolation.feature.files.ImageOutputFormat.JPEG,
+                    quality = 80,
+                    replaceOriginal = true
+                ),
+                onItemProgress = { _, _, _ -> }
+            )
+            assertEquals(0, animOutcome.processed)
+            assertTrue("Animated WebP must remain intact", animWebp.exists())
+
+            // 3. Valid bitmap with replaceOriginal = true produces converted file & removes temp files
+            val validPng = File(dir, "sample.png")
+            val bmp = android.graphics.Bitmap.createBitmap(32, 32, android.graphics.Bitmap.Config.ARGB_8888)
+            validPng.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+
+            val okOutcome = com.hollow.mount.isolation.feature.files.HollowImageCompressor.compressFiles(
+                paths = listOf(validPng.absolutePath),
+                config = com.hollow.mount.isolation.feature.files.ImageCompressConfig(
+                    format = com.hollow.mount.isolation.feature.files.ImageOutputFormat.WEBP,
+                    quality = 80,
+                    replaceOriginal = true
+                ),
+                onItemProgress = { _, _, _ -> }
+            )
+            assertEquals(1, okOutcome.processed)
+            assertFalse("Original PNG should be replaced by new WebP", validPng.exists())
+            assertTrue("Converted WebP output must exist", File(dir, "sample.webp").exists())
+            assertTrue(
+                "Temporary .compress_* files must be cleaned up",
+                dir.listFiles()?.none { it.name.startsWith(".compress_") } == true
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
+

@@ -20,7 +20,12 @@ on:
         description: "Publish signed APK to public repository (iArshman/hollow-mount)"
         type: boolean
         required: false
-        default: true
+        default: false
+      prerelease:
+        description: "Mark private release as pre-release"
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   build:
@@ -70,10 +75,19 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           else
             VER="$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
-            TAG="v${VER:-3.0.0}"
+            TAG="v${VER:-3.0.1}"
+          fi
+          TITLE="${{ github.event.inputs.release_name }}"
+          if [ -z "$TITLE" ]; then
+            TITLE="Hollow Mount ${TAG}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
           echo "apk_name=HollowMount-${TAG}-release.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Run Unit & Robolectric Tests
+        run: |
+          gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build Signed Release APK (Tags & Dispatch)
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -103,15 +117,16 @@ jobs:
 
       - name: Attach Signed APK to Private Dev Release
         uses: ncipollo/release-action@v1
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         with:
           artifacts: "${{ steps.meta.outputs.apk_name }}"
           tag: ${{ steps.meta.outputs.tag }}
-          name: "Hollow Mount ${{ steps.meta.outputs.tag }}"
+          name: ${{ steps.meta.outputs.title }}
+          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
           allowUpdates: true
           omitBodyDuringUpdate: true
-          omitNameDuringUpdate: true
-          makeLatest: true
+          omitNameDuringUpdate: false
+          makeLatest: ${{ !(github.event_name == 'workflow_dispatch' && inputs.prerelease) }}
 
       - name: Publish Signed APK to Public Release Repo
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_public)
@@ -126,19 +141,16 @@ jobs:
         run: |
           python3 - << 'PYEOF'
           import json, os, sys, urllib.error, urllib.parse, urllib.request
-
           dev_token = os.environ["DEV_TOKEN"]
           pub_token = os.environ.get("PUB_TOKEN", "").strip()
           if not pub_token:
               print("PUBLIC_RELEASE_TOKEN secret is not set; skipping public release.")
               sys.exit(0)
-
           dev_repo = os.environ["DEV_REPO"]
           pub_repo = os.environ["PUB_REPO"]
           tag_name = os.environ["TAG_NAME"]
           apk_file = os.environ["APK_FILE"]
           input_name = os.environ.get("INPUT_NAME", "").strip()
-
           def req_json(method, url, token, payload=None):
               data = json.dumps(payload).encode() if payload is not None else None
               headers = {
@@ -154,7 +166,6 @@ jobs:
                       return resp.status, (json.loads(raw) if raw else {})
               except urllib.error.HTTPError as e:
                   return e.code, e.read().decode(errors="replace")
-
           rel_name = input_name or f"Hollow Mount {tag_name}"
           rel_body = ""
           st, dev_rel = req_json("GET", f"https://api.github.com/repos/{dev_repo}/releases/tags/{tag_name}", dev_token)
@@ -163,7 +174,6 @@ jobs:
                   rel_name = dev_rel["name"]
               if dev_rel.get("body"):
                   rel_body = dev_rel["body"]
-
           st, pub_rel = req_json("GET", f"https://api.github.com/repos/{pub_repo}/releases/tags/{tag_name}", pub_token)
           payload = {
               "tag_name": tag_name,
@@ -179,19 +189,15 @@ jobs:
           elif st == 200 and isinstance(pub_rel, dict):
               rel_id = pub_rel["id"]
               st, pub_rel = req_json("PATCH", f"https://api.github.com/repos/{pub_repo}/releases/{rel_id}", pub_token, payload)
-
           if st not in (200, 201) or not isinstance(pub_rel, dict):
               raise SystemExit(f"Failed to upsert public release ({st}): {pub_rel}")
-
           rel_id = pub_rel["id"]
           for asset in pub_rel.get("assets", []):
               if asset.get("name") == apk_file:
                   del_st, _ = req_json("DELETE", f"https://api.github.com/repos/{pub_repo}/releases/assets/{asset['id']}", pub_token)
                   print(f"Deleted previous asset {apk_file}: HTTP {del_st}")
-
           with open(apk_file, "rb") as f:
               apk_bytes = f.read()
-
           upload_url = f"https://uploads.github.com/repos/{pub_repo}/releases/{rel_id}/assets?name={urllib.parse.quote(apk_file)}"
           up_req = urllib.request.Request(
               upload_url,

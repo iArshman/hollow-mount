@@ -139,22 +139,40 @@ fun BuiltInPdfViewerOverlay(
         derivedStateOf { (listState.firstVisibleItemIndex + 1).coerceAtLeast(1) }
     }
 
-    val pdfHandle = remember(filePath) {
+    var isOpeningPdf by remember(filePath) { mutableStateOf(true) }
+    var pdfHandle by remember(filePath) { mutableStateOf<Pair<ParcelFileDescriptor, PdfRenderer>?>(null) }
+
+    LaunchedEffect(filePath) {
+        isOpeningPdf = true
+        errorMsg = null
+        pageCount = 0
+        pdfHandle = null
         try {
-            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = PdfRenderer(pfd)
-            pageCount = renderer.pageCount
-            pfd to renderer
+            val opened = withContext(Dispatchers.IO) {
+                var pfd: ParcelFileDescriptor? = null
+                try {
+                    pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                    val renderer = PdfRenderer(pfd)
+                    pfd to renderer
+                } catch (t: Throwable) {
+                    try { pfd?.close() } catch (_: Throwable) {}
+                    throw t
+                }
+            }
+            pdfHandle = opened
+            pageCount = opened.second.pageCount
         } catch (t: Throwable) {
             errorMsg = t.message ?: "Unable to open PDF document."
-            null
+        } finally {
+            isOpeningPdf = false
         }
     }
 
     DisposableEffect(pdfHandle) {
+        val current = pdfHandle
         onDispose {
-            try { pdfHandle?.second?.close() } catch (_: Throwable) {}
-            try { pdfHandle?.first?.close() } catch (_: Throwable) {}
+            try { current?.second?.close() } catch (_: Throwable) {}
+            try { current?.first?.close() } catch (_: Throwable) {}
         }
     }
 
@@ -228,8 +246,12 @@ fun BuiltInPdfViewerOverlay(
                         modifier = Modifier.padding(24.dp)
                     )
                 }
+            } else if (isOpeningPdf) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    M3ELoadingIndicator(size = 44.dp)
+                }
             } else if (pdfHandle != null && pageCount > 0) {
-                val renderer = pdfHandle.second
+                val renderer = pdfHandle!!.second
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -291,8 +313,9 @@ private fun PdfPageCard(renderer: PdfRenderer, pageIndex: Int) {
         value = withContext(Dispatchers.IO) {
             synchronized(renderer) {
                 try {
+                    if (pageIndex < 0 || pageIndex >= renderer.pageCount) return@withContext null
                     renderer.openPage(pageIndex).use { page ->
-                        val targetW = 1080
+                        val targetW = 900
                         val targetH = ((page.height.toFloat() / page.width.toFloat().coerceAtLeast(1f)) * targetW).toInt().coerceAtLeast(1)
                         val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                         val canvas = Canvas(bmp)
@@ -355,6 +378,7 @@ fun BuiltInAudioPlayerOverlay(
     val currentFile = remember(currentIndex, playlist) { File(playlist[currentIndex]) }
 
     var isPlaying by remember { mutableStateOf(false) }
+    var isPrepared by remember(currentIndex) { mutableStateOf(false) }
     var isLooping by remember { mutableStateOf(false) }
     var durationMs by remember(currentIndex) { mutableIntStateOf(0) }
     var positionMs by remember(currentIndex) { mutableIntStateOf(0) }
@@ -363,8 +387,11 @@ fun BuiltInAudioPlayerOverlay(
     var albumArt by remember(currentIndex) { mutableStateOf<ImageBitmap?>(null) }
 
     val mediaPlayer = remember { MediaPlayer() }
+    val isDisposed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
 
     LaunchedEffect(currentFile.absolutePath) {
+        isPrepared = false
+        isPlaying = false
         withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
             try {
@@ -387,13 +414,26 @@ fun BuiltInAudioPlayerOverlay(
             mediaPlayer.reset()
             mediaPlayer.setDataSource(currentFile.absolutePath)
             mediaPlayer.isLooping = isLooping
-            mediaPlayer.prepare()
-            durationMs = mediaPlayer.duration.coerceAtLeast(1)
-            positionMs = 0
-            mediaPlayer.start()
-            isPlaying = true
-            mediaPlayer.setOnCompletionListener {
-                if (!mediaPlayer.isLooping) {
+            mediaPlayer.setOnPreparedListener { mp ->
+                if (isDisposed.get()) return@setOnPreparedListener
+                isPrepared = true
+                durationMs = mp.duration.coerceAtLeast(1)
+                positionMs = 0
+                try {
+                    mp.start()
+                    isPlaying = true
+                } catch (_: Throwable) {
+                    isPlaying = false
+                }
+            }
+            mediaPlayer.setOnErrorListener { _, _, _ ->
+                isPrepared = false
+                isPlaying = false
+                true
+            }
+            mediaPlayer.setOnCompletionListener { mp ->
+                if (isDisposed.get()) return@setOnCompletionListener
+                if (!mp.isLooping) {
                     if (currentIndex < playlist.lastIndex) {
                         currentIndex++
                     } else {
@@ -402,7 +442,9 @@ fun BuiltInAudioPlayerOverlay(
                     }
                 }
             }
+            mediaPlayer.prepareAsync()
         } catch (_: Throwable) {
+            isPrepared = false
             isPlaying = false
         }
     }
@@ -416,7 +458,11 @@ fun BuiltInAudioPlayerOverlay(
 
     DisposableEffect(Unit) {
         onDispose {
+            isDisposed.set(true)
             try {
+                mediaPlayer.setOnPreparedListener(null)
+                mediaPlayer.setOnCompletionListener(null)
+                mediaPlayer.setOnErrorListener(null)
                 if (mediaPlayer.isPlaying) mediaPlayer.stop()
                 mediaPlayer.release()
             } catch (_: Throwable) {
@@ -520,6 +566,7 @@ fun BuiltInAudioPlayerOverlay(
             Slider(
                 value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat().coerceAtLeast(1f)),
                 onValueChange = { pos ->
+                    if (!isPrepared) return@Slider
                     positionMs = pos.toInt()
                     try { mediaPlayer.seekTo(pos.toInt()) } catch (_: Throwable) {}
                 },
@@ -544,7 +591,7 @@ fun BuiltInAudioPlayerOverlay(
                 M3ETonalIconButton(
                     onClick = {
                         isLooping = !isLooping
-                        mediaPlayer.isLooping = isLooping
+                        try { mediaPlayer.isLooping = isLooping } catch (_: Throwable) {}
                     },
                     icon = Icons.Default.Refresh,
                     contentDescription = "Loop",
@@ -556,7 +603,7 @@ fun BuiltInAudioPlayerOverlay(
 
                 OutlinedButton(
                     onClick = {
-                        if (currentIndex > 0) currentIndex-- else try { mediaPlayer.seekTo(0); positionMs = 0 } catch (_: Throwable) {}
+                        if (currentIndex > 0) currentIndex-- else if (isPrepared) try { mediaPlayer.seekTo(0); positionMs = 0 } catch (_: Throwable) {}
                     },
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
@@ -571,6 +618,7 @@ fun BuiltInAudioPlayerOverlay(
                         .size(64.dp)
                         .clip(CircleShape)
                         .clickable {
+                            if (!isPrepared) return@clickable
                             try {
                                 if (mediaPlayer.isPlaying) {
                                     mediaPlayer.pause()

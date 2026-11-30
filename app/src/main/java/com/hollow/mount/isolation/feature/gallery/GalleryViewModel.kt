@@ -187,7 +187,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice.asStateFlow()
 
-    private val thumbs = LruCache<String, Bitmap>(120)
+    private val thumbs = object : LruCache<String, Bitmap>(32 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
     private val decodeGate = Semaphore(3)
     private var listJob: Job? = null
     private val generation = AtomicLong(0)
@@ -211,6 +214,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             var prevEnabled: Boolean? = null
             com.hollow.mount.isolation.mount.EncryptedVaultManager.state.collect { vaultSt ->
                 if (prevMounted != null && (prevMounted != vaultSt.isMounted || prevEnabled != vaultSt.isEnabledInSettings)) {
+                    if (!vaultSt.isMounted) {
+                        thumbs.evictAll()
+                        wipeCache()
+                    }
                     reloadProGallery()
                 }
                 prevMounted = vaultSt.isMounted
@@ -498,7 +505,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         val result = mutableListOf<GalleryMediaItem>()
         val seenPaths = HashSet<String>()
-        val seenNameAndSize = HashSet<String>()
         val hollowDrive = FileManagerViewModel.resolveHollowDriveRoot(ctx)
         val separateDrivesBase = File(com.hollow.mount.isolation.model.IsolationRuleManager.SEPARATE_DRIVES_BASE_PATH)
         val roots = listOf(
@@ -515,25 +521,22 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         com.hollow.mount.isolation.model.IsolationRuleManager.shouldIncludeMediaFile(file, hollowDrive)
                     ) {
                         val sz = file.length()
-                        val dedupKey = "${file.name.lowercase()}|$sz"
-                        if (seenNameAndSize.add(dedupKey)) {
-                            val album = file.parentFile?.name?.takeIf { it != "Hollow_Drive" && it != "hollow_drive" } ?: "Hollow Drive"
-                            val id = "local:${file.absolutePath}"
-                            result.add(
-                                GalleryMediaItem(
-                                    id = id,
-                                    name = file.name,
-                                    albumName = album,
-                                    kind = kindOf(file.name),
-                                    sizeBytes = sz,
-                                    modifiedMillis = file.lastModified(),
-                                    sourceTab = GallerySourceTab.WORKSPACE_ALBUMS,
-                                    isEncrypted = false,
-                                    isFavorite = favs.contains(id),
-                                    localFile = file
-                                )
+                        val album = file.parentFile?.name?.takeIf { it != "Hollow_Drive" && it != "hollow_drive" } ?: "Hollow Drive"
+                        val id = "local:${file.absolutePath}"
+                        result.add(
+                            GalleryMediaItem(
+                                id = id,
+                                name = file.name,
+                                albumName = album,
+                                kind = kindOf(file.name),
+                                sizeBytes = sz,
+                                modifiedMillis = file.lastModified(),
+                                sourceTab = GallerySourceTab.WORKSPACE_ALBUMS,
+                                isEncrypted = false,
+                                isFavorite = favs.contains(id),
+                                localFile = file
                             )
-                        }
+                        )
                     }
                 }
         }
@@ -895,7 +898,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                                         }
                                         extractVideoThumbnail(tempFile, maxSide)
                                     } finally {
-                                        tempFile.delete()
+                                        com.hollow.mount.isolation.crypto.SecureShredder.shredFile(tempFile)
                                     }
                                 } else {
                                     extractVideoThumbnail(encFile, maxSide)
@@ -972,26 +975,49 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
 
         try {
-            val bytes: ByteArray? = when {
-                item.localFile != null && item.localFile.exists() && item.localFile.length() <= 30 * 1024 * 1024 -> item.localFile.readBytes()
+            val md = MessageDigest.getInstance("SHA-256")
+            when {
+                item.localFile != null && item.localFile.exists() -> {
+                    val buf = ByteArray(64 * 1024)
+                    FileInputStream(item.localFile).use { fis ->
+                        while (true) {
+                            val n = fis.read(buf)
+                            if (n < 0) break
+                            md.update(buf, 0, n)
+                        }
+                    }
+                    sha256 = md.digest().joinToString("") { "%02x".format(it) }
+                    if (item.kind == FileKind.IMAGE) {
+                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(item.localFile.absolutePath, opts)
+                        if (opts.outWidth > 0 && opts.outHeight > 0) {
+                            dims = "${opts.outWidth} × ${opts.outHeight} px"
+                        }
+                    }
+                }
                 item.vaultItem != null -> {
                     val f = File(item.vaultItem.physicalPath)
-                    if (f.exists() && f.length() <= 30 * 1024 * 1024) {
-                        val buf = ByteArrayOutputStream()
-                        FileInputStream(f).use { AesVaultCipher.decryptStream(it, buf) }
-                        buf.toByteArray()
-                    } else null
-                }
-                else -> null
-            }
-            if (bytes != null) {
-                val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-                sha256 = digest.joinToString("") { "%02x".format(it) }
-                if (item.kind == FileKind.IMAGE) {
-                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                    if (opts.outWidth > 0 && opts.outHeight > 0) {
-                        dims = "${opts.outWidth} × ${opts.outHeight} px"
+                    if (f.exists()) {
+                        val digestOut = object : java.io.OutputStream() {
+                            override fun write(b: Int) {
+                                md.update(b.toByte())
+                            }
+                            override fun write(b: ByteArray, off: Int, len: Int) {
+                                md.update(b, off, len)
+                            }
+                        }
+                        FileInputStream(f).use { AesVaultCipher.decryptStream(it, digestOut) }
+                        sha256 = md.digest().joinToString("") { "%02x".format(it) }
+                        if (item.kind == FileKind.IMAGE && f.length() <= MAX_THUMB_BYTES) {
+                            val buf = ByteArrayOutputStream()
+                            FileInputStream(f).use { AesVaultCipher.decryptStream(it, buf) }
+                            val bytes = buf.toByteArray()
+                            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                            if (opts.outWidth > 0 && opts.outHeight > 0) {
+                                dims = "${opts.outWidth} × ${opts.outHeight} px"
+                            }
+                        }
                     }
                 }
             }
@@ -1181,8 +1207,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                     item.vaultItem != null -> {
-                        File(item.vaultItem.physicalPath).delete()
-                        vaultRepo?.deleteVaultFileById(item.vaultItem.id)
+                        vaultRepo?.deleteVaultFile(item.vaultItem, secureShred = true)
                         deleted++
                     }
                 }
@@ -1236,8 +1261,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 item.vaultItem != null -> {
-                    File(item.vaultItem.physicalPath).delete()
-                    vaultRepo?.deleteVaultFileById(item.vaultItem.id)
+                    vaultRepo?.deleteVaultFile(item.vaultItem, secureShred = true)
                 }
                 item.remoteEntry != null -> {
                     RootFileBrowser.delete(ctx, item.remoteEntry.packageName, item.remoteEntry.source, item.remoteEntry.relPath)

@@ -16,30 +16,42 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import android.util.Size
+import com.hollow.mount.isolation.crypto.KeystoreMasterKeyProvider
+import com.hollow.mount.isolation.model.IsolationRuleManager
+import com.hollow.mount.isolation.mount.EncryptedVaultManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.security.Security
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * High-performance 2-tier thumbnail engine for fast media previews:
+ * High-performance 2-tier thumbnail engine:
  * - Parallelism capped at 3 concurrent decoders so fast scrolling stays 60/120fps smooth.
- * - Memory LruCache + persistent WebP disk cache keyed by (path, lastModified, maxSidePx).
- * - Negative/missing-thumb cache so audio files without album art or unreadable files aren't re-decoded.
- * - Supports Images (with EXIF rotation), Videos, PDF first-page, Audio album art, and APK icons.
+ * - Memory LruCache (sized in KB) + persistent WebP disk cache keyed by (path, lastModified, maxSidePx).
+ * - Option B privacy hardening: thumbnails for vault paths or when Encrypted Hollow Mount is enabled
+ *   are AES-256-GCM wrapped using hardware Android Keystore (`hollow_thumb_cache_v1`) before hitting disk,
+ *   and caches are wiped immediately when locking the vault.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 object FileThumbnailEngine {
 
     private const val DISK_CACHE_DIR = "hollow_thumbs_v2"
+    private const val THUMB_KEYSTORE_ALIAS = "hollow_thumb_cache_v1"
     private const val MAX_DISK_CACHE_BYTES = 32L * 1024L * 1024L
 
     private val thumbDispatcher = Dispatchers.IO.limitedParallelism(3)
+    private val thumbKeyProvider by lazy { KeystoreMasterKeyProvider(THUMB_KEYSTORE_ALIAS) }
 
-    private val memoryCache = object : LruCache<String, Bitmap>(160) {}
+    private val memoryCache = object : LruCache<String, Bitmap>(24 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
 
     private val missingThumbKeys: MutableSet<String> = Collections.synchronizedSet(
         Collections.newSetFromMap(
@@ -50,8 +62,7 @@ object FileThumbnailEngine {
         )
     )
 
-    @Volatile
-    private var trimCounter = 0
+    private val trimCounter = AtomicInteger(0)
 
     fun shouldLoadThumbnail(entry: FileEntryItem): Boolean {
         if (entry.isDirectory) return false
@@ -81,13 +92,10 @@ object FileThumbnailEngine {
             memoryCache.get(key)?.let { return@withContext it }
             if (key in missingThumbKeys) return@withContext null
 
-            val diskFile = diskFileFor(context, key)
+            val encryptedDisk = shouldEncryptDiskThumb(entry)
+            val diskFile = diskFileFor(context, key, encryptedDisk)
             if (diskFile.isFile && diskFile.length() > 0L) {
-                val cached = try {
-                    BitmapFactory.decodeFile(diskFile.absolutePath)
-                } catch (_: Throwable) {
-                    null
-                }
+                val cached = readCachedThumb(diskFile, encryptedDisk)
                 if (cached != null) {
                     diskFile.setLastModified(System.currentTimeMillis())
                     memoryCache.put(key, cached)
@@ -110,7 +118,7 @@ object FileThumbnailEngine {
             }
 
             memoryCache.put(key, decoded)
-            persistToDisk(context, diskFile, decoded)
+            persistToDisk(context, diskFile, decoded, encryptedDisk)
             decoded
         }
     }
@@ -123,6 +131,16 @@ object FileThumbnailEngine {
             if (k.startsWith("$path|")) {
                 memoryCache.remove(k)
             }
+        }
+    }
+
+    fun clearAllCaches(context: Context) {
+        memoryCache.evictAll()
+        missingThumbKeys.clear()
+        try {
+            File(context.cacheDir, DISK_CACHE_DIR).deleteRecursively()
+            File(context.cacheDir, "gallery").deleteRecursively()
+        } catch (_: Throwable) {
         }
     }
 
@@ -310,28 +328,73 @@ object FileThumbnailEngine {
     private fun buildKey(path: String, lastModified: Long, maxSidePx: Int): String =
         "$path|$lastModified|$maxSidePx"
 
-    private fun diskFileFor(context: Context, key: String): File {
+    private fun shouldEncryptDiskThumb(entry: FileEntryItem): Boolean =
+        EncryptedVaultManager.isEncryptedContainerEnabled() ||
+            entry.category == FileCategory.ENCRYPTED_VAULT ||
+            IsolationRuleManager.isVaultPath(entry.path)
+
+    private fun isHardwareKeystoreAvailable(): Boolean =
+        Security.getProvider("AndroidKeyStore") != null
+
+    private fun diskFileFor(context: Context, key: String, encrypted: Boolean): File {
         val dir = File(context.cacheDir, DISK_CACHE_DIR).apply { if (!exists()) mkdirs() }
         val hash = sha256Short(key)
-        return File(dir, "$hash.webp")
+        return File(dir, if (encrypted) "$hash.wenc" else "$hash.webp")
     }
 
-    private fun persistToDisk(context: Context, target: File, bitmap: Bitmap) {
-        try {
-            val tmp = File(target.parentFile, "${target.name}.tmp")
-            FileOutputStream(tmp).use { out ->
-                val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Bitmap.CompressFormat.WEBP_LOSSY
-                } else {
-                    @Suppress("DEPRECATION")
-                    Bitmap.CompressFormat.WEBP
+    private fun readCachedThumb(diskFile: File, encrypted: Boolean): Bitmap? {
+        return try {
+            if (!encrypted) {
+                BitmapFactory.decodeFile(diskFile.absolutePath)
+            } else {
+                if (!isHardwareKeystoreAvailable()) return null
+                val wrapped = diskFile.readBytes()
+                val plainWebp = thumbKeyProvider.unwrap(wrapped)
+                try {
+                    BitmapFactory.decodeByteArray(plainWebp, 0, plainWebp.size)
+                } finally {
+                    plainWebp.fill(0)
                 }
-                bitmap.compress(format, 82, out)
             }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun persistToDisk(context: Context, target: File, bitmap: Bitmap, encrypted: Boolean) {
+        try {
+            if (encrypted && !isHardwareKeystoreAvailable()) {
+                return
+            }
+            val webpBuf = ByteArrayOutputStream()
+            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+            if (!bitmap.compress(format, 82, webpBuf)) return
+            val plainBytes = webpBuf.toByteArray()
+            val outBytes = if (encrypted) {
+                try {
+                    thumbKeyProvider.wrap(plainBytes)
+                } finally {
+                    plainBytes.fill(0)
+                }
+            } else {
+                plainBytes
+            }
+
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            FileOutputStream(tmp).use { it.write(outBytes) }
             if (!tmp.renameTo(target)) {
                 tmp.delete()
+            } else if (encrypted) {
+                // Remove any legacy unencrypted .webp twin for the same hash
+                val legacyPlain = File(target.parentFile, target.name.removeSuffix(".wenc") + ".webp")
+                if (legacyPlain.exists()) legacyPlain.delete()
             }
-            if (++trimCounter % 24 == 0) {
+            if (trimCounter.incrementAndGet() % 24 == 0) {
                 trimDiskCache(context)
             }
         } catch (_: Throwable) {

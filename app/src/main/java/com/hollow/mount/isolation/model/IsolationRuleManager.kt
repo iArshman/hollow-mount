@@ -755,16 +755,27 @@ object IsolationRuleManager {
         val lexicallyInside = candLex == rootLex || candLex.startsWith("$rootLex/")
         if (!lexicallyInside) return false
 
-        if (isVaultPath(rootLex) || isVaultPath(candLex)) {
-            return true
-        }
-
         return try {
             val rootCanon = rootDir.canonicalPath.trimEnd(File.separatorChar)
             val candCanon = candidate.canonicalPath.trimEnd(File.separatorChar)
             candCanon == rootCanon || candCanon.startsWith("$rootCanon${File.separator}")
         } catch (_: Throwable) {
-            true
+            // Bionic realpath() may fail with EACCES on /data or /data/local on SELinux-enforcing devices;
+            // verify each segment inside rootDir directly so symlinks inside the vault cannot escape.
+            try {
+                if (java.nio.file.Files.isSymbolicLink(File(rootLex).toPath())) return false
+                if (candLex == rootLex) return true
+                val rel = candLex.removePrefix("$rootLex/")
+                var current = File(rootLex)
+                for (segment in rel.split('/')) {
+                    if (segment.isEmpty()) continue
+                    current = File(current, segment)
+                    if (java.nio.file.Files.isSymbolicLink(current.toPath())) return false
+                }
+                true
+            } catch (_: Throwable) {
+                false
+            }
         }
     }
 

@@ -13,12 +13,14 @@ import com.hollow.mount.isolation.mount.MountManager
 import com.hollow.mount.isolation.util.runHollowCatching
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
 
 /**
  * Shared reactive repository for application settings, mount diagnostics, root status,
@@ -28,6 +30,11 @@ class SettingsRepository(
     private val context: Context,
     private val appScope: CoroutineScope
 ) {
+    private val settingsLock = Any()
+    private val settingsWriteDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "HollowSettingsWriter").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+
     private val _settings = MutableStateFlow(SettingsStore.load(context))
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
@@ -43,7 +50,16 @@ class SettingsRepository(
     private val _selinuxStatus = MutableStateFlow("Unknown")
     val selinuxStatus: StateFlow<String> = _selinuxStatus.asStateFlow()
 
-    private val _hookStatus = MutableStateFlow(com.hollow.mount.isolation.hook.IsoVaultHookBridge.checkStatus(context))
+    private val _hookStatus = MutableStateFlow(
+        com.hollow.mount.isolation.hook.IsoVaultHookBridge.FrameworkStatus(
+            isHookActive = false,
+            isSharedPrefsHooked = false,
+            isProviderAlive = false,
+            hookVersion = com.hollow.mount.isolation.hook.IsoVaultHookBridge.HOOK_SPEC_VERSION,
+            lastHeartbeatMs = 0L,
+            summary = "Checking..."
+        )
+    )
     val hookStatus: StateFlow<com.hollow.mount.isolation.hook.IsoVaultHookBridge.FrameworkStatus> = _hookStatus.asStateFlow()
 
     private val _isLsposedActive = MutableStateFlow(
@@ -90,35 +106,42 @@ class SettingsRepository(
     }
 
     fun syncFromStore() {
-        _settings.value = SettingsStore.load(context)
+        synchronized(settingsLock) {
+            _settings.value = SettingsStore.load(context)
+        }
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings): AppSettings {
-        val currentOnDisk = SettingsStore.load(context)
-        val mergedBase = _settings.value.copy(
-            encryptedContainerEnabled = currentOnDisk.encryptedContainerEnabled,
-            encryptedContainerSizeGb = currentOnDisk.encryptedContainerSizeGb
-        )
-        val next = transform(mergedBase)
-        _settings.value = next
-        appScope.launch(Dispatchers.IO) {
-            runHollowCatching("SettingsRepository") {
-                SettingsStore.save(context, next)
+        val next = synchronized(settingsLock) {
+            val currentOnDisk = SettingsStore.load(context)
+            val mergedBase = _settings.value.copy(
+                encryptedContainerEnabled = currentOnDisk.encryptedContainerEnabled,
+                encryptedContainerSizeGb = currentOnDisk.encryptedContainerSizeGb
+            )
+            transform(mergedBase).also { _settings.value = it }
+        }
+        appScope.launch(settingsWriteDispatcher) {
+            synchronized(settingsLock) {
+                runHollowCatching("SettingsRepository") {
+                    SettingsStore.save(context, _settings.value)
+                }
             }
         }
         return next
     }
 
     fun setOnboardingCompleted(completed: Boolean) {
-        val currentOnDisk = SettingsStore.load(context)
-        val next = _settings.value.copy(
-            encryptedContainerEnabled = currentOnDisk.encryptedContainerEnabled,
-            encryptedContainerSizeGb = currentOnDisk.encryptedContainerSizeGb,
-            onboardingCompleted = completed
-        )
-        _settings.value = next
-        runHollowCatching("SettingsRepository") {
-            SettingsStore.save(context, next)
+        synchronized(settingsLock) {
+            val currentOnDisk = SettingsStore.load(context)
+            val next = _settings.value.copy(
+                encryptedContainerEnabled = currentOnDisk.encryptedContainerEnabled,
+                encryptedContainerSizeGb = currentOnDisk.encryptedContainerSizeGb,
+                onboardingCompleted = completed
+            )
+            _settings.value = next
+            runHollowCatching("SettingsRepository") {
+                SettingsStore.save(context, next)
+            }
         }
     }
 

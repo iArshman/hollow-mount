@@ -335,6 +335,83 @@ object EncryptedVaultManager {
         }
     }
 
+    private fun encodeHexBytes(key: ByteArray, lengthBytes: Int): ByteArray {
+        val len = lengthBytes.coerceIn(0, key.size)
+        val hexDigits = "0123456789abcdef".toByteArray(Charsets.US_ASCII)
+        val out = ByteArray(len * 2 + 1)
+        for (i in 0 until len) {
+            val v = key[i].toInt() and 0xFF
+            out[i * 2] = hexDigits[v ushr 4]
+            out[i * 2 + 1] = hexDigits[v and 0x0F]
+        }
+        out[len * 2] = '\n'.code.toByte()
+        return out
+    }
+
+    /**
+     * Runs `libhollow_dm.so create ...` via `su -c "exec ..."` and streams the ASCII hex key directly
+     * into the native binary's stdin pipe so no shell variable, `printf` script, or persistent root shell
+     * history ever sees key material.
+     */
+    private fun runDmCreateWithStdinKey(
+        dmBin: String,
+        dmName: String,
+        sectors: String,
+        profile: DmCryptProfile,
+        loopDev: String,
+        masterKey: ByteArray,
+        timeoutSeconds: Long = 10L
+    ): MountManager.ShellResult {
+        val cmdStr = buildList {
+            add("exec")
+            add(shellQuote(dmBin))
+            add("create")
+            add(shellQuote(dmName))
+            add(shellQuote(sectors))
+            add(shellQuote(profile.cipherSpec))
+            add(shellQuote(loopDev))
+            profile.extraArgs.forEach { add(shellQuote(it)) }
+        }.joinToString(" ")
+
+        val hexStdinBytes = encodeHexBytes(masterKey, profile.keyBytes)
+        var process: java.lang.Process? = null
+        return try {
+            process = ProcessBuilder("su", "-c", cmdStr)
+                .redirectErrorStream(true)
+                .start()
+            process.outputStream.use { os ->
+                os.write(hexStdinBytes)
+                os.flush()
+            }
+            val outputBuf = StringBuilder()
+            val readerThread = Thread({
+                try {
+                    process.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            if (outputBuf.isNotEmpty()) outputBuf.append('\n')
+                            outputBuf.append(line)
+                        }
+                    }
+                } catch (_: Throwable) {}
+            }, "HollowDmStdinReader").apply { isDaemon = true; start() }
+
+            val finished = process.waitFor(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                readerThread.join(500L)
+                MountManager.ShellResult(-1, outputBuf.toString().trim(), true)
+            } else {
+                readerThread.join(500L)
+                MountManager.ShellResult(process.exitValue(), outputBuf.toString().trim(), false)
+            }
+        } catch (t: Throwable) {
+            MountManager.ShellResult(-1, t.message ?: "su dm create failed", false)
+        } finally {
+            hexStdinBytes.fill(0)
+            try { process?.destroy() } catch (_: Throwable) {}
+        }
+    }
+
     @Synchronized
     fun refreshState(context: Context): EncryptedVaultState {
         val settings = SettingsStore.load(context)
@@ -501,13 +578,8 @@ object EncryptedVaultManager {
         _state.value = _state.value.copy(isBusy = true, lastError = null, lastStatus = "Creating ${sizeGb}GB encrypted container...")
         val passChars = passphrase.toCharArray()
         val masterKey = EncryptedVaultHeader.generateMasterKey()
-        var hexKey64: String? = null
-        var hexKey32: String? = null
 
         return try {
-            hexKey64 = EncryptedVaultHeader.toHex(masterKey, 64)
-            hexKey32 = EncryptedVaultHeader.toHex(masterKey, 32)
-
             val mnt = activeMountPoint(context)
             val myPid = Process.myPid()
             val cleanPkgs = isolatedPackages
@@ -517,13 +589,13 @@ object EncryptedVaultManager {
                 "am force-stop ${shellQuote(it)} 2>/dev/null || true"
             }
 
-            val setupScript = """
+            // Phase 1: Prepare sparse image & verified writable loop device (no key material in shell)
+            val loopPrepScript = """
                 DM_BIN=${shellQuote(dmBin)}
                 IMG=${shellQuote(CONTAINER_IMG_PATH)}
                 HDR=${shellQuote(CONTAINER_HDR_PATH)}
                 MNT=${shellQuote(mnt)}
                 TMP_MNT=${shellQuote(TMP_MIGRATE_MNT)}
-                PLAIN_OLD=${shellQuote(TMP_PLAIN_BACKUP)}
                 DM_NAME=${shellQuote(DM_NAME)}
 
                 dmesg_tail() {
@@ -531,7 +603,6 @@ object EncryptedVaultManager {
                 }
 
                 ${unmountAllNamespacesShellHelper()}
-                ${mountAllNamespacesShellHelper(myPid, cleanPkgs)}
 
                 cleanup_on_fail() {
                     nsenter -t 1 -m -- umount -l "${'$'}TMP_MNT" 2>/dev/null || umount -l "${'$'}TMP_MNT" 2>/dev/null || true
@@ -604,48 +675,99 @@ object EncryptedVaultManager {
                     echo "ERROR: blockdev --getsz failed on ${'$'}LOOP: ${'$'}SECTORS"
                     exit 12
                 fi
+                echo "LOOP_READY:${'$'}LOOP:${'$'}SECTORS"
+            """.trimIndent()
 
-                # 3. Auto-probe working kernel dm-crypt profile with real synchronous pwrite+fsync test
-                DM_DEV=""
-                PROFILE_ID=0
-                LAST_DM_ERR=""
+            val prepRes = MountManager.runAsRoot(loopPrepScript, timeoutSeconds = 25L)
+            val readyLine = prepRes.output.lines().lastOrNull { it.startsWith("LOOP_READY:") }
+            if (prepRes.exitCode != 0 || readyLine == null) {
+                val errLines = prepRes.output.lines().map { it.trim() }.filter { it.isNotBlank() }
+                val errMsg = if (errLines.isNotEmpty()) errLines.takeLast(3).joinToString(" | ")
+                    else "Loop preparation failed (exit ${prepRes.exitCode})"
+                refreshState(context)
+                _state.value = _state.value.copy(isBusy = false, lastError = errMsg)
+                return EncryptedVaultOpResult(false, errMsg)
+            }
+            val readyParts = readyLine.removePrefix("LOOP_READY:").split(":", limit = 2)
+            val loopDev = readyParts.getOrNull(0)?.trim().orEmpty()
+            val sectors = readyParts.getOrNull(1)?.trim().orEmpty()
+            if (loopDev.isBlank() || sectors.isBlank()) {
+                refreshState(context)
+                return EncryptedVaultOpResult(false, "Malformed loop device info: $readyLine")
+            }
 
-                try_profile() {
-                    P_ID="${'$'}1"
-                    P_KEY="${'$'}2"
-                    P_CIPHER="${'$'}3"
-                    shift 3
-                    "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || true
-                    OUT=${'$'}(printf '%s\n' "${'$'}P_KEY" | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" "${'$'}P_CIPHER" "${'$'}LOOP" "${'$'}@" 2>&1)
-                    RC=${'$'}?
-                    if [ "${'$'}RC" -ne 0 ] || [ ! -b "${'$'}OUT" ]; then
-                        LAST_DM_ERR="p${'$'}P_ID create(rc=${'$'}RC): ${'$'}OUT"
-                        return 1
-                    fi
-                    VOUT=${'$'}("${'$'}DM_BIN" verify "${'$'}OUT" 2>&1)
-                    if [ ${'$'}? -eq 0 ]; then
-                        DM_DEV="${'$'}OUT"
-                        PROFILE_ID="${'$'}P_ID"
-                        return 0
-                    fi
-                    LAST_DM_ERR="p${'$'}P_ID verify: ${'$'}VOUT"
-                    "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || true
-                    return 1
+            // Phase 2: Auto-probe kernel dm-crypt profile piping hex key via ProcessBuilder stdin
+            var selectedProfile: DmCryptProfile? = null
+            var createdDmDev = ""
+            var lastDmErr = ""
+            for (profile in DmCryptProfile.entries) {
+                MountManager.runAsRoot("${shellQuote(dmBin)} remove ${shellQuote(DM_NAME)} 2>/dev/null || true", timeoutSeconds = 5L)
+                val createRes = runDmCreateWithStdinKey(dmBin, DM_NAME, sectors, profile, loopDev, masterKey)
+                val candidateDev = createRes.output.lines().lastOrNull { it.startsWith("/dev/") }?.trim().orEmpty()
+                if (createRes.exitCode == 0 && candidateDev.isNotBlank()) {
+                    val verifyRes = MountManager.runAsRoot("${shellQuote(dmBin)} verify ${shellQuote(candidateDev)} 2>&1", timeoutSeconds = 6L)
+                    if (verifyRes.exitCode == 0) {
+                        selectedProfile = profile
+                        createdDmDev = candidateDev
+                        break
+                    } else {
+                        lastDmErr = "p${profile.id} verify: ${verifyRes.output}"
+                        MountManager.runAsRoot("${shellQuote(dmBin)} remove ${shellQuote(DM_NAME)} 2>/dev/null || true", timeoutSeconds = 5L)
+                    }
+                } else {
+                    lastDmErr = "p${profile.id} create(rc=${createRes.exitCode}): ${createRes.output}"
+                }
+            }
+
+            if (selectedProfile == null || createdDmDev.isBlank()) {
+                val diagRes = MountManager.runAsRoot(
+                    """
+                        DM_BIN=${shellQuote(dmBin)}
+                        IMG=${shellQuote(CONTAINER_IMG_PATH)}
+                        DM_NAME=${shellQuote(DM_NAME)}
+                        DM_LOG=${'$'}(dmesg 2>/dev/null | grep -iE 'dm-crypt|device-mapper|crypt|loop|avc:|f2fs|ext4|I/O error' | tail -n 4 | tr '\n' ' ')
+                        "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || dmctl delete "${'$'}DM_NAME" 2>/dev/null || true
+                        losetup -d ${shellQuote(loopDev)} 2>/dev/null || true
+                        rm -f "${'$'}IMG" 2>/dev/null || true
+                        echo "DMESG:${'$'}DM_LOG"
+                    """.trimIndent(),
+                    timeoutSeconds = 8L
+                )
+                val errMsg = "ERROR: All dm-crypt profiles failed ($lastDmErr) | ${diagRes.output}"
+                refreshState(context)
+                _state.value = _state.value.copy(isBusy = false, lastError = errMsg)
+                return EncryptedVaultOpResult(false, errMsg)
+            }
+
+            // Phase 3: Format ext4, temp mount, migrate existing files strictly checking exit codes, and mount across namespaces
+            val setupScript = """
+                DM_BIN=${shellQuote(dmBin)}
+                DM_DEV=${shellQuote(createdDmDev)}
+                IMG=${shellQuote(CONTAINER_IMG_PATH)}
+                HDR=${shellQuote(CONTAINER_HDR_PATH)}
+                MNT=${shellQuote(mnt)}
+                TMP_MNT=${shellQuote(TMP_MIGRATE_MNT)}
+                PLAIN_OLD=${shellQuote(TMP_PLAIN_BACKUP)}
+                DM_NAME=${shellQuote(DM_NAME)}
+                PROFILE_ID=${selectedProfile.id.toInt()}
+
+                dmesg_tail() {
+                    dmesg 2>/dev/null | grep -iE 'dm-crypt|device-mapper|crypt|loop|avc:|f2fs|ext4|I/O error' | tail -n 4 | tr '\n' ' '
                 }
 
-                try_profile 1 '${hexKey64}' aes-xts-plain64 2 sector_size:4096 allow_discards || \
-                try_profile 2 '${hexKey64}' aes-xts-plain64 1 sector_size:4096 || \
-                try_profile 3 '${hexKey64}' aes-xts-plain64 1 allow_discards || \
-                try_profile 4 '${hexKey64}' aes-xts-plain64 || \
-                try_profile 5 '${hexKey32}' aes-cbc-essiv:sha256 1 sector_size:4096 || \
-                try_profile 6 '${hexKey32}' aes-cbc-essiv:sha256 || true
+                ${unmountAllNamespacesShellHelper()}
+                ${mountAllNamespacesShellHelper(myPid, cleanPkgs)}
 
-                if [ "${'$'}PROFILE_ID" = "0" ] || [ ! -b "${'$'}DM_DEV" ]; then
-                    DM_LOG=${'$'}(dmesg_tail)
-                    cleanup_on_fail
-                    echo "ERROR: All dm-crypt profiles failed (${'$'}LAST_DM_ERR) | dmesg: ${'$'}DM_LOG"
-                    exit 13
-                fi
+                cleanup_on_fail() {
+                    nsenter -t 1 -m -- umount -l "${'$'}TMP_MNT" 2>/dev/null || umount -l "${'$'}TMP_MNT" 2>/dev/null || true
+                    rmdir "${'$'}TMP_MNT" 2>/dev/null || true
+                    unmount_all_namespaces
+                    "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || dmctl delete "${'$'}DM_NAME" 2>/dev/null || true
+                    for L in ${'$'}((losetup -j "${'$'}IMG" 2>/dev/null || losetup -a 2>/dev/null | grep -F "${'$'}IMG" || true) | cut -d: -f1); do
+                        losetup -d "${'$'}L" 2>/dev/null || true
+                    done
+                    rm -f "${'$'}IMG" "${'$'}HDR" 2>/dev/null || true
+                }
 
                 # 4. Format lean sparse ext4 inside verified encrypted dm-crypt block device (~18MB metadata instead of 516MB)
                 MKFS_OUT=""
@@ -680,7 +802,13 @@ object EncryptedVaultManager {
                 touch "${'$'}TMP_MNT/.nomedia" "${'$'}TMP_MNT/Hollow_Drive/.nomedia" "${'$'}TMP_MNT/$MOUNT_MARKER"
 
                 if [ "${if (migrateExisting) "1" else "0"}" = "1" ] && [ -d "${'$'}MNT" ]; then
-                    cp -a "${'$'}MNT/." "${'$'}TMP_MNT/" 2>/dev/null || true
+                    if [ -n "${'$'}(ls -A "${'$'}MNT" 2>/dev/null || true)" ]; then
+                        if ! CP_OUT=${'$'}(cp -a "${'$'}MNT/." "${'$'}TMP_MNT/" 2>&1); then
+                            cleanup_on_fail
+                            echo "ERROR: Migration copy failed (original files preserved intact): ${'$'}CP_OUT"
+                            exit 14
+                        fi
+                    fi
                     touch "${'$'}TMP_MNT/$MOUNT_MARKER"
                 fi
 
@@ -734,9 +862,9 @@ object EncryptedVaultManager {
             val selectedProfileId = Regex("""MOUNTED_OK:[^:\s]+:PROFILE:(\d+)""")
                 .find(res.output)?.groupValues?.get(1)?.toIntOrNull()
                 ?: DmCryptProfile.XTS_4K_DISCARD.id.toInt()
-            val selectedProfile = DmCryptProfile.fromId(selectedProfileId)
+            val activeProfile = DmCryptProfile.fromId(selectedProfileId)
 
-            val headerBytes = EncryptedVaultHeader.sealRecoveryHeader(masterKey, passChars, profile = selectedProfile)
+            val headerBytes = EncryptedVaultHeader.sealRecoveryHeader(masterKey, passChars, profile = activeProfile)
             val headerB64 = Base64.encodeToString(headerBytes, Base64.NO_WRAP)
             val hdrWrite = MountManager.runAsRoot(
                 """
@@ -810,8 +938,6 @@ object EncryptedVaultManager {
         } finally {
             passChars.fill('\u0000')
             masterKey.fill(0)
-            hexKey64 = null
-            hexKey32 = null
         }
     }
 
@@ -1023,6 +1149,7 @@ object EncryptedVaultManager {
             mountedPidsCache.clear()
             IsolationRuleManager.setEncryptedVaultLockState(context, enabled = true, locked = true)
             RootStorageShield.invalidateAll()
+            com.hollow.mount.isolation.feature.files.FileThumbnailEngine.clearAllCaches(context)
         }
         refreshState(context)
 
@@ -1156,8 +1283,13 @@ object EncryptedVaultManager {
             $forceStopBlock
             rm -rf "${'$'}STAGE" 2>/dev/null || true
             mkdir -p "${'$'}STAGE"
-            # Copy from MY_PID's mounted encrypted ext4 view into STAGE
-            nsenter -t "${'$'}MY_PID" -m -- cp -a "${'$'}MNT/." "${'$'}STAGE/" 2>/dev/null || cp -a "${'$'}MNT/." "${'$'}STAGE/" 2>/dev/null || true
+            # Copy from MY_PID's mounted encrypted ext4 view into STAGE and fail closed if copy errors
+            CP_ERR=""
+            if ! CP_ERR=${'$'}(nsenter -t "${'$'}MY_PID" -m -- cp -a "${'$'}MNT/." "${'$'}STAGE/" 2>&1 || cp -a "${'$'}MNT/." "${'$'}STAGE/" 2>&1); then
+                rm -rf "${'$'}STAGE" 2>/dev/null || true
+                echo "ERROR: Extract copy failed (encrypted container untouched): ${'$'}CP_ERR"
+                exit 21
+            fi
             rm -f "${'$'}STAGE/$MOUNT_MARKER" 2>/dev/null || true
             sync
 
@@ -1255,51 +1387,88 @@ object EncryptedVaultManager {
         }
         val mnt = activeMountPoint(context)
         val myPid = Process.myPid()
-        val hexKey = EncryptedVaultHeader.toHex(masterKey, profile.keyBytes)
-        val extraArgsStr = profile.extraArgs.joinToString(" ") { shellQuote(it) }
         val cleanPkgs = isolatedPackages
             .map { IsolationRuleManager.sanitizePackageName(it) }
             .filter { IsolationRuleManager.isValidPackageName(it) }
 
+        // Phase 1: Check existing dm-crypt status or attach loop device (no key material in shell)
+        val prepScript = """
+            DM_BIN=${shellQuote(dmBin)}
+            IMG=${shellQuote(CONTAINER_IMG_PATH)}
+            DM_NAME=${shellQuote(DM_NAME)}
+            if [ ! -f "${'$'}IMG" ]; then
+                echo "ERROR: Container image missing at ${'$'}IMG"
+                exit 10
+            fi
+            chmod 0711 /data /data/local 2>/dev/null || true
+            chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true
+            DM_DEV=${'$'}("${'$'}DM_BIN" status "${'$'}DM_NAME" 2>/dev/null || true)
+            if [ -n "${'$'}DM_DEV" ] && [ -b "${'$'}DM_DEV" ]; then
+                echo "REUSE_DM:${'$'}DM_DEV"
+                exit 0
+            fi
+            LOOP=${'$'}((losetup -j "${'$'}IMG" 2>/dev/null || losetup -a 2>/dev/null | grep -F "${'$'}IMG" || true) | head -n1 | cut -d: -f1)
+            if [ -z "${'$'}LOOP" ]; then
+                LOOP=${'$'}(losetup -f --show "${'$'}IMG" 2>&1)
+            fi
+            if [ ! -b "${'$'}LOOP" ]; then
+                echo "ERROR: losetup failed: ${'$'}LOOP"
+                exit 12
+            fi
+            blockdev --setrw "${'$'}LOOP" 2>/dev/null || true
+            SECTORS=${'$'}(blockdev --getsz "${'$'}LOOP" 2>&1)
+            if [ -z "${'$'}SECTORS" ] || ! [ "${'$'}SECTORS" -gt 0 ] 2>/dev/null; then
+                losetup -d "${'$'}LOOP" 2>/dev/null || true
+                echo "ERROR: blockdev --getsz failed on ${'$'}LOOP: ${'$'}SECTORS"
+                exit 12
+            fi
+            echo "NEED_DM:${'$'}LOOP:${'$'}SECTORS"
+        """.trimIndent()
+
+        val prepRes = MountManager.runAsRoot(prepScript, timeoutSeconds = 12L)
+        if (prepRes.exitCode != 0) {
+            val errLines = prepRes.output.lines().map { it.trim() }.filter { it.isNotBlank() }
+            val err = if (errLines.isNotEmpty()) errLines.takeLast(3).joinToString(" | ") else "Prep failed (exit ${prepRes.exitCode})"
+            return EncryptedVaultOpResult(false, err)
+        }
+
+        val reuseLine = prepRes.output.lines().lastOrNull { it.startsWith("REUSE_DM:") }
+        val needLine = prepRes.output.lines().lastOrNull { it.startsWith("NEED_DM:") }
+        val dmDev: String = when {
+            reuseLine != null -> reuseLine.removePrefix("REUSE_DM:").trim()
+            needLine != null -> {
+                val parts = needLine.removePrefix("NEED_DM:").split(":", limit = 2)
+                val loopDev = parts.getOrNull(0)?.trim().orEmpty()
+                val sectors = parts.getOrNull(1)?.trim().orEmpty()
+                if (loopDev.isBlank() || sectors.isBlank()) {
+                    return EncryptedVaultOpResult(false, "Invalid loop prep output: $needLine")
+                }
+                val createRes = runDmCreateWithStdinKey(dmBin, DM_NAME, sectors, profile, loopDev, masterKey)
+                val candidateDev = createRes.output.lines().lastOrNull { it.startsWith("/dev/") }?.trim().orEmpty()
+                if (createRes.exitCode != 0 || candidateDev.isBlank()) {
+                    MountManager.runAsRoot(
+                        "${shellQuote(dmBin)} remove ${shellQuote(DM_NAME)} 2>/dev/null || true; losetup -d ${shellQuote(loopDev)} 2>/dev/null || true",
+                        timeoutSeconds = 6L
+                    )
+                    return EncryptedVaultOpResult(
+                        false,
+                        "ERROR: dm-crypt create (${profile.name}) failed (rc=${createRes.exitCode}): ${createRes.output}"
+                    )
+                }
+                candidateDev
+            }
+            else -> return EncryptedVaultOpResult(false, "Unexpected dm prep response: ${prepRes.output}")
+        }
+
+        // Phase 3: Unseal mountpoint & mount ext4 across all Android namespaces
         val mountScript = """
             DM_BIN=${shellQuote(dmBin)}
             IMG=${shellQuote(CONTAINER_IMG_PATH)}
             MNT=${shellQuote(mnt)}
             DM_NAME=${shellQuote(DM_NAME)}
+            DM_DEV=${shellQuote(dmDev)}
 
             ${mountAllNamespacesShellHelper(myPid, cleanPkgs)}
-
-            if [ ! -f "${'$'}IMG" ]; then
-                echo "ERROR: Container image missing at ${'$'}IMG"
-                exit 10
-            fi
-
-            chmod 0711 /data /data/local 2>/dev/null || true
-            chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true
-
-            # Reuse or create dm-crypt device with exact persisted profile (${profile.name})
-            DM_DEV=${'$'}("${'$'}DM_BIN" status "${'$'}DM_NAME" 2>/dev/null || true)
-            if [ -z "${'$'}DM_DEV" ] || [ ! -b "${'$'}DM_DEV" ]; then
-                LOOP=${'$'}((losetup -j "${'$'}IMG" 2>/dev/null || losetup -a 2>/dev/null | grep -F "${'$'}IMG" || true) | head -n1 | cut -d: -f1)
-                if [ -z "${'$'}LOOP" ]; then
-                    LOOP=${'$'}(losetup -f --show "${'$'}IMG" 2>&1)
-                fi
-                if [ ! -b "${'$'}LOOP" ]; then
-                    echo "ERROR: losetup failed: ${'$'}LOOP"
-                    exit 12
-                fi
-                blockdev --setrw "${'$'}LOOP" 2>/dev/null || true
-                SECTORS=${'$'}(blockdev --getsz "${'$'}LOOP" 2>&1)
-                DM_OUT=${'$'}(printf '%s\n' '${hexKey}' | "${'$'}DM_BIN" create "${'$'}DM_NAME" "${'$'}SECTORS" ${shellQuote(profile.cipherSpec)} "${'$'}LOOP" $extraArgsStr 2>&1)
-                DM_RC=${'$'}?
-                if [ "${'$'}DM_RC" -ne 0 ] || [ ! -b "${'$'}DM_OUT" ]; then
-                    "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || true
-                    losetup -d "${'$'}LOOP" 2>/dev/null || true
-                    echo "ERROR: dm-crypt create (${profile.name}) failed (rc=${'$'}DM_RC): ${'$'}DM_OUT"
-                    exit 13
-                fi
-                DM_DEV="${'$'}DM_OUT"
-            fi
 
             # Unseal underlying mountpoint just before mounting across all namespaces
             chattr -i "${'$'}MNT" 2>/dev/null || true

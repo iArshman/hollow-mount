@@ -92,7 +92,7 @@ data class FileOperationResult(
 )
 
 /**
- * Queued background operation manager for serialized copy, move, delete, and archive jobs.
+ * Queued background operation manager.
  * Operations run inside [FileOperationForegroundService] so minimizing the app never interrupts transfers.
  */
 object FileOperationQueue {
@@ -173,7 +173,7 @@ object FileOperationQueue {
 }
 
 /**
- * Chunked 256 KB cancellable file operation engine for reliable large-file transfers:
+ * Chunked 256 KB cancellable file operation engine:
  * - Same-volume Move tries instant `File.renameTo()` first, falling back to chunked copy + delete.
  * - Checks cancellation every 256 KB and cleans up partial destination files or archives.
  * - Never overwrites existing files (auto-generates `name (1).ext`).
@@ -536,11 +536,21 @@ object FileOperationExecutor {
         task: FileOpTask.ExtractZip,
         emitProgress: (String, Int, Int, Long, Long, Boolean) -> Unit
     ): FileOperationResult {
+        val maxExtractEntries = 10_000
+        val maxExtractBytes = 2L * 1024L * 1024L * 1024L // 2 GiB safety limit
         val zipFile = File(task.zipPath)
-        val outDir = File(task.destinationDir).apply { mkdirs() }
-        val canonicalOut = outDir.canonicalPath
+        val outDir = File(task.destinationDir).also {
+            if (IsolationRuleManager.isVaultPath(it.absolutePath)) {
+                IsolationRuleManager.mkdirsInVault(it)
+            } else {
+                it.mkdirs()
+            }
+        }
+        val canonicalOut = outDir.canonicalPath.trimEnd(File.separatorChar)
+        val canonicalOutPrefix = "$canonicalOut${File.separator}"
         val totalBytes = zipFile.length().coerceAtLeast(1L)
         var extracted = 0
+        var entriesSeen = 0
         var writtenBytes = 0L
 
         emitProgress(zipFile.name, 0, 1, 0L, totalBytes, true)
@@ -550,24 +560,42 @@ object FileOperationExecutor {
             var entry = zis.nextEntry
             while (entry != null) {
                 currentCoroutineContext().ensureActive()
+                entriesSeen++
+                if (entriesSeen > maxExtractEntries) {
+                    throw java.io.IOException("Archive exceeds maximum supported entry count ($maxExtractEntries)")
+                }
                 val outFile = File(outDir, entry.name)
-                if (!outFile.canonicalPath.startsWith(canonicalOut)) {
+                val candCanon = outFile.canonicalPath.trimEnd(File.separatorChar)
+                if (candCanon != canonicalOut && !candCanon.startsWith(canonicalOutPrefix)) {
                     zis.closeEntry()
                     entry = zis.nextEntry
                     continue
                 }
                 if (entry.isDirectory) {
-                    outFile.mkdirs()
+                    if (IsolationRuleManager.isVaultPath(outFile.absolutePath)) {
+                        IsolationRuleManager.mkdirsInVault(outFile)
+                    } else {
+                        outFile.mkdirs()
+                    }
                 } else {
-                    outFile.parentFile?.mkdirs()
+                    outFile.parentFile?.let { parent ->
+                        if (IsolationRuleManager.isVaultPath(parent.absolutePath)) {
+                            IsolationRuleManager.mkdirsInVault(parent)
+                        } else {
+                            parent.mkdirs()
+                        }
+                    }
                     try {
                         BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
                             while (true) {
                                 currentCoroutineContext().ensureActive()
                                 val n = zis.read(buf)
                                 if (n < 0) break
-                                bos.write(buf, 0, n)
                                 writtenBytes += n
+                                if (writtenBytes > maxExtractBytes) {
+                                    throw java.io.IOException("Archive exceeded maximum uncompressed size limit (2 GiB)")
+                                }
+                                bos.write(buf, 0, n)
                                 emitProgress(outFile.name, extracted, extracted + 1, writtenBytes.coerceAtMost(totalBytes), totalBytes, false)
                             }
                         }

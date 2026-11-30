@@ -201,7 +201,7 @@ object AppUpdater {
             )
 
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_notification_hollow)
                 .setContentTitle("Hollow Mount v${update.latestVersion} Available")
                 .setContentText("A new release is ready. Tap to download the update.")
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
