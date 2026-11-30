@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Hollow Mount"
+rootProject.name = "HollowMount"
 
 include(":app")

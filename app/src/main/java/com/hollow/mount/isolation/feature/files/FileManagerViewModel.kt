@@ -1223,7 +1223,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                                 entries = emptyList(),
                                 itemsPath = targetPath,
                                 isLoading = false,
-                                errorMessage = "Encrypted Hollow Mount is locked — tap Unlock in the top bar."
+                                errorMessage = "Encrypted HollowMount is locked — tap Unlock in the top bar."
                             )
                         }
                         syncActiveTabSnapshot()
@@ -1421,7 +1421,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                                 entries = emptyList(),
                                 itemsPath = targetPath,
                                 isLoading = false,
-                                errorMessage = "Encrypted Hollow Mount is locked."
+                                errorMessage = "Encrypted HollowMount is locked."
                             )
                         )
                     }
@@ -1811,7 +1811,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun importExternalUrisHere(uris: List<Uri>, fromBrowseHome: Boolean = false) {
         if (uris.isEmpty()) return
         if (com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()) {
-            _notice.value = "Encrypted Hollow Mount is locked — unlock first to import files."
+            _notice.value = "Encrypted HollowMount is locked — unlock first to import files."
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1884,7 +1884,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun importExternalFolderHere(treeUri: Uri, fromBrowseHome: Boolean = false) {
         if (com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()) {
-            _notice.value = "Encrypted Hollow Mount is locked — unlock first to import folders."
+            _notice.value = "Encrypted HollowMount is locked — unlock first to import folders."
             return
         }
         viewModelScope.launch(Dispatchers.IO) {

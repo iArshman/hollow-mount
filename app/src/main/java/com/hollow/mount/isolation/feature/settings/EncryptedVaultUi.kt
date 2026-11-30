@@ -209,7 +209,7 @@ fun EncryptedVaultManagementCards(
                         Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Enable 32 GB Encrypted Hollow Mount",
+                            text = "Enable 32 GB Encrypted HollowMount",
                             fontFamily = JakartaFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp
@@ -433,7 +433,7 @@ fun EncryptedVaultManagementCards(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Set a Recovery PIN / Passphrase. Keep it safe — if you ever uninstall Hollow Mount or flash a ROM, this passphrase is the ONLY way to recover your encrypted files.",
+                        text = "Set a Recovery PIN / Passphrase. Keep it safe — if you ever uninstall HollowMount or flash a ROM, this passphrase is the ONLY way to recover your encrypted files.",
                         fontSize = 12.sp,
                         fontFamily = JakartaFontFamily,
                         color = scheme.onSurfaceVariant
@@ -467,7 +467,7 @@ fun EncryptedVaultManagementCards(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Migrate existing files", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = JakartaFontFamily)
-                            Text("Copy current Hollow Mount files inside & wipe plain copies", fontSize = 11.sp, color = scheme.onSurfaceVariant, fontFamily = JakartaFontFamily)
+                            Text("Copy current HollowMount files inside & wipe plain copies", fontSize = 11.sp, color = scheme.onSurfaceVariant, fontFamily = JakartaFontFamily)
                         }
                         Switch(checked = migrateExisting, onCheckedChange = { migrateExisting = it })
                     }
@@ -510,7 +510,7 @@ fun EncryptedVaultManagementCards(
         VaultPassphraseUnlockDialog(
             title = if (vaultState.isRecoveryAvailable) "Recover Encrypted Vault" else "Unlock Encrypted Vault",
             subtitle = if (vaultState.isRecoveryAvailable) {
-                "Existing encrypted Hollow Mount container detected at /data/local/.hollow_vault.img. Enter your Recovery Passphrase to restore all files."
+                "Existing encrypted HollowMount container detected at /data/local/.hollow_vault.img. Enter your Recovery Passphrase to restore all files."
             } else if (vaultState.requiresRebootPin) {
                 "Device rebooted — enter your Recovery PIN / Passphrase to unlock the kernel AES-256-XTS container."
             } else {

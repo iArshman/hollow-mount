@@ -10,9 +10,12 @@
 -keep class com.hollow.mount.isolation.hook.SandboxMediaQueryEngine$* { *; }
 -keep class com.hollow.mount.MainActivity {
     public static boolean isLsposedModuleActiveReal();
+    public static void markLsposedModuleActiveFromHook();
+    private static volatile boolean xposedSelfHookVerified;
 }
 -keep class com.hollow.mount.MainActivity$Companion {
     public boolean isLsposedModuleActiveReal();
+    public void markLsposedModuleActiveFromHook();
 }
 -keep class com.hollow.mount.isolation.provider.IsoVaultConfigProvider { *; }
 

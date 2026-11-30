@@ -70,6 +70,10 @@ fun MountTerminalScreen(
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
 
+    LaunchedEffect(Unit) {
+        viewModel.refreshDiagnostics()
+    }
+
     LaunchedEffect(terminalLogs.size) {
         if (terminalLogs.isNotEmpty()) {
             listState.animateScrollToItem(terminalLogs.size - 1)
@@ -87,7 +91,7 @@ fun MountTerminalScreen(
             onBack = onBack,
             actions = {
                 StatusBadge(
-                    text = if (isLsposedActive) "Hooked" else "Standby",
+                    text = if (isLsposedActive) "Hooked" else "Inactive",
                     color = if (isLsposedActive) scheme.primary else scheme.tertiary
                 )
             }

@@ -91,7 +91,7 @@ enum class EncryptedVaultUnlockMode(
     ),
     MANUAL_PIN_SESSION(
         title = "Manual / PIN Session Unlock",
-        subtitle = "Stays locked until you manually unlock with your Recovery PIN/Passphrase inside Hollow Mount."
+        subtitle = "Stays locked until you manually unlock with your Recovery PIN/Passphrase inside HollowMount."
     );
 
     companion object {

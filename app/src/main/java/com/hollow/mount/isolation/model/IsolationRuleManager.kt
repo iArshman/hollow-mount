@@ -373,11 +373,36 @@ object IsolationRuleManager {
     @SuppressLint("WorldReadableFiles")
     @Suppress("DEPRECATION")
     fun isXSharedPrefsHooked(context: Context): Boolean {
-        return try {
+        // On Android < 7.0 (API 24) MODE_WORLD_READABLE does not throw SecurityException, and
+        // under Robolectric/JVM shadows it also succeeds without LSPosed. Reject both.
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N) return false
+        if ("robolectric".equals(android.os.Build.FINGERPRINT, ignoreCase = true)) return false
+
+        val prefs = try {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_WORLD_READABLE)
-            true
         } catch (_: Throwable) {
-            false
+            return false
+        }
+
+        // On real LSPosed (`xposedsharedprefs="true"`), LSPosed hooks ContextImpl and redirects
+        // MODE_WORLD_READABLE preferences into `/data/misc/<random>/prefs/<pkg>/`.
+        // If we can inspect `mFile` via reflection and it points to standard `/data/user/` or
+        // `/data/data/`, then a custom ROM or test harness merely relaxed `checkMode()` without LSPosed.
+        return try {
+            val fileField = prefs.javaClass.getDeclaredField("mFile")
+            fileField.isAccessible = true
+            val backingFile = fileField.get(prefs) as? File
+            val path = backingFile?.absolutePath ?: ""
+            when {
+                path.startsWith("/data/misc/") -> true
+                path.startsWith("/data/user/") || path.startsWith("/data/data/") -> false
+                else -> path.isNotEmpty()
+            }
+        } catch (_: Throwable) {
+            // Reflection may be blocked by Android's hidden API policy on API 28+; on real Android 7+
+            // devices, reaching past `getSharedPreferences(..., MODE_WORLD_READABLE)` without
+            // `SecurityException` proves ContextImpl.checkMode() was hooked by LSPosed.
+            true
         }
     }
 

@@ -26,6 +26,7 @@ class SettingsViewModel(
 
     val settings: StateFlow<AppSettings> = settingsRepository.settings
     val isLsposedActive: StateFlow<Boolean> = settingsRepository.isLsposedActive
+    val hookStatus: StateFlow<com.hollow.mount.isolation.hook.IsoVaultHookBridge.FrameworkStatus> = settingsRepository.hookStatus
     val rootStatus: StateFlow<String> = settingsRepository.rootStatus
     val terminalLogs: StateFlow<List<String>> = settingsRepository.terminalLogs
     val systemMounts: StateFlow<List<MountEntry>> = settingsRepository.systemMounts
@@ -78,7 +79,7 @@ class SettingsViewModel(
     fun renameHollowMountFolder(newName: String) {
         viewModelScope.launch {
             if (EncryptedVaultManager.isEncryptedContainerEnabled()) {
-                settingsRepository.postStatusMessage("Lock or disable Encrypted Hollow Mount before renaming the mount folder.")
+                settingsRepository.postStatusMessage("Lock or disable Encrypted HollowMount before renaming the mount folder.")
                 return@launch
             }
             val trimmed = newName.trim()
@@ -89,14 +90,14 @@ class SettingsViewModel(
                 return@launch
             }
             val applied = settingsRepository.renameHollowMountFolder(trimmed)
-            settingsRepository.postStatusMessage("Hollow Mount folder renamed to /data/local/$applied")
+            settingsRepository.postStatusMessage("HollowMount folder renamed to /data/local/$applied")
         }
     }
 
     fun setHideAppFromLauncher(hide: Boolean) {
         settingsRepository.setHideAppFromLauncher(hide)
         settingsRepository.postStatusMessage(
-            if (hide) "Hollow Mount hidden from launcher" else "Hollow Mount visible in launcher"
+            if (hide) "HollowMount hidden from launcher" else "HollowMount visible in launcher"
         )
     }
 
@@ -111,6 +112,10 @@ class SettingsViewModel(
         viewModelScope.launch {
             settingsRepository.checkRoot()
         }
+    }
+
+    fun refreshDiagnostics() {
+        settingsRepository.refreshDiagnostics()
     }
 
     fun runRootCheck() {

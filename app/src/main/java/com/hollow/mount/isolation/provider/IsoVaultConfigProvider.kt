@@ -40,6 +40,16 @@ class IsoVaultConfigProvider : ContentProvider() {
         val CONTENT_URI: Uri = Uri.parse("content://$AUTHORITY/rules")
         private const val TAG = "IsoVaultProvider"
 
+        @Volatile
+        var lastRemoteHookCallMs: Long = 0L
+            private set
+
+        fun hasRecentRemoteHookActivity(): Boolean = lastRemoteHookCallMs > 0L
+
+        internal fun resetRemoteHookActivityForTests() {
+            lastRemoteHookCallMs = 0L
+        }
+
         const val METHOD_CHECK_ISOLATED = "check_isolated"
         const val METHOD_HEARTBEAT = "heartbeat"
         const val METHOD_STAT_SANDBOX = "stat_sandbox"
@@ -221,7 +231,7 @@ class IsoVaultConfigProvider : ContentProvider() {
         }
 
         if (!ensureVaultAccessibleForApp(pkg)) {
-            throw FileNotFoundException("Hollow Mount encrypted container is locked")
+            throw FileNotFoundException("HollowMount encrypted container is locked")
         }
 
         val driveRoot = resolveInitializedDriveRoot(pkg, rule)
@@ -296,6 +306,9 @@ class IsoVaultConfigProvider : ContentProvider() {
         if (!callerMayAccess(pkg)) {
             result.putString("error", "denied")
             return result
+        }
+        if (Binder.getCallingUid() != Process.myUid()) {
+            lastRemoteHookCallMs = System.currentTimeMillis()
         }
 
         val rule = loadRule(pkg)

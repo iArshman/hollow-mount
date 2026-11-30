@@ -153,6 +153,7 @@ fun OnboardingScreen(
 
     val settings by viewModel.settings.collectAsState()
     val isLsposedActive by viewModel.isLsposedActive.collectAsState()
+    val hookStatus by viewModel.hookStatus.collectAsState()
     val rootStatus by viewModel.rootStatus.collectAsState()
 
     var storageGranted by remember { mutableStateOf(hasAllFilesAccess(context)) }
@@ -224,6 +225,7 @@ fun OnboardingScreen(
     LaunchedEffect(Unit) {
         storageGranted = hasAllFilesAccess(context)
         notificationsGranted = hasNotificationPermission(context)
+        viewModel.refreshDiagnostics()
         viewModel.checkRoot()
     }
 
@@ -232,6 +234,7 @@ fun OnboardingScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 storageGranted = hasAllFilesAccess(context)
                 notificationsGranted = hasNotificationPermission(context)
+                viewModel.refreshDiagnostics()
                 viewModel.checkRoot()
             }
         }
@@ -373,7 +376,9 @@ fun OnboardingScreen(
                         rootGranted = rootGranted,
                         rootStatus = rootStatus,
                         isLsposedActive = isLsposedActive,
+                        hookSummary = hookStatus.summary,
                         onVerifyRoot = { viewModel.checkRoot() },
+                        onRecheckLsposed = { viewModel.refreshDiagnostics() },
                         cookieRotation = cookieRotation
                     )
                 }
@@ -420,7 +425,7 @@ fun OnboardingScreen(
                         text = when (pagerState.currentPage) {
                             0 -> "Get Started"
                             1 -> "Continue"
-                            else -> "Start Hollow Mount"
+                            else -> "Start HollowMount"
                         },
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold,
@@ -495,7 +500,7 @@ private fun IntroHeroPage(
         Spacer(modifier = Modifier.height(14.dp))
 
         Text(
-            text = "Hollow Mount",
+            text = "HollowMount",
             fontSize = 34.sp,
             fontWeight = FontWeight.ExtraBold,
             letterSpacing = (-0.8).sp,
@@ -655,7 +660,9 @@ private fun RootLsposedGuidePage(
     rootGranted: Boolean,
     rootStatus: String,
     isLsposedActive: Boolean,
+    hookSummary: String,
     onVerifyRoot: () -> Unit,
+    onRecheckLsposed: () -> Unit,
     cookieRotation: Float
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -701,7 +708,7 @@ private fun RootLsposedGuidePage(
         Spacer(modifier = Modifier.height(6.dp))
 
         Text(
-            text = "Hollow Mount uses Superuser and LSPosed hooks to isolate app storage without touching normal system data.",
+            text = "HollowMount uses Superuser and LSPosed hooks to isolate app storage without touching normal system data.",
             fontSize = 14.sp,
             lineHeight = 20.sp,
             color = scheme.onSurfaceVariant,
@@ -729,11 +736,11 @@ private fun RootLsposedGuidePage(
             position = M3EGroupPosition.BOTTOM,
             icon = Icons.Default.Shield,
             title = "LSPosed Module",
-            subtitle = if (isLsposedActive) "Hook active and verified" else "Enable module in LSPosed Manager",
+            subtitle = hookSummary,
             isReady = isLsposedActive,
-            actionLabel = "Inactive",
-            onAction = {},
-            actionClickable = false,
+            actionLabel = "Recheck",
+            onAction = onRecheckLsposed,
+            actionClickable = true,
             testTag = "onboarding_perm_lsposed"
         )
 
@@ -763,7 +770,7 @@ private fun RootLsposedGuidePage(
                 GuideStepItem(
                     step = "1",
                     title = "Enable in LSPosed",
-                    desc = "Open LSPosed Manager, enable Hollow Mount, and check target apps plus Hollow Mount in scope."
+                    desc = "Open LSPosed Manager, enable HollowMount, and check target apps plus HollowMount in scope."
                 )
                 GuideStepItem(
                     step = "2",
@@ -773,7 +780,7 @@ private fun RootLsposedGuidePage(
                 GuideStepItem(
                     step = "3",
                     title = "Optional Encryption",
-                    desc = "Enable 32 GB AES-256-XTS encryption anytime in Settings → Encrypted Hollow Mount."
+                    desc = "Enable 32 GB AES-256-XTS encryption anytime in Settings → Encrypted HollowMount."
                 )
             }
         }

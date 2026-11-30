@@ -162,7 +162,23 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
         // Self-hook for Manager App to confirm module status (exempted from hiding/spoofing)
         if (pkg == MODULE_PKG) {
-            for (cls in listOf("com.hollow.mount.MainActivity\$Companion", "com.hollow.mount.MainActivity")) {
+            val bridgeCls = "com.hollow.mount.isolation.hook.IsoVaultHookBridge"
+            val mainCls = "com.hollow.mount.MainActivity"
+            try {
+                val loadedBridge = XposedHelpers.findClass(bridgeCls, lpparam.classLoader)
+                XposedHelpers.callStaticMethod(
+                    loadedBridge,
+                    "onXposedModuleLoaded",
+                    IsoVaultHookBridge.HOOK_SPEC_VERSION,
+                    System.currentTimeMillis()
+                )
+            } catch (_: Throwable) {}
+            try {
+                val loadedMain = XposedHelpers.findClass(mainCls, lpparam.classLoader)
+                XposedHelpers.callStaticMethod(loadedMain, "markLsposedModuleActiveFromHook")
+            } catch (_: Throwable) {}
+
+            for (cls in listOf("com.hollow.mount.MainActivity\$Companion", mainCls)) {
                 try {
                     XposedHelpers.findAndHookMethod(cls, lpparam.classLoader, "isLsposedModuleActiveReal",
                         object : XC_MethodHook() {
@@ -171,14 +187,13 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 } catch (_: Throwable) {}
             }
             try {
-                val bridgeCls = "com.hollow.mount.isolation.hook.IsoVaultHookBridge"
                 XposedHelpers.findAndHookMethod(bridgeCls, lpparam.classLoader, "isHookActive",
                     object : XC_MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) { param.result = true }
                     })
                 XposedHelpers.findAndHookMethod(bridgeCls, lpparam.classLoader, "getHookVersion",
                     object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) { param.result = 3 }
+                        override fun beforeHookedMethod(param: MethodHookParam) { param.result = IsoVaultHookBridge.HOOK_SPEC_VERSION }
                     })
                 XposedHelpers.findAndHookMethod(bridgeCls, lpparam.classLoader, "getHeartbeatTimestamp",
                     object : XC_MethodHook() {

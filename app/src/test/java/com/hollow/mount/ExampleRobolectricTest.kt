@@ -22,7 +22,7 @@ class ExampleRobolectricTest {
     fun `read string from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
-        assertEquals("Hollow Mount", appName)
+        assertEquals("HollowMount", appName)
     }
 
     @Test
@@ -335,5 +335,46 @@ class ExampleRobolectricTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `lsposed status detection is strictly inactive without real hook and active when hook callback fires`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.hollow.mount.isolation.hook.IsoVaultHookBridge.resetHookStateForTests()
+        com.hollow.mount.isolation.provider.IsoVaultConfigProvider.resetRemoteHookActivityForTests()
+
+        try {
+            // Without LSPosed loaded, both XSharedPrefs check and FrameworkStatus MUST report inactive
+            assertFalse(
+                "isXSharedPrefsHooked must never report fake active under Robolectric",
+                IsolationRuleManager.isXSharedPrefsHooked(context)
+            )
+            val inactiveStatus = com.hollow.mount.isolation.hook.IsoVaultHookBridge.checkStatus(context)
+            assertFalse(
+                "IsoVaultHookBridge must report inactive when LSPosed has not hooked the process",
+                inactiveStatus.isHookActive
+            )
+            assertEquals(0, inactiveStatus.hookVersion)
+            assertTrue(
+                "Inactive summary must clearly indicate Inactive",
+                inactiveStatus.summary.startsWith("Inactive")
+            )
+
+            // When StorageIsolationHook invokes onXposedModuleLoaded, status must turn active
+            val now = System.currentTimeMillis()
+            com.hollow.mount.isolation.hook.IsoVaultHookBridge.onXposedModuleLoaded(
+                com.hollow.mount.isolation.hook.IsoVaultHookBridge.HOOK_SPEC_VERSION,
+                now
+            )
+            val activeStatus = com.hollow.mount.isolation.hook.IsoVaultHookBridge.checkStatus(context)
+            assertTrue("Status must be active once real hook callback fired", activeStatus.isHookActive)
+            assertEquals(com.hollow.mount.isolation.hook.IsoVaultHookBridge.HOOK_SPEC_VERSION, activeStatus.hookVersion)
+            assertEquals(now, activeStatus.lastHeartbeatMs)
+            assertTrue(activeStatus.summary.startsWith("Active"))
+        } finally {
+            com.hollow.mount.isolation.hook.IsoVaultHookBridge.resetHookStateForTests()
+            com.hollow.mount.isolation.provider.IsoVaultConfigProvider.resetRemoteHookActivityForTests()
+        }
+    }
 }
+
 

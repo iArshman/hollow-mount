@@ -65,7 +65,8 @@ class SettingsRepository(
     private val _isLsposedActive = MutableStateFlow(
         com.hollow.mount.isolation.hook.IsoVaultHookBridge.isHookActive() ||
             MainActivity.isLsposedModuleActiveReal() ||
-            IsolationRuleManager.isXSharedPrefsHooked(context)
+            IsolationRuleManager.isXSharedPrefsHooked(context) ||
+            com.hollow.mount.isolation.provider.IsoVaultConfigProvider.hasRecentRemoteHookActivity()
     )
     val isLsposedActive: StateFlow<Boolean> = _isLsposedActive.asStateFlow()
 

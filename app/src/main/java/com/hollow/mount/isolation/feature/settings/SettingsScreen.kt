@@ -96,13 +96,13 @@ private enum class SettingsSection(
     val icon: ImageVector
 ) {
     ENCRYPTED_VAULT(
-        title = "Encrypted Hollow Mount",
+        title = "Encrypted HollowMount",
         subtitle = "32 GB kernel dm-crypt AES-256-XTS • zero plaintext on flash",
         icon = Icons.Default.Lock
     ),
     APPEARANCE(
         title = "Appearance & Folder",
-        subtitle = "Dark theme, Material You colors & Hollow Mount folder name",
+        subtitle = "Dark theme, Material You colors & HollowMount folder name",
         icon = Icons.Default.Palette
     ),
     SYSTEM_DIAGNOSTICS(
@@ -122,6 +122,7 @@ fun SettingsScreen(
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
     val isLsposedActive by viewModel.isLsposedActive.collectAsState()
+    val hookStatus by viewModel.hookStatus.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val rootStatus by viewModel.rootStatus.collectAsState()
     val encryptedVaultState by viewModel.encryptedVaultState.collectAsState()
@@ -324,7 +325,7 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Text(
-                                        text = "Hollow Mount Folder Name",
+                                        text = "HollowMount Folder Name",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 15.5.sp,
                                         fontFamily = JakartaFontFamily,
@@ -449,7 +450,7 @@ fun SettingsScreen(
                                                     fontFamily = JakartaFontFamily
                                                 )
                                                 Text(
-                                                    text = if (isLsposedActive) "Module active in LSPosed" else "Module not hooked yet",
+                                                    text = hookStatus.summary,
                                                     fontSize = 12.5.sp,
                                                     color = if (isLsposedActive) scheme.primary else scheme.onSurfaceVariant,
                                                     fontFamily = JakartaFontFamily
@@ -496,7 +497,10 @@ fun SettingsScreen(
                                             )
                                         }
                                         OutlinedButton(
-                                            onClick = { viewModel.checkRoot() },
+                                            onClick = {
+                                                viewModel.refreshDiagnostics()
+                                                viewModel.checkRoot()
+                                            },
                                             shape = RoundedCornerShape(50),
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                                         ) {
@@ -595,7 +599,7 @@ fun SettingsScreen(
                     }
                     SettingsCardItem(
                         icon = Icons.Default.Storage,
-                        title = "Encrypted Hollow Mount",
+                        title = "Encrypted HollowMount",
                         subtitle = encBadge,
                         position = M3EGroupPosition.TOP,
                         onClick = { activeSubSection = SettingsSection.ENCRYPTED_VAULT },
@@ -635,7 +639,7 @@ fun SettingsScreen(
                 item {
                     SettingsCardItem(
                         icon = Icons.Default.Shield,
-                        title = "Hide Hollow Mount app",
+                        title = "Hide HollowMount app",
                         subtitle = "Keep this app hidden from system launcher.",
                         position = M3EGroupPosition.BOTTOM,
                         testTag = "settings_card_hide_app",
@@ -796,14 +800,14 @@ fun SettingsScreen(
                     }
                     // Section 1: App Lock PIN
                     Text(
-                        text = "1. App Lock PIN (Hollow Mount Startup)",
+                        text = "1. App Lock PIN (HollowMount Startup)",
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = scheme.onSurface,
                         fontFamily = JakartaFontFamily
                     )
                     Text(
-                        text = "Locks opening the Hollow Mount app. Minimum 4 characters.",
+                        text = "Locks opening the HollowMount app. Minimum 4 characters.",
                         fontSize = 12.5.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
@@ -1024,7 +1028,7 @@ fun SettingsScreen(
                     is UpdateCheckResult.UpToDate -> {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                "Hollow Mount v${state.currentVersion}",
+                                "HollowMount v${state.currentVersion}",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = scheme.primary,
@@ -1165,13 +1169,13 @@ fun SettingsScreen(
                         Icon(Icons.Default.Info, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
                     }
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text("About Hollow Mount", fontWeight = FontWeight.Bold, fontSize = 19.sp, fontFamily = JakartaFontFamily)
+                    Text("About HollowMount", fontWeight = FontWeight.Bold, fontSize = 19.sp, fontFamily = JakartaFontFamily)
                 }
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        "Hollow Mount v${BuildConfig.VERSION_NAME}",
+                        "HollowMount v${BuildConfig.VERSION_NAME}",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = scheme.onSurface,
@@ -1224,7 +1228,7 @@ fun SettingsScreen(
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Hollow Mount Setup Guide",
+                        text = "HollowMount Setup Guide",
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp,
                         fontFamily = JakartaFontFamily,
@@ -1236,8 +1240,8 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SetupStep(
                         step = "1",
-                        title = "Enable Hollow Mount in LSPosed / Vector",
-                        desc = "Open your Xposed manager, enable the Hollow Mount module, and select target apps in its scope."
+                        title = "Enable HollowMount in LSPosed / Vector",
+                        desc = "Open your Xposed manager, enable the HollowMount module, and select target apps in its scope."
                     )
                     SetupStep(
                         step = "2",

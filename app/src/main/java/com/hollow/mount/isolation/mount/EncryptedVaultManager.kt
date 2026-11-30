@@ -930,7 +930,7 @@ object EncryptedVaultManager {
             RootStorageShield.syncAndMountAsync(cleanPkgs)
             refreshState(context)
 
-            EncryptedVaultOpResult(true, "Encrypted ${sizeGb}GB Hollow Mount created & mounted across all namespaces (${selectedProfile.displayCipher}).")
+            EncryptedVaultOpResult(true, "Encrypted ${sizeGb}GB HollowMount created & mounted across all namespaces (${selectedProfile.displayCipher}).")
         } catch (t: Throwable) {
             val err = t.message ?: "Failed to create encrypted container"
             _state.value = _state.value.copy(isBusy = false, lastError = err)
@@ -997,7 +997,7 @@ object EncryptedVaultManager {
             }
 
             refreshState(context)
-            EncryptedVaultOpResult(true, "Encrypted Hollow Mount unlocked (${unsealed.profile.displayCipher}).")
+            EncryptedVaultOpResult(true, "Encrypted HollowMount unlocked (${unsealed.profile.displayCipher}).")
         } catch (t: Throwable) {
             val msg = t.message ?: "Unlock failed"
             _state.value = _state.value.copy(isBusy = false, lastError = msg)
@@ -1030,7 +1030,7 @@ object EncryptedVaultManager {
                 return EncryptedVaultOpResult(false, "Manual PIN session mode active.")
             }
             if (EncryptedVaultHeader.isManuallyLocked(context)) {
-                return EncryptedVaultOpResult(false, "Vault was manually locked — tap Unlock in Hollow Mount.")
+                return EncryptedVaultOpResult(false, "Vault was manually locked — tap Unlock in HollowMount.")
             }
         }
 
@@ -1155,7 +1155,7 @@ object EncryptedVaultManager {
 
         return when {
             res.exitCode == 0 && res.output.contains("LOCKED_OK") ->
-                EncryptedVaultOpResult(true, "Hollow Mount locked — kernel key zeroized, all apps see 0 files until Unlock.")
+                EncryptedVaultOpResult(true, "HollowMount locked — kernel key zeroized, all apps see 0 files until Unlock.")
             res.exitCode == 0 && res.output.contains("LOCKED_WARN:") ->
                 EncryptedVaultOpResult(true, res.output.substringAfter("LOCKED_WARN:").trim())
             else -> {
@@ -1330,7 +1330,7 @@ object EncryptedVaultManager {
         RootStorageShield.syncAndMountAsync(cleanPkgs)
         refreshState(context)
 
-        return EncryptedVaultOpResult(true, "Encrypted container disabled and files restored to standard Hollow Mount.")
+        return EncryptedVaultOpResult(true, "Encrypted container disabled and files restored to standard HollowMount.")
     }
 
     /**

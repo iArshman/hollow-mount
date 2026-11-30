@@ -94,9 +94,23 @@ enum class NavDestination(val label: String) {
 
 class MainActivity : ComponentActivity() {
     companion object {
+        @Volatile
+        private var xposedSelfHookVerified: Boolean = false
+
+        /**
+         * Invoked directly by StorageIsolationHook inside handleLoadPackage(com.hollow.mount).
+         * Mutating a @Volatile field prevents R8 / ART from constant-folding the active check.
+         */
+        @androidx.annotation.Keep
+        @JvmStatic
+        fun markLsposedModuleActiveFromHook() {
+            xposedSelfHookVerified = true
+        }
+
+        @androidx.annotation.Keep
         @JvmStatic
         fun isLsposedModuleActiveReal(): Boolean {
-            return false // Hooked by StorageIsolationHook on Companion and outer MainActivity
+            return xposedSelfHookVerified // Also hooked by StorageIsolationHook on Companion and outer MainActivity
         }
     }
 
@@ -158,6 +172,8 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                     ) {
                         com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.lockApp()
                         isUnlocked = false
+                    } else if (isUnlocked) {
+                        viewModel.refreshDiagnostics()
                     }
                 }
                 else -> Unit
@@ -169,6 +185,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
 
     LaunchedEffect(isUnlocked) {
         if (isUnlocked) {
+            viewModel.refreshDiagnostics()
             viewModel.checkRoot()
             com.hollow.mount.isolation.util.AppUpdater.checkInBackgroundAndNotify(context)
         }
@@ -211,7 +228,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = "Hollow Mount Locked",
+                            text = "HollowMount Locked",
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.3).sp,
@@ -371,7 +388,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Hollow Mount",
+                            text = "HollowMount",
                             fontSize = 21.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.35).sp,
@@ -469,7 +486,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
 
     if (showVaultUnlockDialog) {
         com.hollow.mount.isolation.feature.settings.VaultPassphraseUnlockDialog(
-            title = if (encryptedVaultState.isRecoveryAvailable) "Recover Encrypted Vault" else "Unlock Hollow Mount",
+            title = if (encryptedVaultState.isRecoveryAvailable) "Recover Encrypted Vault" else "Unlock HollowMount",
             subtitle = if (encryptedVaultState.requiresRebootPin) {
                 "Reboot lock active — enter your Recovery PIN / Passphrase to unlock the kernel AES-256-XTS container."
             } else {
