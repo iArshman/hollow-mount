@@ -359,29 +359,40 @@ class ExampleUnitTest {
                 "/storage/emulated/0/Download/HollowMount/Hollow_Drive/Pictures/a.jpg"
             )
         )
-        assertFalse(
-            "App-private Android/data path must not be intercepted",
+        assertTrue(
+            "App Android/data files path must be intercepted into Hollow Drive",
             IsolationRuleManager.shouldInterceptExternalPath(
                 "com.whatsapp",
                 "/storage/emulated/0/Android/data/com.whatsapp/files/log.txt"
             )
         )
-        // Verify NagramXF / Environment.buildPath step-by-step intermediate segments are never intercepted
         assertFalse(
-            "Intermediate /storage/emulated/0/Android segment must not be intercepted",
+            "Intermediate /storage/emulated/0/Android segment stays unintercepted for Android/obb",
             IsolationRuleManager.shouldInterceptExternalPath("nu.gpu.nagram", "/storage/emulated/0/Android")
         )
-        assertFalse(
-            "Intermediate /storage/emulated/0/Android/data segment must not be intercepted",
+        assertTrue(
+            "Android/data must be intercepted into Hollow Drive",
             IsolationRuleManager.shouldInterceptExternalPath("nu.gpu.nagram", "/storage/emulated/0/Android/data")
         )
-        assertFalse(
-            "NagramXF external files dir must not be intercepted",
+        assertTrue(
+            "App external files dir must be intercepted into Hollow Drive",
             IsolationRuleManager.shouldInterceptExternalPath("nu.gpu.nagram", "/storage/emulated/0/Android/data/nu.gpu.nagram/files")
         )
-        assertFalse(
-            "NagramXF external cache dir must not be intercepted",
+        assertTrue(
+            "App external cache dir must be intercepted into Hollow Drive",
             IsolationRuleManager.shouldInterceptExternalPath("nu.gpu.nagram", "/storage/emulated/0/Android/data/nu.gpu.nagram/cache")
+        )
+        assertFalse(
+            "Play Store Android/obb expansion pack must remain passthrough",
+            IsolationRuleManager.shouldInterceptExternalPath("com.example.game", "/storage/emulated/0/Android/obb/com.example.game/main.1.obb")
+        )
+        assertEquals(
+            null,
+            IsolationRuleManager.restoreAppPrivateExternalPathIfNeeded("/data/local/.HollowMount/Hollow_Drive/Android/data/nu.gpu.nagram/cache/tmp.jpg")
+        )
+        assertEquals(
+            "/storage/emulated/0/Android/obb/com.example.game/main.1.obb",
+            IsolationRuleManager.restoreAppPrivateExternalPathIfNeeded("/data/local/.HollowMount/Hollow_Drive/Android/obb/com.example.game/main.1.obb")
         )
         assertTrue(
             "NagramXF Android/media/<pkg> must be intercepted to match Context.getExternalMediaDirs()",
@@ -421,24 +432,32 @@ class ExampleUnitTest {
             val waPrivateDir = File(waImagesDir, "Private").apply { mkdirs() }
             val waSharedDir = File(tempRoot, "Android/media/com.whatsapp/WhatsApp/.Shared").apply { mkdirs() }
             val waStickersDir = File(tempRoot, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers").apply { mkdirs() }
+            val appDataDir = File(tempRoot, "Android/data/nu.gpu.nagram/files/Telegram").apply { mkdirs() }
+            val appCacheDir = File(tempRoot, "Android/data/nu.gpu.nagram/cache").apply { mkdirs() }
 
             val cameraCopy = File(waImagesDir, "IMG-20261106-WA0001.jpg").apply { writeBytes(ByteArray(128) { 1 }) }
             val sentCopy = File(waSentDir, "IMG-20261106-WA0000.jpg").apply { writeBytes(ByteArray(128) { 1 }) }
             val privateCopy = File(waPrivateDir, "IMG-20261106-WA0002.jpg").apply { writeBytes(ByteArray(128) { 1 }) }
             val sharedTemp = File(waSharedDir, "temp_capture.jpg").apply { writeBytes(ByteArray(128) { 1 }) }
             val stickerWebp = File(waStickersDir, "STK-20261106-WA0001.webp").apply { writeBytes(ByteArray(128) { 1 }) }
+            val appDataFile = File(appDataDir, "cached_avatar.jpg").apply { writeBytes(ByteArray(128) { 1 }) }
+            val appCacheFile = File(appCacheDir, "thumb_01.jpg").apply { writeBytes(ByteArray(128) { 1 }) }
 
             assertFalse(IsolationRuleManager.shouldSkipMediaScanDirectory(waImagesDir, tempRoot))
             assertTrue(IsolationRuleManager.shouldSkipMediaScanDirectory(waSentDir, tempRoot))
             assertTrue(IsolationRuleManager.shouldSkipMediaScanDirectory(waPrivateDir, tempRoot))
             assertTrue(IsolationRuleManager.shouldSkipMediaScanDirectory(waSharedDir, tempRoot))
             assertTrue(IsolationRuleManager.shouldSkipMediaScanDirectory(waStickersDir, tempRoot))
+            assertTrue(IsolationRuleManager.shouldSkipMediaScanDirectory(appDataDir, tempRoot))
+            assertTrue(IsolationRuleManager.shouldSkipMediaScanDirectory(appCacheDir, tempRoot))
 
             assertTrue("Camera capture in WhatsApp Images must be included", IsolationRuleManager.shouldIncludeMediaFile(cameraCopy, tempRoot))
             assertFalse("Outgoing copy in Sent/ must be excluded so 2 copies do not appear", IsolationRuleManager.shouldIncludeMediaFile(sentCopy, tempRoot))
             assertFalse("Private folder media must be excluded", IsolationRuleManager.shouldIncludeMediaFile(privateCopy, tempRoot))
             assertFalse("Hidden .Shared folder media must be excluded", IsolationRuleManager.shouldIncludeMediaFile(sharedTemp, tempRoot))
             assertFalse("Stickers folder must be excluded from photo gallery", IsolationRuleManager.shouldIncludeMediaFile(stickerWebp, tempRoot))
+            assertFalse("Redirected Android/data files must not pollute Gallery", IsolationRuleManager.shouldIncludeMediaFile(appDataFile, tempRoot))
+            assertFalse("Redirected Android/data cache must not pollute Gallery", IsolationRuleManager.shouldIncludeMediaFile(appCacheFile, tempRoot))
         } finally {
             tempRoot.deleteRecursively()
         }
@@ -623,6 +642,59 @@ class ExampleUnitTest {
         } catch (_: GeneralSecurityException) {
             // expected
         }
+    }
+
+    @Test
+    fun portalRelativePathSanitizationRejectsUnsafePaths() {
+        val store = com.hollow.mount.isolation.model.SettingsStore
+        assertEquals(store.DEFAULT_PORTAL_REL_PATH, store.sanitizePortalRelativePath(""))
+        assertEquals(store.DEFAULT_PORTAL_REL_PATH, store.sanitizePortalRelativePath("../.."))
+        assertEquals("escape", store.sanitizePortalRelativePath("../escape"))
+        assertEquals(store.DEFAULT_PORTAL_REL_PATH, store.sanitizePortalRelativePath("Android/data/test"))
+        assertEquals(store.DEFAULT_PORTAL_REL_PATH, store.sanitizePortalRelativePath(".thumbnails"))
+        assertEquals(store.DEFAULT_PORTAL_REL_PATH, store.sanitizePortalRelativePath("lost+found"))
+        assertEquals("Hollow_Portal", store.sanitizePortalRelativePath("/Hollow_Portal/"))
+        assertEquals("Download/Hollow_Portal", store.sanitizePortalRelativePath("\\Download\\Hollow_Portal\\"))
+
+        val src = com.hollow.mount.isolation.mount.PortalFolderManager.buildSourcePortalPath(".HollowMount")
+        assertEquals("/data/local/.HollowMount/Hollow_Drive/Portal", src)
+        assertFalse(src.endsWith("/Hollow_Drive"))
+
+        // Verify that PortalFolderManager and RootStorageShield never execute destructive
+        // `content delete --uri content://media/external/file` which unlinks files on disk via MediaProvider
+        val portalSrcFile = File("src/main/java/com/hollow/mount/isolation/mount/PortalFolderManager.kt")
+            .takeIf { it.exists() }
+            ?: File("app/src/main/java/com/hollow/mount/isolation/mount/PortalFolderManager.kt")
+        if (portalSrcFile.exists()) {
+            val nonCommentCode = portalSrcFile.readLines()
+                .filterNot { line ->
+                    val t = line.trim()
+                    t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")
+                }
+                .joinToString("\n")
+            assertFalse(
+                "PortalFolderManager executable code must never invoke content delete --uri content://media/external/file",
+                nonCommentCode.contains("content delete --uri content://media/external/file")
+            )
+            assertTrue(
+                "PortalFolderManager must harvest lower /data/media/0 files via non-recursive bind probe",
+                nonCommentCode.contains(".hollow_lower_probe_")
+            )
+        }
+
+        // Verify built-in Portal Folder Explorer validation and path building
+        val pfm = com.hollow.mount.isolation.mount.PortalFolderManager
+        assertEquals("", pfm.normalizeBrowseParentPath(""))
+        assertEquals("", pfm.normalizeBrowseParentPath("Android/data"))
+        assertEquals("Download/Vault", pfm.normalizeBrowseParentPath("/Download/./Vault/"))
+        assertEquals("Hollow_Portal", pfm.buildChildRelativePath("", "Hollow_Portal"))
+        assertEquals("Download/MyPortal", pfm.buildChildRelativePath("Download", "MyPortal"))
+        assertNull(pfm.validateNewFolderName("", "Hollow_Portal"))
+        assertNull(pfm.validateNewFolderName("Download", "Android"))
+        assertTrue(pfm.validateNewFolderName("", "Android") != null)
+        assertTrue(pfm.validateNewFolderName("", ".hidden") != null)
+        assertTrue(pfm.validateNewFolderName("", "a/b") != null)
+        assertTrue(pfm.validateNewFolderName("", "..") != null)
     }
 
     private fun assertDecryptFails(data: ByteArray) {

@@ -106,6 +106,10 @@ class SettingsRepository(
         _terminalLogs.update { (it + "[$stamp] $log").takeLast(150) }
     }
 
+    fun clearTerminalLogs() {
+        _terminalLogs.value = emptyList()
+    }
+
     fun syncFromStore() {
         synchronized(settingsLock) {
             _settings.value = SettingsStore.load(context)
@@ -117,7 +121,10 @@ class SettingsRepository(
             val currentOnDisk = SettingsStore.load(context)
             val mergedBase = _settings.value.copy(
                 encryptedContainerEnabled = currentOnDisk.encryptedContainerEnabled,
-                encryptedContainerSizeGb = currentOnDisk.encryptedContainerSizeGb
+                encryptedContainerSizeGb = currentOnDisk.encryptedContainerSizeGb,
+                portalFolderEnabled = currentOnDisk.portalFolderEnabled,
+                portalFolderRelativePath = currentOnDisk.portalFolderRelativePath,
+                portalHideFromGallery = currentOnDisk.portalHideFromGallery
             )
             transform(mergedBase).also { _settings.value = it }
         }
@@ -137,6 +144,9 @@ class SettingsRepository(
             val next = _settings.value.copy(
                 encryptedContainerEnabled = currentOnDisk.encryptedContainerEnabled,
                 encryptedContainerSizeGb = currentOnDisk.encryptedContainerSizeGb,
+                portalFolderEnabled = currentOnDisk.portalFolderEnabled,
+                portalFolderRelativePath = currentOnDisk.portalFolderRelativePath,
+                portalHideFromGallery = currentOnDisk.portalHideFromGallery,
                 onboardingCompleted = completed
             )
             _settings.value = next
@@ -184,6 +194,7 @@ class SettingsRepository(
                 _systemMounts.value = MountManager.readSystemMounts()
                 _selinuxStatus.value = MountManager.getSelinuxStatus()
                 _isLsposedActive.value = status.isHookActive
+                com.hollow.mount.isolation.mount.PortalFolderManager.refreshStatusBlocking(context)
             }
         }
     }

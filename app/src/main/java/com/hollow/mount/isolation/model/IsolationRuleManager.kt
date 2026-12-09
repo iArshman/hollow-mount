@@ -184,6 +184,18 @@ object IsolationRuleManager {
         if (name.isEmpty()) return false
         if (name.startsWith(".")) return true
         if (name.lowercase() in NON_GALLERY_DIR_NAMES) return true
+        val rel = try {
+            dir.relativeTo(driveRoot).path.replace("\\", "/").trim('/')
+        } catch (_: Throwable) {
+            extractRelative(dir.absolutePath).trim('/')
+        }
+        if (rel.equals("Android/data", ignoreCase = true) ||
+            rel.startsWith("Android/data/", ignoreCase = true) ||
+            rel.equals("Android/obb", ignoreCase = true) ||
+            rel.startsWith("Android/obb/", ignoreCase = true)
+        ) {
+            return true
+        }
         return false
     }
 
@@ -196,6 +208,11 @@ object IsolationRuleManager {
             file.relativeTo(driveRoot).path.replace("\\", "/")
         } catch (_: Throwable) {
             extractRelative(file.absolutePath)
+        }
+        if (rel.startsWith("Android/data/", ignoreCase = true) ||
+            rel.startsWith("Android/obb/", ignoreCase = true)
+        ) {
+            return false
         }
         val segments = rel.split('/')
         for (i in 0 until segments.size - 1) {
@@ -491,6 +508,7 @@ object IsolationRuleManager {
                 .putString("${pkg}_mode", mode.name)
                 .putBoolean("${pkg}_pollution", blockRootPollution)
                 .putString("${pkg}_whitelist", whitelist)
+                .remove("${pkg}_media_bridge_only")
                 .remove("${pkg}_picker_allow")
                 .commit()
             ensureWorldReadable(app)
@@ -533,24 +551,22 @@ object IsolationRuleManager {
     }
 
     /**
-     * True when a relative external-storage path points to app-private `Android/data` or `Android/obb`
-     * directories (which must never be redirected into the vault).
+     * True when a relative external-storage path points to Play Store `Android/obb` expansion packs
+     * (read-only game assets that stay on real storage). App `Android/data` (`files` & `cache`)
+     * IS redirected into the isolated Hollow Drive so mounted apps never leak cache or data onto
+     * real phone storage.
      */
     fun isAppPrivateExternalRelative(rel: String): Boolean {
         val clean = rel.trim('/')
-        return clean.equals("Android/data", ignoreCase = true) ||
-            clean.startsWith("Android/data/", ignoreCase = true) ||
-            clean.equals("Android/obb", ignoreCase = true) ||
+        return clean.equals("Android/obb", ignoreCase = true) ||
             clean.startsWith("Android/obb/", ignoreCase = true)
     }
 
     /**
-     * If an app constructs `File(Environment.getExternalStorageDirectory(), "Android/data/<pkg>/...")`
-     * after `getExternalStorageDirectory()` was redirected to the vault root, the resulting path becomes
-     * `/data/local/<vault>/Hollow_Drive/Android/data/<pkg>/...`. This helper detects that case and
-     * restores the real `/storage/emulated/0/Android/data/...` (or `Android/obb/...`) path so
-     * NagramXF's `EnvUtil`, `PluginsController`, Chaquopy, and `FileLoader` never lose access to
-     * their real app-private external directories.
+     * If an app constructs `File(Environment.getExternalStorageDirectory(), "Android/obb/<pkg>/...")`
+     * after `getExternalStorageDirectory()` was redirected to the vault root, this helper restores
+     * the real `/storage/emulated/0/Android/obb/...` path so installed Play Store OBB game assets
+     * remain accessible. `Android/data/<pkg>` is intentionally kept inside the vault.
      */
     fun restoreAppPrivateExternalPathIfNeeded(path: String): String? {
         val norm = path.replace("\\", "/").trimEnd('/')
@@ -588,8 +604,9 @@ object IsolationRuleManager {
 
     /**
      * True if [path] is an external storage path that should be intercepted and redirected
-     * into the app's virtual drive. Never intercepts paths already inside HollowMount's canonical root
-     * or app-private `/Android/data` and `/Android/obb` directories.
+     * into the app's virtual drive (including `/storage/emulated/0/Android/data/<pkg>/cache`
+     * and `files`). Never intercepts paths already inside HollowMount's canonical root or
+     * Play Store `/Android/obb` expansion directories.
      */
     fun shouldInterceptExternalPath(pkg: String, path: String): Boolean {
         val rawNorm = path.replace("\\", "/").trimEnd('/')
@@ -617,10 +634,7 @@ object IsolationRuleManager {
         val rel = extractRelative(norm)
         if (rel.equals("Android", ignoreCase = true) ||
             isAppPrivateExternalRelative(rel) ||
-            (pkg.isNotBlank() && (
-                norm.contains("/Android/data/$pkg") ||
-                norm.contains("/Android/obb/$pkg")
-            ))
+            (pkg.isNotBlank() && norm.contains("/Android/obb/$pkg"))
         ) {
             return false
         }

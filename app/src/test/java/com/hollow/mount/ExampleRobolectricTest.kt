@@ -22,7 +22,7 @@ class ExampleRobolectricTest {
     fun `read string from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
-        assertEquals("HollowMount", appName)
+        assertEquals("Hollow Mount", appName)
     }
 
     @Test
@@ -375,6 +375,71 @@ class ExampleRobolectricTest {
             com.hollow.mount.isolation.provider.IsoVaultConfigProvider.resetRemoteHookActivityForTests()
         }
     }
-}
 
+    @Test
+    fun `portal folder settings sanitize unsafe paths and control gallery nomedia policy`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = com.hollow.mount.isolation.model.SettingsStore
+
+        // Default and traversal / protected Android folder rejections
+        assertEquals(store.DEFAULT_PORTAL_REL_PATH, store.sanitizePortalRelativePath(""))
+        assertEquals(store.DEFAULT_PORTAL_REL_PATH, store.sanitizePortalRelativePath("   "))
+        assertEquals(store.DEFAULT_PORTAL_REL_PATH, store.sanitizePortalRelativePath("../.."))
+        assertEquals(store.DEFAULT_PORTAL_REL_PATH, store.sanitizePortalRelativePath("Android/data/com.foo"))
+        assertEquals(store.DEFAULT_PORTAL_REL_PATH, store.sanitizePortalRelativePath(".thumbnails"))
+        assertEquals(store.DEFAULT_PORTAL_REL_PATH, store.sanitizePortalRelativePath("lost+found"))
+
+        // Valid relative paths normalized cleanly
+        assertEquals("Hollow_Portal", store.sanitizePortalRelativePath("/Hollow_Portal/"))
+        assertEquals("Download/Hollow_Portal", store.sanitizePortalRelativePath("\\Download\\../Download/Hollow_Portal\\"))
+
+        // Gallery .nomedia policy: Portal hides from system Gallery unless Portal is enabled AND portalHideFromGallery == false
+        val base = store.load(context)
+        store.save(
+            context,
+            base.copy(
+                portalFolderEnabled = false,
+                portalFolderRelativePath = "Download/HollowVault",
+                portalHideFromGallery = false
+            )
+        )
+        assertTrue(
+            "When Portal is disabled, Portal .nomedia must stay hidden from Gallery",
+            store.shouldHidePortalFromGallery(context)
+        )
+
+        store.save(
+            context,
+            base.copy(
+                portalFolderEnabled = true,
+                portalFolderRelativePath = "Download/HollowVault",
+                portalHideFromGallery = true
+            )
+        )
+        val reloadedHidden = store.load(context)
+        assertTrue(reloadedHidden.portalFolderEnabled)
+        assertEquals("Download/HollowVault", reloadedHidden.portalFolderRelativePath)
+        assertTrue(reloadedHidden.portalHideFromGallery)
+        assertTrue(store.shouldHidePortalFromGallery(context))
+
+        store.save(
+            context,
+            base.copy(
+                portalFolderEnabled = true,
+                portalFolderRelativePath = "Download/HollowVault",
+                portalHideFromGallery = false
+            )
+        )
+        assertFalse(
+            "When Portal is enabled with hideFromGallery=false, Portal .nomedia should be omitted",
+            store.shouldHidePortalFromGallery(context)
+        )
+
+        val portalSrc = com.hollow.mount.isolation.mount.PortalFolderManager.buildSourcePortalPath(".HollowMount")
+        assertTrue(
+            "Portal source MUST be dedicated Hollow_Drive/Portal subfolder, never Hollow_Drive root",
+            portalSrc.endsWith("/Hollow_Drive/Portal")
+        )
+    }
+}
 

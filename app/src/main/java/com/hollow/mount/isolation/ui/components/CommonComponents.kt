@@ -80,7 +80,7 @@ object AppIconBitmapCache {
 
     fun getOrDecode(packageName: String, drawable: Drawable?, sizePx: Int = 144): ImageBitmap? {
         if (drawable == null) return null
-        val key = "${packageName}_${drawable.hashCode()}_$sizePx"
+        val key = "${packageName}_$sizePx"
         cache.get(key)?.let { return it }
         return try {
             val bitmap = if (
@@ -258,10 +258,10 @@ fun StatusBadge(
 fun ModeBadge(mode: IsolationMode) {
     val scheme = MaterialTheme.colorScheme
     val (color, label) = when (mode) {
-        IsolationMode.SANDBOX_REDIRECT -> Pair(scheme.secondary, "Per-App Sandbox")
-        IsolationMode.SHARED_WORKSPACE -> Pair(scheme.primary, "Hollow Workspace")
-        IsolationMode.FAKE_EMPTY -> Pair(scheme.tertiary, "Hide Photos")
-        IsolationMode.READ_ONLY -> Pair(LavenderAccent, "Read-Only")
+        IsolationMode.SANDBOX_REDIRECT -> Pair(scheme.secondary, "Separate Folder")
+        IsolationMode.SHARED_WORKSPACE -> Pair(scheme.primary, "Private Drive")
+        IsolationMode.FAKE_EMPTY -> Pair(scheme.tertiary, "Empty Gallery")
+        IsolationMode.READ_ONLY -> Pair(LavenderAccent, "View Only")
     }
     StatusBadge(text = label, color = color)
 }
@@ -380,13 +380,17 @@ fun VercelSearchBar(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    imeAction: androidx.compose.ui.text.input.ImeAction = androidx.compose.ui.text.input.ImeAction.Search,
+    onSearch: (() -> Unit)? = null
 ) {
     com.hollow.mount.ui.m3e.M3ESearchBar(
         value = value,
         onValueChange = onValueChange,
         placeholder = placeholder,
-        modifier = modifier
+        modifier = modifier,
+        imeAction = imeAction,
+        onSearch = onSearch
     )
 }
 

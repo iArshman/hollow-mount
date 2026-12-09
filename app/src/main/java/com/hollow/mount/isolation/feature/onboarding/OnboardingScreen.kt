@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -62,6 +63,8 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -103,6 +106,7 @@ import com.hollow.mount.ui.m3e.M3EGroupPosition
 import com.hollow.mount.ui.m3e.M3EGroupedCard
 import com.hollow.mount.ui.m3e.M3EMotion
 import com.hollow.mount.ui.m3e.M3ETonalIconButton
+import com.hollow.mount.ui.m3e.rememberReducedMotionEnabled
 import com.hollow.mount.ui.theme.JakartaFontFamily
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -150,6 +154,8 @@ fun OnboardingScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val reducedMotion = rememberReducedMotionEnabled()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     val settings by viewModel.settings.collectAsState()
     val isLsposedActive by viewModel.isLsposedActive.collectAsState()
@@ -202,7 +208,11 @@ fun OnboardingScreen(
                     context.startActivity(
                         Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     )
-                } catch (_: Throwable) {}
+                } catch (_: Throwable) {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Unable to open system storage settings.")
+                    }
+                }
             }
         } else {
             val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -242,29 +252,38 @@ fun OnboardingScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val waveTransition = rememberInfiniteTransition(label = "onboarding_wave_motion")
-    val wavePhase by waveTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "onboarding_wave_phase"
-    )
-    val cookieRotation by waveTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 26000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "onboarding_cookie_rotation"
-    )
+    val wavePhase: Float
+    val cookieRotation: Float
+    if (reducedMotion) {
+        wavePhase = 0f
+        cookieRotation = 0f
+    } else {
+        val waveTransition = rememberInfiniteTransition(label = "onboarding_wave_motion")
+        val animatedWave by waveTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 5200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "onboarding_wave_phase"
+        )
+        val animatedRotation by waveTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 26000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "onboarding_cookie_rotation"
+        )
+        wavePhase = animatedWave
+        cookieRotation = animatedRotation
+    }
 
     val stepProgress by animateFloatAsState(
         targetValue = (pagerState.currentPage + 1) / 3f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (reducedMotion) androidx.compose.animation.core.snap() else spring(stiffness = Spring.StiffnessMediumLow),
         label = "step_wavy_progress"
     )
 
@@ -335,7 +354,7 @@ fun OnboardingScreen(
                     onClick = { viewModel.setDarkTheme(!settings.darkTheme) },
                     icon = if (settings.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
                     contentDescription = if (settings.darkTheme) "Switch to light theme" else "Switch to dark theme",
-                    size = 42.dp,
+                    size = 48.dp,
                     iconSize = 19.dp,
                     modifier = Modifier.testTag("btn_onboarding_theme_toggle")
                 )
@@ -422,10 +441,11 @@ fun OnboardingScreen(
                         .testTag("btn_onboarding_continue")
                 ) {
                     Text(
-                        text = when (pagerState.currentPage) {
-                            0 -> "Get Started"
-                            1 -> "Continue"
-                            else -> "Start HollowMount"
+                        text = when {
+                            pagerState.currentPage == 0 -> "Get Started"
+                            pagerState.currentPage == 1 -> "Continue"
+                            onDismiss != null -> "Done"
+                            else -> "Start Hollow Mount"
                         },
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold,
@@ -440,6 +460,14 @@ fun OnboardingScreen(
                 }
             }
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 84.dp)
+        )
     }
 }
 
@@ -500,7 +528,7 @@ private fun IntroHeroPage(
         Spacer(modifier = Modifier.height(14.dp))
 
         Text(
-            text = "HollowMount",
+            text = "Hollow Mount",
             fontSize = 34.sp,
             fontWeight = FontWeight.ExtraBold,
             letterSpacing = (-0.8).sp,
@@ -512,7 +540,7 @@ private fun IntroHeroPage(
         Spacer(modifier = Modifier.height(10.dp))
 
         Text(
-            text = "Keep apps neatly sandboxed in their own private workspace with optional kernel-level AES-256-XTS encryption.",
+            text = "Keep selected apps in their own private storage space, with optional password lock.",
             fontSize = 15.sp,
             lineHeight = 22.sp,
             color = scheme.onSurfaceVariant,
@@ -531,20 +559,20 @@ private fun IntroHeroPage(
             IntroFeatureTile(
                 position = M3EGroupPosition.TOP,
                 icon = Icons.Default.Apps,
-                title = "Per-App Sandboxing",
-                subtitle = "Redirect app folders cleanly into Hollow Drive"
+                title = "Private App Storage",
+                subtitle = "Give each app its own clean, isolated folder"
             )
             IntroFeatureTile(
                 position = M3EGroupPosition.MIDDLE,
                 icon = Icons.Default.Lock,
-                title = "Optional dm-crypt Vault",
-                subtitle = "Zero plaintext on disk when encrypted mode is enabled"
+                title = "Optional Drive Lock",
+                subtitle = "Lock your entire private drive with a password"
             )
             IntroFeatureTile(
                 position = M3EGroupPosition.BOTTOM,
                 icon = Icons.Default.Folder,
-                title = "Private Files & Gallery",
-                subtitle = "Built-in dual-pane explorer, viewers & recycle bin"
+                title = "Private Files & Safe",
+                subtitle = "Built-in file browser, gallery & locked Safe Folder"
             )
         }
     }
@@ -696,7 +724,7 @@ private fun RootLsposedGuidePage(
         Spacer(modifier = Modifier.height(18.dp))
 
         Text(
-            text = "Root & LSPosed Guide",
+            text = "Setup Guide",
             fontSize = 27.sp,
             fontWeight = FontWeight.ExtraBold,
             letterSpacing = (-0.5).sp,
@@ -708,7 +736,7 @@ private fun RootLsposedGuidePage(
         Spacer(modifier = Modifier.height(6.dp))
 
         Text(
-            text = "HollowMount uses Superuser and LSPosed hooks to isolate app storage without touching normal system data.",
+            text = "Hollow Mount uses Root and LSPosed to keep selected apps in private storage.",
             fontSize = 14.sp,
             lineHeight = 20.sp,
             color = scheme.onSurfaceVariant,
@@ -722,10 +750,10 @@ private fun RootLsposedGuidePage(
         ExpressivePermissionCard(
             position = M3EGroupPosition.TOP,
             icon = Icons.Default.Terminal,
-            title = "Superuser (Root)",
+            title = "Root Access",
             subtitle = rootStatus,
             isReady = rootGranted,
-            actionLabel = "Verify",
+            actionLabel = "Check",
             onAction = onVerifyRoot,
             testTag = "onboarding_perm_root"
         )
@@ -760,7 +788,7 @@ private fun RootLsposedGuidePage(
                     .padding(18.dp)
             ) {
                 Text(
-                    text = "HOW TO ACTIVATE",
+                    text = "HOW TO GET STARTED",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.0.sp,
@@ -770,17 +798,17 @@ private fun RootLsposedGuidePage(
                 GuideStepItem(
                     step = "1",
                     title = "Enable in LSPosed",
-                    desc = "Open LSPosed Manager, enable HollowMount, and check target apps plus HollowMount in scope."
+                    desc = "Open LSPosed Manager, turn on Hollow Mount, and select the apps you want to isolate."
                 )
                 GuideStepItem(
                     step = "2",
-                    title = "Select Apps on Home",
-                    desc = "Tap '+ Add App' on the Home screen and enable isolation for any app."
+                    title = "Add Apps on Home",
+                    desc = "Tap '+ Add App' on Home and switch on protection for any app."
                 )
                 GuideStepItem(
                     step = "3",
-                    title = "Optional Encryption",
-                    desc = "Enable 32 GB AES-256-XTS encryption anytime in Settings → Encrypted HollowMount."
+                    title = "Optional Drive Lock",
+                    desc = "Turn on Drive Encryption anytime in Settings → Drive Encryption."
                 )
             }
         }
@@ -943,17 +971,19 @@ private fun ExpressivePermissionCard(
                     shape = CircleShape,
                     color = if (actionClickable) scheme.primary else scheme.surfaceContainerHighest,
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
                         .clip(CircleShape)
                         .then(if (actionClickable) Modifier.clickable(onClick = onAction) else Modifier)
                 ) {
-                    Text(
-                        text = actionLabel,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (actionClickable) scheme.onPrimary else scheme.onSurfaceVariant,
-                        fontFamily = JakartaFontFamily,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Text(
+                            text = actionLabel,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (actionClickable) scheme.onPrimary else scheme.onSurfaceVariant,
+                            fontFamily = JakartaFontFamily
+                        )
+                    }
                 }
             }
         }

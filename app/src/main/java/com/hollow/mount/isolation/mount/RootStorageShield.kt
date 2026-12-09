@@ -43,7 +43,9 @@ object RootStorageShield {
 
     private val mountedPackages = ConcurrentHashMap.newKeySet<String>()
     private val fullySetupPackages = ConcurrentHashMap.newKeySet<String>()
+    private val appOpsGrantedPackages = ConcurrentHashMap.newKeySet<String>()
     private val baseInitialized = AtomicBoolean(false)
+    private val mgrPermissionsGranted = AtomicBoolean(false)
     private val mediaPurgeScheduled = AtomicBoolean(false)
 
     @Volatile
@@ -155,6 +157,10 @@ object RootStorageShield {
         val cleanNew = IsolationRuleManager.sanitizeFolderName(newName)
         val oldPath = "/data/local/$cleanOld"
         val newPath = "/data/local/$cleanNew"
+        val appCtx = com.hollow.mount.IsoVaultApp.instanceOrNull()
+        if (appCtx != null) {
+            PortalFolderManager.unmountPortalForVaultLockBlocking(appCtx)
+        }
         val script = """
             OLD_VAULT=${shellQuote(oldPath)}
             NEW_VAULT=${shellQuote(newPath)}
@@ -162,8 +168,8 @@ object RootStorageShield {
             if [ "${'$'}OLD_VAULT" != "${'$'}NEW_VAULT" ] && [ -d "${'$'}OLD_VAULT" ] && [ ! -e "${'$'}NEW_VAULT" ]; then
                 mv "${'$'}OLD_VAULT" "${'$'}NEW_VAULT" 2>/dev/null || true
             fi
-            mkdir -p "${'$'}NEW_VAULT/Hollow_Drive" "${'$'}NEW_VAULT/Hollow_Drive/Android/media" "${'$'}NEW_VAULT/Hollow_Drive/DCIM/Camera" "${'$'}NEW_VAULT/Hollow_Drive/Pictures" "${'$'}NEW_VAULT/Hollow_Drive/Movies" "${'$'}NEW_VAULT/Hollow_Drive/Music" "${'$'}NEW_VAULT/Hollow_Drive/Download" "${'$'}NEW_VAULT/Hollow_Drive/Documents" "${'$'}NEW_VAULT/Hollow_Drive/Telegram" "${'$'}NEW_VAULT/Drives" 2>/dev/null || true
-            touch "${'$'}NEW_VAULT/.nomedia" "${'$'}NEW_VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
+            mkdir -p "${'$'}NEW_VAULT/Hollow_Drive" "${'$'}NEW_VAULT/Hollow_Drive/Android/data" "${'$'}NEW_VAULT/Hollow_Drive/Android/media" "${'$'}NEW_VAULT/Hollow_Drive/DCIM/Camera" "${'$'}NEW_VAULT/Hollow_Drive/Pictures" "${'$'}NEW_VAULT/Hollow_Drive/Movies" "${'$'}NEW_VAULT/Hollow_Drive/Music" "${'$'}NEW_VAULT/Hollow_Drive/Download" "${'$'}NEW_VAULT/Hollow_Drive/Documents" "${'$'}NEW_VAULT/Hollow_Drive/Telegram" "${'$'}NEW_VAULT/Drives" 2>/dev/null || true
+            touch "${'$'}NEW_VAULT/.nomedia" "${'$'}NEW_VAULT/Hollow_Drive/.nomedia" "${'$'}NEW_VAULT/Hollow_Drive/Android/data/.nomedia" 2>/dev/null || true
             chown -R 1023:1023 "${'$'}NEW_VAULT" 2>/dev/null || true
             chmod -R 2777 "${'$'}NEW_VAULT/Hollow_Drive" "${'$'}NEW_VAULT/Drives" 2>/dev/null || true
             chmod 0711 "${'$'}NEW_VAULT" 2>/dev/null || true
@@ -176,6 +182,9 @@ object RootStorageShield {
                 baseInitialized.set(true)
                 initializedVaultPath = newPath
                 _mountEpoch.value = System.currentTimeMillis()
+                if (appCtx != null) {
+                    PortalFolderManager.syncWithCurrentStateAsync(appCtx)
+                }
             }
             ok
         } catch (_: Throwable) {
@@ -229,19 +238,28 @@ object RootStorageShield {
 
         if (targetPath != null && IsolationRuleManager.isVaultPath(targetPath.absolutePath)) {
             val absTarget = targetPath.absolutePath
-            val isDirTarget = targetPath.isDirectory
-            val modeCmd = if (isDirTarget) {
-                "chmod -R 2777 \"\$TARGET\" 2>/dev/null || true"
-            } else {
-                "chmod 0666 \"\$TARGET\" 2>/dev/null || true"
-            }
             val script = """
                 VAULT=${shellQuote(activeVaultPath)}
                 TARGET=${shellQuote(absTarget)}
                 chmod 0711 /data /data/local "${'$'}VAULT" 2>/dev/null || true
-                chown -R 1023:1023 "${'$'}TARGET" 2>/dev/null || true
-                $modeCmd
-                chcon -R u:object_r:media_rw_data_file:s0 "${'$'}TARGET" 2>/dev/null || true
+                CUR=${'$'}(dirname "${'$'}TARGET")
+                while [ "${'$'}CUR" != "${'$'}VAULT" ] && [ "${'$'}CUR" != "/" ] && [ "${'$'}CUR" != "." ]; do
+                    [ -e "${'$'}CUR" ] || break
+                    chown 1023:1023 "${'$'}CUR" 2>/dev/null || true
+                    chmod 2777 "${'$'}CUR" 2>/dev/null || true
+                    chcon u:object_r:media_rw_data_file:s0 "${'$'}CUR" 2>/dev/null || true
+                    CUR=${'$'}(dirname "${'$'}CUR")
+                done
+                if [ -d "${'$'}TARGET" ]; then
+                    chown -R 1023:1023 "${'$'}TARGET" 2>/dev/null || true
+                    find "${'$'}TARGET" -type d -exec chmod 2777 {} + 2>/dev/null || chmod -R 2777 "${'$'}TARGET" 2>/dev/null || true
+                    find "${'$'}TARGET" -type f -exec chmod 0666 {} + 2>/dev/null || true
+                    chcon -R u:object_r:media_rw_data_file:s0 "${'$'}TARGET" 2>/dev/null || true
+                elif [ -e "${'$'}TARGET" ]; then
+                    chown 1023:1023 "${'$'}TARGET" 2>/dev/null || true
+                    chmod 0666 "${'$'}TARGET" 2>/dev/null || true
+                    chcon u:object_r:media_rw_data_file:s0 "${'$'}TARGET" 2>/dev/null || true
+                fi
             """.trimIndent()
             return try {
                 MountManager.runAsRoot(script, timeoutSeconds = 5L).exitCode == 0
@@ -254,7 +272,7 @@ object RootStorageShield {
             """
             MGR_PKG='${IsolationRuleManager.MODULE_PKG}'
             appops set "${'$'}MGR_PKG" MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
-            appops set "${'$'}MGR_PKG" LEGACY_storage allow 2>/dev/null || true
+            appops set "${'$'}MGR_PKG" LEGACY_STORAGE allow 2>/dev/null || true
             """.trimIndent()
         } else {
             ""
@@ -263,8 +281,8 @@ object RootStorageShield {
             VAULT=${shellQuote(activeVaultPath)}
             $mgrAppOps
             chmod 0711 /data /data/local 2>/dev/null || true
-            mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Hollow_Drive/Android/media" "${'$'}VAULT/Hollow_Drive/DCIM/Camera" "${'$'}VAULT/Hollow_Drive/Pictures" "${'$'}VAULT/Hollow_Drive/Movies" "${'$'}VAULT/Hollow_Drive/Music" "${'$'}VAULT/Hollow_Drive/Download" "${'$'}VAULT/Hollow_Drive/Documents" "${'$'}VAULT/Hollow_Drive/Telegram" "${'$'}VAULT/Drives" 2>/dev/null || true
-            touch "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
+            mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Hollow_Drive/Android/data" "${'$'}VAULT/Hollow_Drive/Android/media" "${'$'}VAULT/Hollow_Drive/DCIM/Camera" "${'$'}VAULT/Hollow_Drive/Pictures" "${'$'}VAULT/Hollow_Drive/Movies" "${'$'}VAULT/Hollow_Drive/Music" "${'$'}VAULT/Hollow_Drive/Download" "${'$'}VAULT/Hollow_Drive/Documents" "${'$'}VAULT/Hollow_Drive/Telegram" "${'$'}VAULT/Drives" 2>/dev/null || true
+            touch "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" "${'$'}VAULT/Hollow_Drive/Android/data/.nomedia" 2>/dev/null || true
             chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
             chmod -R 2777 "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
             chmod 0711 "${'$'}VAULT" 2>/dev/null || true
@@ -283,17 +301,30 @@ object RootStorageShield {
     }
 
     /**
-     * Runs MediaProvider cleanup once on a separate background thread after mount settles,
-     * so `content delete` never blocks app launch or file browsing.
+     * Ensures [file] inside the vault is readable by HollowMount (and returns true when readable).
+     * Automatically repairs `0600`/`:cA,cB` permissions written directly by Root-Guarded apps.
+     */
+    fun ensureFileReadableBlocking(file: File): Boolean {
+        if (file.exists() && file.canRead()) return true
+        if (EncryptedVaultManager.isEncryptedContainerLocked()) return false
+        if (!IsolationRuleManager.isVaultPath(file.absolutePath)) return file.canRead()
+        repairVaultPermissionsBlocking(file)
+        return file.exists() && file.canRead()
+    }
+
+    /**
+     * Ensures `.nomedia` markers exist inside the vault root once on a separate background thread
+     * after mount settles, without ever calling `content delete` (which physically unlinks files).
      */
     private fun scheduleMediaPurgeOnce() {
         if (!mediaPurgeScheduled.compareAndSet(false, true)) return
         cleanupExecutor.execute {
             try {
                 Thread.sleep(2000L)
+                val vaultPath = IsolationRuleManager.CANONICAL_BASE_PATH
                 MountManager.runAsRoot(
-                    "content delete --uri content://media/external/file --where \"_data LIKE '/data/local/%' OR _data LIKE '%/.HollowMount/%'\" >/dev/null 2>&1 || true",
-                    timeoutSeconds = 10L
+                    "touch ${shellQuote("$vaultPath/.nomedia")} ${shellQuote("$vaultPath/Hollow_Drive/.nomedia")} 2>/dev/null || true",
+                    timeoutSeconds = 6L
                 )
             } catch (_: Throwable) {
             }
@@ -351,43 +382,70 @@ object RootStorageShield {
         val pkgLoopBuilder = StringBuilder()
         for (pkg in pendingPkgs) {
             if (!IsolationRuleManager.isValidPackageName(pkg)) continue
-            pkgLoopBuilder.append("prepare_app_sandbox ").append(shellQuote(pkg)).append('\n')
+            val needAppOps = if (appOpsGrantedPackages.contains(pkg)) "0" else "1"
+            pkgLoopBuilder.append("prepare_app_sandbox ")
+                .append(shellQuote(pkg))
+                .append(' ')
+                .append(needAppOps)
+                .append('\n')
         }
 
+        val applyMgrAppOps = mgrPermissionsGranted.compareAndSet(false, true)
         val baseSetupBlock = if (needBaseSetup) {
+            val mgrBlock = if (applyMgrAppOps) {
+                """
+                # 1. Grant Hollow Mount full storage access via appops once per session
+                appops set "${'$'}MGR_PKG" MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
+                appops set "${'$'}MGR_PKG" LEGACY_STORAGE allow 2>/dev/null || true
+                pm grant "${'$'}MGR_PKG" android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
+                pm grant "${'$'}MGR_PKG" android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null || true
+                cmd package set-force-queryable "${'$'}MGR_PKG" true 2>/dev/null || true
+                """.trimIndent()
+            } else {
+                ""
+            }
             """
-            # 1. Grant Hollow Mount full storage access via appops once per session
-            appops set "${'$'}MGR_PKG" MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
-            appops set "${'$'}MGR_PKG" LEGACY_storage allow 2>/dev/null || true
-            pm grant "${'$'}MGR_PKG" android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
-            pm grant "${'$'}MGR_PKG" android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null || true
-            cmd package set-force-queryable "${'$'}MGR_PKG" true 2>/dev/null || true
+            $mgrBlock
 
             # 2. Ensure /data and /data/local have traverse-only (0711) permissions and pre-create shared standard folders
+            VAULT_ALREADY_OWNED=0
+            if [ -d "${'$'}VAULT/Hollow_Drive" ] && [ -d "${'$'}VAULT/Drives" ] && [ "${'$'}(stat -c '%u:%g' "${'$'}VAULT/Hollow_Drive" 2>/dev/null || echo '')" = "1023:1023" ]; then
+                VAULT_ALREADY_OWNED=1
+            fi
             chmod 0711 /data /data/local 2>/dev/null || true
-            mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Hollow_Drive/Android/media" "${'$'}VAULT/Hollow_Drive/DCIM/Camera" "${'$'}VAULT/Hollow_Drive/Pictures" "${'$'}VAULT/Hollow_Drive/Movies" "${'$'}VAULT/Hollow_Drive/Music" "${'$'}VAULT/Hollow_Drive/Download" "${'$'}VAULT/Hollow_Drive/Documents" "${'$'}VAULT/Hollow_Drive/Telegram" "${'$'}VAULT/Drives" 2>/dev/null || true
-            touch "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
+            mkdir -p "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Hollow_Drive/Android/data" "${'$'}VAULT/Hollow_Drive/Android/media" "${'$'}VAULT/Hollow_Drive/DCIM/Camera" "${'$'}VAULT/Hollow_Drive/Pictures" "${'$'}VAULT/Hollow_Drive/Movies" "${'$'}VAULT/Hollow_Drive/Music" "${'$'}VAULT/Hollow_Drive/Download" "${'$'}VAULT/Hollow_Drive/Documents" "${'$'}VAULT/Hollow_Drive/Telegram" "${'$'}VAULT/Drives" 2>/dev/null || true
+            touch "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" "${'$'}VAULT/Hollow_Drive/Android/data/.nomedia" 2>/dev/null || true
             """.trimIndent()
         } else {
-            ""
+            "VAULT_ALREADY_OWNED=1"
         }
 
         val permissionsBlock = if (needBaseSetup) {
             """
-            # Set media_rw ownership, 2777 on drives, 0711 traverse-only on outer vault container, and media_rw_data_file:s0 label
-            chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
-            chmod -R 2777 "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
-            chmod 0711 "${'$'}VAULT" 2>/dev/null || true
-            chcon -R u:object_r:media_rw_data_file:s0 "${'$'}VAULT" 2>/dev/null || true
+            if [ "${'$'}VAULT_ALREADY_OWNED" = "1" ]; then
+                # Fast O(1) top-level verification on unlock/re-attach (avoids walking gigabytes of user files)
+                chown 1023:1023 "${'$'}VAULT" "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" "${'$'}VAULT/Hollow_Drive/Android" "${'$'}VAULT/Hollow_Drive/Android/data" "${'$'}VAULT/Hollow_Drive/Android/media" "${'$'}VAULT/Hollow_Drive/Android/data/.nomedia" 2>/dev/null || true
+                chmod 2777 "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
+                chmod 0711 "${'$'}VAULT" 2>/dev/null || true
+                chcon u:object_r:media_rw_data_file:s0 "${'$'}VAULT" "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" "${'$'}VAULT/.nomedia" "${'$'}VAULT/Hollow_Drive/.nomedia" 2>/dev/null || true
+            else
+                # First-time vault directory initialization
+                chown -R 1023:1023 "${'$'}VAULT" 2>/dev/null || true
+                chmod -R 2777 "${'$'}VAULT/Hollow_Drive" "${'$'}VAULT/Drives" 2>/dev/null || true
+                chmod 0711 "${'$'}VAULT" 2>/dev/null || true
+                chcon -R u:object_r:media_rw_data_file:s0 "${'$'}VAULT" 2>/dev/null || true
+            fi
             """.trimIndent()
         } else {
             // Incremental package setup: only touch newly added package directories (avoid full-vault recursive walk)
             val scopedFix = StringBuilder()
             for (pkg in pendingPkgs) {
                 val qPkg = shellQuote(pkg)
-                scopedFix.appendLine("chown -R 1023:1023 \"\$VAULT/Drives/\"$qPkg \"\$VAULT/Hollow_Drive/Android/media/\"$qPkg 2>/dev/null || true")
-                scopedFix.appendLine("chmod -R 2777 \"\$VAULT/Drives/\"$qPkg \"\$VAULT/Hollow_Drive/Android/media/\"$qPkg 2>/dev/null || true")
-                scopedFix.appendLine("chcon -R u:object_r:media_rw_data_file:s0 \"\$VAULT/Drives/\"$qPkg \"\$VAULT/Hollow_Drive/Android/media/\"$qPkg 2>/dev/null || true")
+                scopedFix.appendLine("if [ \"\$(stat -c '%u:%g' \"\$VAULT/Drives/\"$qPkg 2>/dev/null || echo '')\" != \"1023:1023\" ]; then")
+                scopedFix.appendLine("    chown -R 1023:1023 \"\$VAULT/Drives/\"$qPkg \"\$VAULT/Hollow_Drive/Android/data/\"$qPkg \"\$VAULT/Hollow_Drive/Android/media/\"$qPkg 2>/dev/null || true")
+                scopedFix.appendLine("    chmod -R 2777 \"\$VAULT/Drives/\"$qPkg \"\$VAULT/Hollow_Drive/Android/data/\"$qPkg \"\$VAULT/Hollow_Drive/Android/media/\"$qPkg 2>/dev/null || true")
+                scopedFix.appendLine("    chcon -R u:object_r:media_rw_data_file:s0 \"\$VAULT/Drives/\"$qPkg \"\$VAULT/Hollow_Drive/Android/data/\"$qPkg \"\$VAULT/Hollow_Drive/Android/media/\"$qPkg 2>/dev/null || true")
+                scopedFix.appendLine("fi")
             }
             scopedFix.toString().trimIndent()
         }
@@ -401,18 +459,31 @@ object RootStorageShield {
 
             prepare_app_sandbox() {
                 PKG="${'$'}1"
-                mkdir -p "${'$'}VAULT/Hollow_Drive/Android/media/${'$'}PKG" "${'$'}VAULT/Drives/${'$'}PKG" "${'$'}VAULT/Drives/${'$'}PKG/Android/media/${'$'}PKG" "${'$'}VAULT/Drives/${'$'}PKG/DCIM/Camera" "${'$'}VAULT/Drives/${'$'}PKG/Pictures" "${'$'}VAULT/Drives/${'$'}PKG/Movies" "${'$'}VAULT/Drives/${'$'}PKG/Music" "${'$'}VAULT/Drives/${'$'}PKG/Download" "${'$'}VAULT/Drives/${'$'}PKG/Documents" "${'$'}VAULT/Drives/${'$'}PKG/Telegram" 2>/dev/null || true
-                touch "${'$'}VAULT/Drives/${'$'}PKG/.nomedia" 2>/dev/null || true
-                if [ -d "${'$'}LOWER/Android/data/${'$'}PKG" ]; then
-                    restorecon -R "${'$'}LOWER/Android/data/${'$'}PKG" 2>/dev/null || true
+                DO_APPOPS="${'$'}2"
+                PKG_DRIVE="${'$'}VAULT/Drives/${'$'}PKG"
+                IS_NEW_PKG=1
+                if [ -d "${'$'}PKG_DRIVE" ] && [ "${'$'}(stat -c '%u:%g' "${'$'}PKG_DRIVE" 2>/dev/null || echo '')" = "1023:1023" ]; then
+                    IS_NEW_PKG=0
                 fi
-                if [ -d "/data/user/0/${'$'}PKG" ]; then
-                    chmod -R go-w "/data/user/0/${'$'}PKG/files" "/data/user/0/${'$'}PKG/cache" "/data/user/0/${'$'}PKG/code_cache" 2>/dev/null || true
+                if [ "${'$'}IS_NEW_PKG" = "1" ]; then
+                    mkdir -p "${'$'}VAULT/Hollow_Drive/Android/data/${'$'}PKG/files" "${'$'}VAULT/Hollow_Drive/Android/data/${'$'}PKG/cache" "${'$'}VAULT/Hollow_Drive/Android/media/${'$'}PKG" "${'$'}PKG_DRIVE" "${'$'}PKG_DRIVE/Android/data/${'$'}PKG/files" "${'$'}PKG_DRIVE/Android/data/${'$'}PKG/cache" "${'$'}PKG_DRIVE/Android/media/${'$'}PKG" "${'$'}PKG_DRIVE/DCIM/Camera" "${'$'}PKG_DRIVE/Pictures" "${'$'}PKG_DRIVE/Movies" "${'$'}PKG_DRIVE/Music" "${'$'}PKG_DRIVE/Download" "${'$'}PKG_DRIVE/Documents" "${'$'}PKG_DRIVE/Telegram" 2>/dev/null || true
+                    touch "${'$'}VAULT/Hollow_Drive/Android/data/.nomedia" "${'$'}PKG_DRIVE/.nomedia" "${'$'}PKG_DRIVE/Android/data/.nomedia" 2>/dev/null || true
+                    chown -R 1023:1023 "${'$'}PKG_DRIVE" "${'$'}VAULT/Hollow_Drive/Android/data/${'$'}PKG" "${'$'}VAULT/Hollow_Drive/Android/media/${'$'}PKG" 2>/dev/null || true
+                    chmod -R 2777 "${'$'}PKG_DRIVE" "${'$'}VAULT/Hollow_Drive/Android/data/${'$'}PKG" "${'$'}VAULT/Hollow_Drive/Android/media/${'$'}PKG" 2>/dev/null || true
+                    chcon -R u:object_r:media_rw_data_file:s0 "${'$'}PKG_DRIVE" "${'$'}VAULT/Hollow_Drive/Android/data/${'$'}PKG" "${'$'}VAULT/Hollow_Drive/Android/media/${'$'}PKG" 2>/dev/null || true
+                    if [ -d "${'$'}LOWER/Android/data/${'$'}PKG" ]; then
+                        restorecon -R "${'$'}LOWER/Android/data/${'$'}PKG" 2>/dev/null || true
+                    fi
+                    if [ -d "/data/user/0/${'$'}PKG" ]; then
+                        chmod -R go-w "/data/user/0/${'$'}PKG/files" "/data/user/0/${'$'}PKG/cache" "/data/user/0/${'$'}PKG/code_cache" 2>/dev/null || true
+                    fi
                 fi
-                appops set "${'$'}PKG" LEGACY_storage allow 2>/dev/null || true
-                appops set "${'$'}PKG" MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
-                pm grant "${'$'}PKG" android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
-                pm grant "${'$'}PKG" android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null || true
+                if [ "${'$'}DO_APPOPS" = "1" ]; then
+                    appops set "${'$'}PKG" LEGACY_STORAGE allow 2>/dev/null || true
+                    appops set "${'$'}PKG" MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
+                    pm grant "${'$'}PKG" android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
+                    pm grant "${'$'}PKG" android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null || true
+                fi
             }
 
             $pkgLoopBuilder
@@ -434,6 +505,7 @@ object RootStorageShield {
             initializedVaultPath = activeVaultPath
             mountedPackages.addAll(pendingPkgs)
             fullySetupPackages.addAll(pendingPkgs)
+            appOpsGrantedPackages.addAll(pendingPkgs)
             if (needBaseSetup) {
                 IsolationRuleManager.clearInitializedCache()
                 _mountEpoch.value = System.currentTimeMillis()

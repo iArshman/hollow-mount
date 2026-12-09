@@ -39,7 +39,13 @@ data class AppSettings(
     /** Maximum logical ceiling (in GB) of the sparse encrypted ext4 container (default 32 GB). */
     val encryptedContainerSizeGb: Int = 32,
     /** Whether the user has completed the initial Getting Started & permissions walkthrough. */
-    val onboardingCompleted: Boolean = false
+    val onboardingCompleted: Boolean = false,
+    /** Expose Hollow_Drive/Portal directly inside shared storage (/storage/emulated/0/<portalFolderRelativePath>). */
+    val portalFolderEnabled: Boolean = false,
+    /** Relative path inside /storage/emulated/0/ for the direct Storage Portal Folder. */
+    val portalFolderRelativePath: String = SettingsStore.DEFAULT_PORTAL_REL_PATH,
+    /** Keep .nomedia inside the Portal subfolder so system Gallery hides portal media while apps read/write directly. */
+    val portalHideFromGallery: Boolean = true
 )
 
 object SettingsStore {
@@ -56,6 +62,40 @@ object SettingsStore {
     private const val K_ENC_CONTAINER_UNLOCK_MODE = "encrypted_container_unlock_mode"
     private const val K_ENC_CONTAINER_SIZE_GB = "encrypted_container_size_gb"
     private const val K_ONBOARDING_COMPLETED = "onboarding_completed_v1"
+    private const val K_PORTAL_ENABLED = "portal_folder_enabled_v1"
+    private const val K_PORTAL_REL_PATH = "portal_folder_rel_path_v1"
+    private const val K_PORTAL_HIDE_GALLERY = "portal_hide_from_gallery_v1"
+
+    const val DEFAULT_PORTAL_REL_PATH = "Hollow_Portal"
+
+    fun sanitizePortalRelativePath(raw: String?): String {
+        val norm = (raw ?: "").replace("\\", "/").replace("\u0000", "").trim()
+        val parts = ArrayList<String>()
+        for (seg in norm.split('/')) {
+            val cleaned = seg.trim()
+            when (cleaned) {
+                "", "." -> Unit
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.size - 1)
+                else -> parts.add(cleaned)
+            }
+        }
+        val joined = parts.joinToString("/")
+        if (joined.isBlank()) return DEFAULT_PORTAL_REL_PATH
+        val lower = joined.lowercase()
+        if (lower == "android" ||
+            lower.startsWith("android/") ||
+            lower == ".thumbnails" ||
+            lower == "lost+found"
+        ) {
+            return DEFAULT_PORTAL_REL_PATH
+        }
+        return joined
+    }
+
+    fun shouldHidePortalFromGallery(context: Context): Boolean {
+        val s = load(context)
+        return !(s.portalFolderEnabled && !s.portalHideFromGallery)
+    }
 
     fun load(context: Context): AppSettings {
         val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -93,7 +133,10 @@ object SettingsStore {
                 p.getString(K_ENC_CONTAINER_UNLOCK_MODE, null)
             ),
             encryptedContainerSizeGb = p.getInt(K_ENC_CONTAINER_SIZE_GB, 32).coerceIn(4, 128),
-            onboardingCompleted = onboardingDone
+            onboardingCompleted = onboardingDone,
+            portalFolderEnabled = p.getBoolean(K_PORTAL_ENABLED, false),
+            portalFolderRelativePath = sanitizePortalRelativePath(p.getString(K_PORTAL_REL_PATH, DEFAULT_PORTAL_REL_PATH)),
+            portalHideFromGallery = p.getBoolean(K_PORTAL_HIDE_GALLERY, true)
         )
     }
 
@@ -111,6 +154,9 @@ object SettingsStore {
             .putString(K_ENC_CONTAINER_UNLOCK_MODE, settings.encryptedContainerUnlockMode.name)
             .putInt(K_ENC_CONTAINER_SIZE_GB, settings.encryptedContainerSizeGb)
             .putBoolean(K_ONBOARDING_COMPLETED, settings.onboardingCompleted)
+            .putBoolean(K_PORTAL_ENABLED, settings.portalFolderEnabled)
+            .putString(K_PORTAL_REL_PATH, sanitizePortalRelativePath(settings.portalFolderRelativePath))
+            .putBoolean(K_PORTAL_HIDE_GALLERY, settings.portalHideFromGallery)
             .commit()
     }
 }

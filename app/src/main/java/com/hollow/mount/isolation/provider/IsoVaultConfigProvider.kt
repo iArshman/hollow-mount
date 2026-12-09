@@ -257,7 +257,7 @@ class IsoVaultConfigProvider : ContentProvider() {
                 }
             }
             IsolationRuleManager.makeWorldAccessibleInVault(targetFile, driveRoot)
-        } else if (!targetFile.exists() || !targetFile.isFile) {
+        } else if (!com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(targetFile) || !targetFile.isFile) {
             throw FileNotFoundException("Sandbox file not found: $cleanRel")
         }
 
@@ -545,12 +545,26 @@ class IsoVaultConfigProvider : ContentProvider() {
                 val seen = HashSet<String>()
                 val seenNameAndSize = HashSet<String>()
                 val found = mutableListOf<File>()
+                var repairedAny = false
                 for (dir in searchDirs) {
+                    if (dir.exists() && !dir.canRead() && !repairedAny) {
+                        repairedAny = true
+                        com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(driveRoot)
+                    }
                     if (dir.exists()) {
                         dir.walkTopDown()
-                            .onEnter { d -> !IsolationRuleManager.shouldSkipMediaScanDirectory(d, driveRoot) }
+                            .onEnter { d ->
+                                if (d.exists() && !d.canRead() && !repairedAny) {
+                                    repairedAny = true
+                                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(d)
+                                }
+                                !IsolationRuleManager.shouldSkipMediaScanDirectory(d, driveRoot)
+                            }
                             .maxDepth(8)
                             .filter { f ->
+                                if (f.exists() && f.isFile && !f.canRead()) {
+                                    com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(f)
+                                }
                                 val ext = f.extension.lowercase()
                                 IsolationRuleManager.shouldIncludeMediaFile(f, driveRoot) &&
                                     ext in MEDIA_EXTENSIONS &&

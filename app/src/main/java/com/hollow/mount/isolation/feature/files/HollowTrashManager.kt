@@ -32,7 +32,7 @@ data class HollowTrashItem(
 }
 
 /**
- * Privacy-preserving 30-day Recycle Bin:
+ * Privacy-preserving 30-day Recycle Bin modeled on Findex's TrashRepository:
  * - Files deleted from Hollow Drive stay inside Hollow Drive's `.HollowTrash` (never leaking out of the encrypted vault).
  * - Files deleted from Phone Storage go into `/storage/emulated/0/.HollowTrash` (with app-internal fallback).
  * - Uses instant same-volume `renameTo()` first, falling back to copy+delete across volumes.

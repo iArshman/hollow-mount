@@ -75,6 +75,9 @@ class IsoVaultApp : Application() {
             val encState = com.hollow.mount.isolation.mount.EncryptedVaultManager.refreshState(this)
             if (!encState.isEnabledInSettings || encState.isMounted) {
                 com.hollow.mount.isolation.mount.RootStorageShield.syncAndMountAsync(isolatedPkgs)
+                com.hollow.mount.isolation.mount.PortalFolderManager.syncWithCurrentStateBlocking(this)
+            } else {
+                com.hollow.mount.isolation.mount.PortalFolderManager.refreshStatusBlocking(this)
             }
         }
     }

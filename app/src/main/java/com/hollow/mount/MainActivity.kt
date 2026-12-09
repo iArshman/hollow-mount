@@ -7,47 +7,50 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -62,6 +65,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -75,19 +80,23 @@ import com.hollow.mount.isolation.feature.onboarding.OnboardingScreen
 import com.hollow.mount.isolation.feature.settings.SettingsScreen
 import com.hollow.mount.isolation.feature.settings.SettingsViewModel
 import com.hollow.mount.isolation.feature.terminal.MountTerminalScreen
+import com.hollow.mount.isolation.feature.vault.VaultScreen
 import com.hollow.mount.isolation.ui.components.HollowDynamicEmblem
 import com.hollow.mount.isolation.ui.navigation.Motion
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
+import com.hollow.mount.ui.m3e.LocalBottomDockClearance
 import com.hollow.mount.ui.m3e.M3EButton
 import com.hollow.mount.ui.m3e.M3EFloatingExpandableNavBar
 import com.hollow.mount.ui.m3e.M3EFloatingNavItem
 import com.hollow.mount.ui.m3e.M3ETonalIconButton
+import com.hollow.mount.ui.m3e.rememberReducedMotionEnabled
 import com.hollow.mount.ui.theme.IsoVaultTheme
 import com.hollow.mount.ui.theme.JakartaFontFamily
 
 enum class NavDestination(val label: String) {
     APPS("Home"),
     FILES("Files"),
+    VAULT("Safe"),
     SETTINGS("Settings"),
     MOUNTS("Mount Terminal")
 }
@@ -97,10 +106,6 @@ class MainActivity : ComponentActivity() {
         @Volatile
         private var xposedSelfHookVerified: Boolean = false
 
-        /**
-         * Invoked directly by StorageIsolationHook inside handleLoadPackage(com.hollow.mount).
-         * Mutating a @Volatile field prevents R8 / ART from constant-folding the active check.
-         */
         @androidx.annotation.Keep
         @JvmStatic
         fun markLsposedModuleActiveFromHook() {
@@ -110,7 +115,7 @@ class MainActivity : ComponentActivity() {
         @androidx.annotation.Keep
         @JvmStatic
         fun isLsposedModuleActiveReal(): Boolean {
-            return xposedSelfHookVerified // Also hooked by StorageIsolationHook on Companion and outer MainActivity
+            return xposedSelfHookVerified
         }
     }
 
@@ -135,6 +140,8 @@ class MainActivity : ComponentActivity() {
 fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewModelProvider.Factory)) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val reducedMotion = rememberReducedMotionEnabled()
+
     var isUnlocked by remember {
         mutableStateOf(
             !com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isAppLockConfigured(context) ||
@@ -155,6 +162,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
     val rootStatus by viewModel.rootStatus.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
     val encryptedVaultState by viewModel.encryptedVaultState.collectAsState()
+    val portalStatus by viewModel.portalStatus.collectAsState()
     var showVaultUnlockDialog by remember { mutableStateOf(false) }
     var showSetupGuide by remember { mutableStateOf(false) }
 
@@ -174,6 +182,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         isUnlocked = false
                     } else if (isUnlocked) {
                         viewModel.refreshDiagnostics()
+                        com.hollow.mount.isolation.mount.PortalFolderManager.syncWithCurrentStateAsync(context)
                     }
                 }
                 else -> Unit
@@ -199,6 +208,22 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
     }
 
     if (!isUnlocked) {
+        val attemptUnlock = {
+            if (com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.verifyAndUnlockApp(context, unlockInput)) {
+                isUnlocked = true
+                unlockInput = ""
+                unlockError = null
+            } else {
+                val rem = com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider
+                    .getRemainingCooldownSeconds(context, isAppLock = true)
+                unlockError = if (rem > 0L) {
+                    "Too many wrong attempts. Try again in ${rem}s."
+                } else {
+                    "Incorrect App Lock PIN or password"
+                }
+            }
+        }
+
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = scheme.background
@@ -213,7 +238,9 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                 Card(
                     shape = RoundedCornerShape(28.dp),
                     colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainer),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .widthIn(max = 460.dp)
+                        .fillMaxWidth()
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -228,7 +255,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = "HollowMount Locked",
+                            text = "Hollow Mount Locked",
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.3).sp,
@@ -250,11 +277,19 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                             },
                             label = { Text("PIN / Password", fontSize = 13.5.sp, fontFamily = JakartaFontFamily) },
                             singleLine = true,
+                            isError = unlockError != null,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { attemptUnlock() }
+                            ),
                             visualTransformation = if (showUnlockPin) VisualTransformation.None else PasswordVisualTransformation(),
                             trailingIcon = {
                                 IconButton(onClick = { showUnlockPin = !showUnlockPin }) {
                                     Icon(
-                                        imageVector = Icons.Default.Visibility,
+                                        imageVector = if (showUnlockPin) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                         contentDescription = if (showUnlockPin) "Hide PIN" else "Show PIN",
                                         tint = if (showUnlockPin) scheme.primary else scheme.onSurfaceVariant
                                     )
@@ -276,24 +311,9 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                         }
                         Spacer(modifier = Modifier.height(18.dp))
                         M3EButton(
-                            onClick = {
-                                if (com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.verifyAndUnlockApp(context, unlockInput)) {
-                                    isUnlocked = true
-                                    unlockInput = ""
-                                    unlockError = null
-                                } else {
-                                    val rem = com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider
-                                        .getRemainingCooldownSeconds(context, isAppLock = true)
-                                    unlockError = if (rem > 0L) {
-                                        "Too many wrong attempts. Try again in ${rem}s."
-                                    } else {
-                                        "Incorrect App Lock PIN or password"
-                                    }
-                                }
-                            },
+                            onClick = attemptUnlock,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
                                 .testTag("btn_app_unlock")
                         ) {
                             Text(
@@ -338,7 +358,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
         }
     }
 
-    val navItems = remember {
+    val compactNavItems = remember {
         listOf(
             M3EFloatingNavItem(
                 route = NavDestination.APPS,
@@ -364,133 +384,221 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
         )
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = scheme.background,
-        contentWindowInsets = WindowInsets.navigationBars,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            // Dedicated Material 3 Expressive header ONLY on Home Dashboard; Files, Settings & Terminal render their own M3ETopAppBar
-            if (currentScreen == NavDestination.APPS) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(scheme.background)
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        HollowDynamicEmblem(
-                            iconTheme = com.hollow.mount.isolation.model.HollowIconTheme.OBSIDIAN_MINIMAL,
-                            size = 32.dp
+    val railNavItems = remember {
+        compactNavItems + M3EFloatingNavItem(
+            route = NavDestination.VAULT,
+            label = "Safe",
+            selectedIcon = Icons.Filled.Lock,
+            unselectedIcon = Icons.Filled.Lock,
+            testTag = "nav_rail_vault"
+        )
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+        val showBottomDock = !useRail &&
+            currentScreen != NavDestination.MOUNTS &&
+            currentScreen != NavDestination.VAULT
+
+        CompositionLocalProvider(
+            LocalBottomDockClearance provides if (showBottomDock) 88.dp else 20.dp
+        ) {
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = scheme.background,
+                contentWindowInsets = WindowInsets.navigationBars,
+                snackbarHost = {
+                    Box(
+                        modifier = Modifier.padding(
+                            bottom = if (showBottomDock) 82.dp else 12.dp
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "HollowMount",
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.35).sp,
-                            fontFamily = JakartaFontFamily,
-                            color = scheme.onBackground
+                    ) {
+                        SnackbarHost(snackbarHostState)
+                    }
+                },
+                topBar = {
+                    if (currentScreen == NavDestination.APPS) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(scheme.background)
+                                .statusBarsPadding()
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                HollowDynamicEmblem(
+                                    iconTheme = com.hollow.mount.isolation.model.HollowIconTheme.OBSIDIAN_MINIMAL,
+                                    size = 32.dp
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "Hollow Mount",
+                                    fontSize = 21.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.35).sp,
+                                    fontFamily = JakartaFontFamily,
+                                    color = scheme.onBackground
+                                )
+                            }
+                            if (!useRail) {
+                                M3ETonalIconButton(
+                                    onClick = { currentScreen = NavDestination.VAULT },
+                                    icon = Icons.Default.Lock,
+                                    contentDescription = "Open Safe Folder",
+                                    size = 42.dp,
+                                    iconSize = 19.dp,
+                                    modifier = Modifier.testTag("btn_top_safe_folder")
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(scheme.background)
+                        .padding(innerPadding)
+                ) {
+                    if (useRail && currentScreen != NavDestination.MOUNTS) {
+                        NavigationRail(
+                            containerColor = scheme.surfaceContainerLow,
+                            contentColor = scheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .statusBarsPadding()
+                        ) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            railNavItems.forEach { item ->
+                                val selected = currentScreen == item.route
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = {
+                                        if (item.route != NavDestination.SETTINGS) {
+                                            initialSettingsSection = null
+                                        }
+                                        currentScreen = item.route
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = item.label,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            fontFamily = JakartaFontFamily
+                                        )
+                                    },
+                                    modifier = if (item.testTag != null) Modifier.testTag(item.testTag) else Modifier
+                                )
+                            }
+                        }
+                        VerticalDivider(
+                            thickness = 0.75.dp,
+                            color = scheme.outlineVariant.copy(alpha = 0.45f)
                         )
                     }
-                    M3ETonalIconButton(
-                        onClick = {
-                            initialSettingsSection = null
-                            currentScreen = NavDestination.SETTINGS
-                        },
-                        icon = Icons.Default.Settings,
-                        contentDescription = "Settings",
-                        size = 48.dp,
-                        iconSize = 20.dp,
-                        modifier = Modifier.testTag("btn_top_settings")
-                    )
-                }
-            }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(scheme.background)
-                .padding(innerPadding)
-        ) {
-            AnimatedContent(
-                targetState = currentScreen,
-                transitionSpec = {
-                    val forward = targetState.ordinal >= initialState.ordinal
-                    Motion.sharedAxisEnter(forward).togetherWith(Motion.sharedAxisExit(forward))
-                },
-                label = "nav_animated_content"
-            ) { screen ->
-                when (screen) {
-                    NavDestination.APPS -> AppsScreen(
-                        vaultState = encryptedVaultState,
-                        isLsposedActive = isLsposedActive,
-                        rootStatus = rootStatus,
-                        onLockVault = {
-                            viewModel.lockEncryptedContainer(requirePinNextUnlock = false)
-                        },
-                        onUnlockVaultQuick = {
-                            viewModel.unlockEncryptedContainerQuick(
-                                onNeedsPassphrase = { showVaultUnlockDialog = true }
-                            )
-                        },
-                        onConfigureEncryptedVault = {
-                            initialSettingsSection = "ENCRYPTED_VAULT"
-                            currentScreen = NavDestination.SETTINGS
-                        },
-                        onOpenSetup = {
-                            showSetupGuide = true
-                        },
-                        onBack = null,
-                        onNavigateToFiles = { currentScreen = NavDestination.FILES }
-                    )
-                    NavDestination.FILES -> FilesScreen(
-                        initialTab = 0,
-                        onNavigateToApps = null
-                    )
-                    NavDestination.MOUNTS -> MountTerminalScreen(
-                        viewModel = viewModel,
-                        onBack = { currentScreen = NavDestination.SETTINGS }
-                    )
-                    NavDestination.SETTINGS -> SettingsScreen(
-                        viewModel = viewModel,
-                        initialSection = initialSettingsSection,
-                        onBack = null,
-                        onOpenDiagnostics = { currentScreen = NavDestination.MOUNTS }
-                    )
-                }
-            }
 
-            // Floating Material 3 Expressive Expandable Pill Navigation Bar (centered, non-full-width)
-            if (currentScreen != NavDestination.MOUNTS) {
-                M3EFloatingExpandableNavBar(
-                    items = navItems,
-                    selectedRoute = currentScreen,
-                    onSelect = { dest ->
-                        if (dest != NavDestination.SETTINGS) {
-                            initialSettingsSection = null
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        AnimatedContent(
+                            targetState = currentScreen,
+                            transitionSpec = {
+                                val forward = targetState.ordinal >= initialState.ordinal
+                                Motion.sharedAxisEnter(forward, reducedMotion)
+                                    .togetherWith(Motion.sharedAxisExit(forward, reducedMotion))
+                            },
+                            label = "nav_animated_content"
+                        ) { screen ->
+                            when (screen) {
+                                NavDestination.APPS -> AppsScreen(
+                                    vaultState = encryptedVaultState,
+                                    portalStatus = portalStatus,
+                                    isLsposedActive = isLsposedActive,
+                                    rootStatus = rootStatus,
+                                    onLockVault = {
+                                        viewModel.lockEncryptedContainer(requirePinNextUnlock = false)
+                                    },
+                                    onUnlockVaultQuick = {
+                                        viewModel.unlockEncryptedContainerQuick(
+                                            onNeedsPassphrase = { showVaultUnlockDialog = true }
+                                        )
+                                    },
+                                    onConfigureEncryptedVault = {
+                                        initialSettingsSection = "ENCRYPTED_VAULT"
+                                        currentScreen = NavDestination.SETTINGS
+                                    },
+                                    onConfigurePortal = {
+                                        initialSettingsSection = "PORTAL_FOLDER"
+                                        currentScreen = NavDestination.SETTINGS
+                                    },
+                                    onTogglePortal = { enabled ->
+                                        viewModel.setPortalFolderEnabled(enabled)
+                                    },
+                                    onOpenSetup = {
+                                        showSetupGuide = true
+                                    },
+                                    onBack = null,
+                                    onNavigateToFiles = { currentScreen = NavDestination.FILES }
+                                )
+                                NavDestination.FILES -> FilesScreen(
+                                    initialTab = 0,
+                                    onNavigateToApps = null
+                                )
+                                NavDestination.VAULT -> VaultScreen(
+                                    onBack = if (useRail) null else { -> currentScreen = NavDestination.APPS }
+                                )
+                                NavDestination.MOUNTS -> MountTerminalScreen(
+                                    viewModel = viewModel,
+                                    onBack = { currentScreen = NavDestination.SETTINGS }
+                                )
+                                NavDestination.SETTINGS -> SettingsScreen(
+                                    viewModel = viewModel,
+                                    initialSection = initialSettingsSection,
+                                    onBack = null,
+                                    onOpenDiagnostics = { currentScreen = NavDestination.MOUNTS },
+                                    onOpenSetup = { showSetupGuide = true }
+                                )
+                            }
                         }
-                        currentScreen = dest
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 12.dp)
-                )
+
+                        if (showBottomDock) {
+                            M3EFloatingExpandableNavBar(
+                                items = compactNavItems,
+                                selectedRoute = currentScreen,
+                                onSelect = { dest ->
+                                    if (dest != NavDestination.SETTINGS) {
+                                        initialSettingsSection = null
+                                    }
+                                    currentScreen = dest
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 12.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 
     if (showVaultUnlockDialog) {
         com.hollow.mount.isolation.feature.settings.VaultPassphraseUnlockDialog(
-            title = if (encryptedVaultState.isRecoveryAvailable) "Recover Encrypted Vault" else "Unlock HollowMount",
+            title = if (encryptedVaultState.isRecoveryAvailable) "Restore Encrypted Drive" else "Unlock Private Drive",
             subtitle = if (encryptedVaultState.requiresRebootPin) {
-                "Reboot lock active — enter your Recovery PIN / Passphrase to unlock the kernel AES-256-XTS container."
+                "Phone restarted — enter your Drive password to unlock."
             } else {
-                "Enter your Recovery PIN / Passphrase to mount the encrypted container."
+                "Enter your Drive password to unlock your private files."
             },
             onDismiss = { showVaultUnlockDialog = false },
             onSubmit = { pass ->
@@ -500,4 +608,3 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
         )
     }
 }
-

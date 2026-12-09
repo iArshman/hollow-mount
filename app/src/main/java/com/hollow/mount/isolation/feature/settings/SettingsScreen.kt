@@ -10,19 +10,26 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
@@ -30,18 +37,15 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -57,7 +61,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,19 +85,17 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hollow.mount.BuildConfig
 import com.hollow.mount.isolation.model.DarkThemeSurface
-import com.hollow.mount.isolation.model.HollowIconTheme
-import com.hollow.mount.isolation.ui.components.GroupedList
-import com.hollow.mount.isolation.ui.components.HollowDynamicEmblem
-import com.hollow.mount.isolation.ui.components.SectionRow
 import com.hollow.mount.isolation.ui.components.VercelScreenTopBar
 import com.hollow.mount.isolation.ui.navigation.Motion
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
 import com.hollow.mount.isolation.util.AppUpdater
 import com.hollow.mount.isolation.util.UpdateCheckResult
+import com.hollow.mount.ui.m3e.LocalBottomDockClearance
 import com.hollow.mount.ui.m3e.M3EButton
 import com.hollow.mount.ui.m3e.M3EGroupPosition
 import com.hollow.mount.ui.m3e.M3EGroupedCard
 import com.hollow.mount.ui.m3e.M3ESectionHeader
+import com.hollow.mount.ui.m3e.rememberReducedMotionEnabled
 import com.hollow.mount.ui.theme.JakartaFontFamily
 
 private enum class SettingsSection(
@@ -96,19 +104,19 @@ private enum class SettingsSection(
     val icon: ImageVector
 ) {
     ENCRYPTED_VAULT(
-        title = "Encrypted HollowMount",
-        subtitle = "32 GB kernel dm-crypt AES-256-XTS • zero plaintext on flash",
+        title = "Drive Encryption",
+        subtitle = "Lock your private drive with a password",
         icon = Icons.Default.Lock
+    ),
+    PORTAL_FOLDER(
+        title = "Shared Phone Folder",
+        subtitle = "Share one folder with normal phone apps",
+        icon = Icons.Default.Folder
     ),
     APPEARANCE(
         title = "Appearance & Folder",
-        subtitle = "Dark theme, Material You colors & HollowMount folder name",
+        subtitle = "Theme, colors & private folder name",
         icon = Icons.Default.Palette
-    ),
-    SYSTEM_DIAGNOSTICS(
-        title = "System & Diagnostics",
-        subtitle = "Root status verification, LSPosed guides & mount telemetry",
-        icon = Icons.Default.Tune
     )
 }
 
@@ -117,27 +125,30 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = viewModel(factory = AppViewModelProvider.Factory),
     initialSection: String? = null,
     onBack: (() -> Unit)? = null,
-    onOpenDiagnostics: () -> Unit = {}
+    onOpenDiagnostics: () -> Unit = {},
+    onOpenSetup: () -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val reducedMotion = rememberReducedMotionEnabled()
+    val dockClearance = LocalBottomDockClearance.current
     val isLsposedActive by viewModel.isLsposedActive.collectAsState()
     val hookStatus by viewModel.hookStatus.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val rootStatus by viewModel.rootStatus.collectAsState()
     val encryptedVaultState by viewModel.encryptedVaultState.collectAsState()
+    val portalStatus by viewModel.portalStatus.collectAsState()
 
     var activeSubSection by remember(initialSection) {
         mutableStateOf(
             when (initialSection) {
                 "ENCRYPTED_VAULT" -> SettingsSection.ENCRYPTED_VAULT
+                "PORTAL_FOLDER" -> SettingsSection.PORTAL_FOLDER
                 "APPEARANCE" -> SettingsSection.APPEARANCE
-                "SYSTEM_DIAGNOSTICS" -> SettingsSection.SYSTEM_DIAGNOSTICS
                 else -> null
             }
         )
     }
-    var showSetupGuideDialog by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var appLockPinInput by remember { mutableStateOf("") }
     var encryptionPinInput by remember { mutableStateOf("") }
@@ -147,6 +158,8 @@ fun SettingsScreen(
     var isEncryptionPinConfigured by remember {
         mutableStateOf(com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isPinConfigured(context))
     }
+    var confirmRemoveAppLock by remember { mutableStateOf(false) }
+    var confirmResetEncryptionPin by remember { mutableStateOf(false) }
     var folderNameInput by remember(settings.customDriveName) { mutableStateOf(settings.customDriveName) }
     var folderNameError by remember { mutableStateOf<String?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
@@ -165,12 +178,14 @@ fun SettingsScreen(
         targetState = activeSubSection,
         transitionSpec = {
             val forward = targetState != null
-            Motion.sharedAxisEnter(forward) togetherWith Motion.sharedAxisExit(forward)
+            Motion.sharedAxisEnter(forward, reducedMotion) togetherWith
+                Motion.sharedAxisExit(forward, reducedMotion)
         },
         label = "settings_sub_transition"
     ) { currentSub ->
     if (currentSub != null) {
         Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("settings_sub_screen")
@@ -185,9 +200,11 @@ fun SettingsScreen(
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
+                    .widthIn(max = 720.dp)
+                    .fillMaxWidth()
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 124.dp)
+                contentPadding = PaddingValues(top = 12.dp, bottom = dockClearance + 24.dp)
             ) {
                 when (currentSub) {
                     SettingsSection.ENCRYPTED_VAULT -> {
@@ -195,6 +212,16 @@ fun SettingsScreen(
                             EncryptedVaultManagementCards(
                                 settings = settings,
                                 vaultState = encryptedVaultState,
+                                viewModel = viewModel
+                            )
+                        }
+                    }
+
+                    SettingsSection.PORTAL_FOLDER -> {
+                        item {
+                            PortalFolderManagementCards(
+                                settings = settings,
+                                portalStatus = portalStatus,
                                 viewModel = viewModel
                             )
                         }
@@ -208,11 +235,11 @@ fun SettingsScreen(
                                 containerColor = scheme.surface
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
-                                    M3ESectionHeader(title = "Theme & Surface")
+                                    M3ESectionHeader(title = "Theme")
                                     Spacer(modifier = Modifier.height(8.dp))
                                     ToggleRow(
-                                        title = "Dark theme",
-                                        description = "Enable dark surface interface",
+                                        title = "Dark mode",
+                                        description = "Use dark colors across the app",
                                         checked = settings.darkTheme,
                                         enabled = true,
                                         onChange = { viewModel.setDarkTheme(it) }
@@ -248,10 +275,15 @@ fun SettingsScreen(
                                                     position = M3EGroupPosition.SINGLE,
                                                     outerRadius = 18.dp,
                                                     containerColor = if (selected) scheme.primaryContainer.copy(alpha = 0.45f) else scheme.surfaceContainerHigh,
-                                                    borderColor = if (selected) scheme.primary else null,
+                                                    borderColor = if (selected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.35f),
                                                     onClick = { viewModel.setDarkThemeSurface(preset) },
                                                     modifier = Modifier
                                                         .weight(1f)
+                                                        .defaultMinSize(minHeight = 56.dp)
+                                                        .semantics {
+                                                            this.role = Role.RadioButton
+                                                            this.selected = selected
+                                                        }
                                                         .testTag("btn_dark_surface_${preset.name.lowercase()}")
                                                 ) {
                                                     Column(
@@ -307,8 +339,8 @@ fun SettingsScreen(
                                     HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
                                     Spacer(modifier = Modifier.height(4.dp))
                                     ToggleRow(
-                                        title = "Dynamic wallpaper colors",
-                                        description = "Material You palette (works with Standard Dark & AMOLED)",
+                                        title = "Wallpaper colors",
+                                        description = "Match theme colors to your wallpaper",
                                         checked = settings.dynamicColor,
                                         enabled = true,
                                         onChange = { viewModel.setDynamicColor(it) }
@@ -325,7 +357,7 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Text(
-                                        text = "HollowMount Folder Name",
+                                        text = "Private Folder Name",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 15.5.sp,
                                         fontFamily = JakartaFontFamily,
@@ -333,17 +365,22 @@ fun SettingsScreen(
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "Active vault path: /data/local/${settings.customDriveName}",
-                                        fontSize = 12.5.sp,
-                                        color = scheme.primary,
-                                        fontFamily = JakartaFontFamily
-                                    )
-                                    Text(
-                                        text = "Hidden from User 0 (/storage/emulated/0) and preserved across app uninstall.",
+                                        text = "Hidden at /data/local/${settings.customDriveName} and kept safe if you uninstall.",
                                         fontSize = 12.5.sp,
                                         color = scheme.onSurfaceVariant,
                                         fontFamily = JakartaFontFamily
                                     )
+                                    val submitFolderName: () -> Unit = {
+                                        val trimmed = folderNameInput.trim()
+                                        if (trimmed.isEmpty() || trimmed == "." || trimmed == ".." ||
+                                            '/' in trimmed || '\\' in trimmed || '\u0000' in trimmed
+                                        ) {
+                                            folderNameError = "Use a single folder name without slashes or dots."
+                                        } else {
+                                            folderNameError = null
+                                            viewModel.renameHollowMountFolder(trimmed)
+                                        }
+                                    }
                                     OutlinedTextField(
                                         value = folderNameInput,
                                         onValueChange = {
@@ -353,6 +390,8 @@ fun SettingsScreen(
                                         label = { Text("Folder name (e.g. .HollowMount)", fontFamily = JakartaFontFamily) },
                                         singleLine = true,
                                         isError = folderNameError != null,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                        keyboardActions = KeyboardActions(onDone = { submitFolderName() }),
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -386,17 +425,7 @@ fun SettingsScreen(
                                             Text("Reset Default", fontSize = 13.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.Medium)
                                         }
                                         M3EButton(
-                                            onClick = {
-                                                val trimmed = folderNameInput.trim()
-                                                if (trimmed.isEmpty() || trimmed == "." || trimmed == ".." ||
-                                                    '/' in trimmed || '\\' in trimmed || '\u0000' in trimmed
-                                                ) {
-                                                    folderNameError = "Use a single folder name without slashes or dots."
-                                                } else {
-                                                    folderNameError = null
-                                                    viewModel.renameHollowMountFolder(trimmed)
-                                                }
-                                            },
+                                            onClick = submitFolderName,
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .testTag("btn_save_folder_name")
@@ -408,156 +437,12 @@ fun SettingsScreen(
                             }
                         }
                     }
-
-                    SettingsSection.SYSTEM_DIAGNOSTICS -> {
-                        item {
-                            M3EGroupedCard(
-                                position = M3EGroupPosition.SINGLE,
-                                outerRadius = 24.dp,
-                                containerColor = scheme.surface
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .clip(CircleShape)
-                                                    .background(scheme.secondaryContainer)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.HelpOutline,
-                                                    contentDescription = null,
-                                                    tint = scheme.onSecondaryContainer,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "LSPosed Hook Activation",
-                                                    fontSize = 15.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = scheme.onSurface,
-                                                    fontFamily = JakartaFontFamily
-                                                )
-                                                Text(
-                                                    text = hookStatus.summary,
-                                                    fontSize = 12.5.sp,
-                                                    color = if (isLsposedActive) scheme.primary else scheme.onSurfaceVariant,
-                                                    fontFamily = JakartaFontFamily
-                                                )
-                                            }
-                                        }
-                                        OutlinedButton(
-                                            onClick = { viewModel.setOnboardingCompleted(false) },
-                                            shape = RoundedCornerShape(50),
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                            modifier = Modifier.testTag("btn_open_setup_guide")
-                                        ) {
-                                            Text(
-                                                text = "Setup",
-                                                fontSize = 13.5.sp,
-                                                fontFamily = JakartaFontFamily,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
-                                    Spacer(modifier = Modifier.height(10.dp))
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Superuser (Root) Check",
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = scheme.onSurface,
-                                                fontFamily = JakartaFontFamily
-                                            )
-                                            Text(
-                                                text = rootStatus,
-                                                fontSize = 12.5.sp,
-                                                color = scheme.onSurfaceVariant,
-                                                fontFamily = JakartaFontFamily
-                                            )
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                viewModel.refreshDiagnostics()
-                                                viewModel.checkRoot()
-                                            },
-                                            shape = RoundedCornerShape(50),
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                                        ) {
-                                            Text(
-                                                text = "Check",
-                                                fontSize = 13.5.sp,
-                                                fontFamily = JakartaFontFamily,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
-                                    Spacer(modifier = Modifier.height(10.dp))
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onOpenDiagnostics() }
-                                            .padding(vertical = 4.dp)
-                                            .testTag("nav_mounts")
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                imageVector = Icons.Default.Tune,
-                                                contentDescription = null,
-                                                tint = scheme.primary,
-                                                modifier = Modifier.size(19.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            Text(
-                                                text = "Mount Terminal & Live Telemetry",
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = scheme.onSurface,
-                                                fontFamily = JakartaFontFamily
-                                            )
-                                        }
-                                        Icon(
-                                            imageVector = Icons.Default.ChevronRight,
-                                            contentDescription = null,
-                                            tint = scheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
     } else {
         Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("settings_screen")
@@ -583,23 +468,24 @@ fun SettingsScreen(
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
+                    .widthIn(max = 720.dp)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 124.dp)
+                contentPadding = PaddingValues(top = 8.dp, bottom = dockClearance + 24.dp)
             ) {
-                // Group 1: Vault & Security Cards (without group title)
+                // Group 1: Privacy & Lock
                 item {
                     val encBadge = when {
-                        encryptedVaultState.isMounted -> "Unlocked • AES-256-XTS"
-                        encryptedVaultState.isRecoveryAvailable -> "Vault detected • Tap to recover"
-                        encryptedVaultState.requiresRebootPin -> "Locked (Reboot PIN required)"
-                        encryptedVaultState.isEnabledInSettings -> "Locked • Zero plaintext on disk"
-                        else -> "Off • Tap to enable 32 GB dm-crypt"
+                        encryptedVaultState.isMounted -> "Unlocked • Private drive active"
+                        encryptedVaultState.isRecoveryAvailable -> "Encrypted drive found • Tap to unlock"
+                        encryptedVaultState.requiresRebootPin -> "Locked • Enter password after restart"
+                        encryptedVaultState.isEnabledInSettings -> "Locked • Files hidden safely"
+                        else -> "Off • Lock your private drive"
                     }
                     SettingsCardItem(
                         icon = Icons.Default.Storage,
-                        title = "Encrypted HollowMount",
+                        title = "Drive Encryption",
                         subtitle = encBadge,
                         position = M3EGroupPosition.TOP,
                         onClick = { activeSubSection = SettingsSection.ENCRYPTED_VAULT },
@@ -616,12 +502,37 @@ fun SettingsScreen(
                 }
 
                 item {
+                    val portalBadge = when {
+                        portalStatus.isMounted -> "Active • ${portalStatus.phoneVisiblePath}"
+                        portalStatus.vaultLocked -> "Locked • Unlock drive to open"
+                        portalStatus.enabled -> "Paused • Tap to reconnect"
+                        else -> "Off • Share one folder with phone"
+                    }
+                    SettingsCardItem(
+                        icon = Icons.Default.Folder,
+                        title = "Shared Phone Folder",
+                        subtitle = portalBadge,
+                        position = M3EGroupPosition.MIDDLE,
+                        onClick = { activeSubSection = SettingsSection.PORTAL_FOLDER },
+                        testTag = "settings_card_portal_folder",
+                        trailingContent = {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
+                }
+
+                item {
                     val appLockLabel = if (isAppLockConfigured) "On" else "Off"
                     val encPinLabel = if (isEncryptionPinConfigured) "Set" else "Not set"
                     SettingsCardItem(
                         icon = Icons.Default.Lock,
-                        title = "Set password / PIN",
-                        subtitle = "App Lock: $appLockLabel • Encryption PIN: $encPinLabel",
+                        title = "PIN & App Lock",
+                        subtitle = "App Lock: $appLockLabel • Safe Folder: $encPinLabel",
                         position = M3EGroupPosition.MIDDLE,
                         onClick = { showPinDialog = true },
                         testTag = "settings_card_set_pin",
@@ -639,34 +550,35 @@ fun SettingsScreen(
                 item {
                     SettingsCardItem(
                         icon = Icons.Default.Shield,
-                        title = "Hide HollowMount app",
-                        subtitle = "Keep this app hidden from system launcher.",
+                        title = "Hide App Icon",
+                        subtitle = "Hide from your phone's app drawer",
                         position = M3EGroupPosition.BOTTOM,
+                        onClick = { viewModel.setHideAppFromLauncher(!settings.hideAppFromLauncher) },
                         testTag = "settings_card_hide_app",
                         trailingContent = {
                             Switch(
                                 checked = settings.hideAppFromLauncher,
-                                onCheckedChange = { viewModel.setHideAppFromLauncher(it) }
+                                onCheckedChange = null
                             )
                         }
                     )
                 }
 
-                // Group 2: Appearance Card (without group title)
+                // Group 2: Appearance
                 item {
                     Spacer(modifier = Modifier.height(14.dp))
                 }
 
                 item {
                     val themeMode = when {
-                        !settings.darkTheme -> if (settings.dynamicColor) "Light (Dynamic)" else "Light"
+                        !settings.darkTheme -> if (settings.dynamicColor) "Light • Dynamic" else "Light"
                         settings.dynamicColor -> "${settings.darkThemeSurface.title} • Dynamic"
                         else -> settings.darkThemeSurface.title
                     }
                     SettingsCardItem(
                         icon = Icons.Default.Palette,
-                        title = "Appearance & Theme",
-                        subtitle = "$themeMode • Folder: ${settings.customDriveName}",
+                        title = "Appearance & Folder",
+                        subtitle = "$themeMode • ${settings.customDriveName}",
                         position = M3EGroupPosition.SINGLE,
                         onClick = { activeSubSection = SettingsSection.APPEARANCE },
                         testTag = "settings_card_appearance",
@@ -681,41 +593,22 @@ fun SettingsScreen(
                     )
                 }
 
-                // Group 3: System & Info Cards (without group title)
+                // Group 3: Updates, Guide, Logger & About
                 item {
                     Spacer(modifier = Modifier.height(14.dp))
-                }
-
-                item {
-                    SettingsCardItem(
-                        icon = Icons.Default.Tune,
-                        title = "System & Diagnostics",
-                        subtitle = "Root: $rootStatus • LSPosed: ${if (isLsposedActive) "Active" else "Inactive"}",
-                        position = M3EGroupPosition.TOP,
-                        onClick = { activeSubSection = SettingsSection.SYSTEM_DIAGNOSTICS },
-                        testTag = "settings_card_diagnostics",
-                        trailingContent = {
-                            Icon(
-                                imageVector = Icons.Default.ChevronRight,
-                                contentDescription = null,
-                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    )
                 }
 
                 item {
                     val availableUpdate by AppUpdater.availableUpdate.collectAsState()
                     SettingsCardItem(
                         icon = Icons.Default.Refresh,
-                        title = "Check updates",
+                        title = "Check Updates",
                         subtitle = if (availableUpdate != null) {
                             "Update available: v${availableUpdate!!.latestVersion}"
                         } else {
-                            "Check for a new version."
+                            "Check for a newer version"
                         },
-                        position = M3EGroupPosition.MIDDLE,
+                        position = M3EGroupPosition.TOP,
                         onClick = { showUpdateDialog = true },
                         testTag = "settings_card_check_updates",
                         trailingContent = {
@@ -731,9 +624,47 @@ fun SettingsScreen(
 
                 item {
                     SettingsCardItem(
+                        icon = Icons.Default.HelpOutline,
+                        title = "Guide",
+                        subtitle = if (isLsposedActive) "Setup steps & status • Active" else "How to set up & check status",
+                        position = M3EGroupPosition.MIDDLE,
+                        onClick = onOpenSetup,
+                        testTag = "btn_open_setup_guide",
+                        trailingContent = {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
+                }
+
+                item {
+                    SettingsCardItem(
+                        icon = Icons.Default.Terminal,
+                        title = "Logger",
+                        subtitle = "Activity logs & active mounts",
+                        position = M3EGroupPosition.MIDDLE,
+                        onClick = onOpenDiagnostics,
+                        testTag = "nav_mounts",
+                        trailingContent = {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
+                }
+
+                item {
+                    SettingsCardItem(
                         icon = Icons.Default.Info,
                         title = "About",
-                        subtitle = "App info, version and credits.",
+                        subtitle = "Version ${BuildConfig.VERSION_NAME} • App info",
                         position = M3EGroupPosition.BOTTOM,
                         onClick = { showAboutDialog = true },
                         testTag = "settings_card_about",
@@ -761,6 +692,29 @@ fun SettingsScreen(
         var showAppLockText by remember { mutableStateOf(false) }
         var showEncPinText by remember { mutableStateOf(false) }
 
+        val saveAppLockPin: () -> Unit = {
+            if (appLockPinInput.length < com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.MIN_PIN_LENGTH) {
+                pinDialogError = "App Lock PIN / Password must be at least 4 characters."
+            } else {
+                com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setAppLockPin(context, appLockPinInput)
+                isAppLockConfigured = true
+                appLockPinInput = ""
+                pinDialogError = null
+                viewModel.postStatusMessage("App Lock PIN saved")
+            }
+        }
+        val saveEncryptionPin: () -> Unit = {
+            if (encryptionPinInput.length < com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.MIN_PIN_LENGTH) {
+                pinDialogError = "Encryption PIN / Password must be at least 4 characters."
+            } else {
+                com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setPin(context, encryptionPinInput)
+                isEncryptionPinConfigured = true
+                encryptionPinInput = ""
+                pinDialogError = null
+                viewModel.postStatusMessage("Safe Folder Encryption PIN saved")
+            }
+        }
+
         AlertDialog(
             onDismissRequest = {
                 showPinDialog = false
@@ -769,7 +723,7 @@ fun SettingsScreen(
                 pinDialogError = null
             },
             shape = RoundedCornerShape(24.dp),
-            containerColor = scheme.surface,
+            containerColor = scheme.surfaceContainerHigh,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -782,7 +736,7 @@ fun SettingsScreen(
                         Icon(Icons.Default.Lock, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
                     }
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text("App Lock & Encryption PIN", fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = JakartaFontFamily)
+                    Text("PIN & App Lock", fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = JakartaFontFamily)
                 }
             },
             text = {
@@ -798,16 +752,15 @@ fun SettingsScreen(
                             fontFamily = JakartaFontFamily
                         )
                     }
-                    // Section 1: App Lock PIN
                     Text(
-                        text = "1. App Lock PIN (HollowMount Startup)",
+                        text = "App Lock",
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = scheme.onSurface,
                         fontFamily = JakartaFontFamily
                     )
                     Text(
-                        text = "Locks opening the HollowMount app. Minimum 4 characters.",
+                        text = "Ask for a PIN whenever you open Hollow Mount.",
                         fontSize = 12.5.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
@@ -818,13 +771,18 @@ fun SettingsScreen(
                             appLockPinInput = it
                             pinDialogError = null
                         },
-                        label = { Text("App Lock PIN / Password", fontFamily = JakartaFontFamily) },
+                        label = { Text("New PIN or password (4+ chars)", fontFamily = JakartaFontFamily) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { saveAppLockPin() }),
                         visualTransformation = if (showAppLockText) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             IconButton(onClick = { showAppLockText = !showAppLockText }) {
                                 Icon(
-                                    imageVector = Icons.Default.Visibility,
+                                    imageVector = if (showAppLockText) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                     contentDescription = if (showAppLockText) "Hide App Lock PIN" else "Show App Lock PIN",
                                     tint = if (showAppLockText) scheme.primary else scheme.onSurfaceVariant
                                 )
@@ -838,51 +796,36 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         if (isAppLockConfigured) {
-                            OutlinedButton(
-                                onClick = {
-                                    com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.clearAppLockPin(context)
-                                    isAppLockConfigured = false
-                                    appLockPinInput = ""
-                                    pinDialogError = null
-                                    viewModel.postStatusMessage("App Lock PIN removed")
-                                },
-                                shape = RoundedCornerShape(50),
+                            M3EButton(
+                                onClick = { confirmRemoveAppLock = true },
+                                containerColor = scheme.errorContainer,
+                                contentColor = scheme.onErrorContainer,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Remove Lock", fontSize = 12.5.sp, color = scheme.error, fontFamily = JakartaFontFamily)
+                                Text("Remove", fontSize = 12.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                             }
                         }
-                        Button(
-                            onClick = {
-                                if (appLockPinInput.length < com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.MIN_PIN_LENGTH) {
-                                    pinDialogError = "App Lock PIN / Password must be at least 4 characters."
-                                } else {
-                                    com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setAppLockPin(context, appLockPinInput)
-                                    isAppLockConfigured = true
-                                    appLockPinInput = ""
-                                    pinDialogError = null
-                                    viewModel.postStatusMessage("App Lock PIN saved")
-                                }
-                            },
-                            shape = RoundedCornerShape(50),
+                        M3EButton(
+                            onClick = saveAppLockPin,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier.weight(1f).testTag("btn_save_app_lock_pin")
                         ) {
-                            Text("Save App Lock", fontSize = 12.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                            Text("Save", fontSize = 12.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                         }
                     }
 
                     HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 4.dp))
 
-                    // Section 2: Safe Folder Encryption PIN
                     Text(
-                        text = "2. Encryption PIN (Safe Folder Vault Key)",
+                        text = "Safe Folder PIN",
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = scheme.onSurface,
                         fontFamily = JakartaFontFamily
                     )
                     Text(
-                        text = "Derives the AES-256-GCM master key (PBKDF2-SHA256) exclusively for Safe Folder files. Minimum 4 characters.",
+                        text = "Protects files stored inside the Safe tab.",
                         fontSize = 12.5.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
@@ -893,13 +836,18 @@ fun SettingsScreen(
                             encryptionPinInput = it
                             pinDialogError = null
                         },
-                        label = { Text("Encryption PIN / Password", fontFamily = JakartaFontFamily) },
+                        label = { Text("New PIN or password (4+ chars)", fontFamily = JakartaFontFamily) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { saveEncryptionPin() }),
                         visualTransformation = if (showEncPinText) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             IconButton(onClick = { showEncPinText = !showEncPinText }) {
                                 Icon(
-                                    imageVector = Icons.Default.Visibility,
+                                    imageVector = if (showEncPinText) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                     contentDescription = if (showEncPinText) "Hide Encryption PIN" else "Show Encryption PIN",
                                     tint = if (showEncPinText) scheme.primary else scheme.onSurfaceVariant
                                 )
@@ -913,36 +861,22 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         if (isEncryptionPinConfigured) {
-                            OutlinedButton(
-                                onClick = {
-                                    com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.clearPin(context)
-                                    isEncryptionPinConfigured = false
-                                    encryptionPinInput = ""
-                                    pinDialogError = null
-                                    viewModel.postStatusMessage("Encryption PIN reset")
-                                },
-                                shape = RoundedCornerShape(50),
+                            M3EButton(
+                                onClick = { confirmResetEncryptionPin = true },
+                                containerColor = scheme.errorContainer,
+                                contentColor = scheme.onErrorContainer,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Reset Key", fontSize = 12.5.sp, color = scheme.error, fontFamily = JakartaFontFamily)
+                                Text("Reset", fontSize = 12.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                             }
                         }
-                        Button(
-                            onClick = {
-                                if (encryptionPinInput.length < com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.MIN_PIN_LENGTH) {
-                                    pinDialogError = "Encryption PIN / Password must be at least 4 characters."
-                                } else {
-                                    com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.setPin(context, encryptionPinInput)
-                                    isEncryptionPinConfigured = true
-                                    encryptionPinInput = ""
-                                    pinDialogError = null
-                                    viewModel.postStatusMessage("Safe Folder Encryption PIN saved")
-                                }
-                            },
-                            shape = RoundedCornerShape(50),
+                        M3EButton(
+                            onClick = saveEncryptionPin,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier.weight(1f).testTag("btn_save_pin")
                         ) {
-                            Text("Save Encryption PIN", fontSize = 12.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                            Text("Save", fontSize = 12.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -954,9 +888,94 @@ fun SettingsScreen(
                         appLockPinInput = ""
                         encryptionPinInput = ""
                         pinDialogError = null
-                    }
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
                     Text("Done", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
+    }
+
+    if (confirmRemoveAppLock) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveAppLock = false },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surfaceContainerHigh,
+            title = {
+                Text("Remove App Lock?", fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = JakartaFontFamily)
+            },
+            text = {
+                Text(
+                    "Anyone with access to your phone will be able to open Hollow Mount without a PIN.",
+                    fontSize = 13.5.sp,
+                    color = scheme.onSurfaceVariant,
+                    fontFamily = JakartaFontFamily
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmRemoveAppLock = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Keep Lock", fontFamily = JakartaFontFamily)
+                }
+            },
+            confirmButton = {
+                M3EButton(
+                    onClick = {
+                        com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.clearAppLockPin(context)
+                        isAppLockConfigured = false
+                        appLockPinInput = ""
+                        confirmRemoveAppLock = false
+                        viewModel.postStatusMessage("App Lock PIN removed")
+                    },
+                    containerColor = scheme.error,
+                    contentColor = scheme.onError
+                ) {
+                    Text("Remove Lock", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
+    }
+
+    if (confirmResetEncryptionPin) {
+        AlertDialog(
+            onDismissRequest = { confirmResetEncryptionPin = false },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surfaceContainerHigh,
+            title = {
+                Text("Reset Safe Folder Key?", fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = JakartaFontFamily)
+            },
+            text = {
+                Text(
+                    "Resetting clears the active Safe Folder encryption key reference. Set a new Encryption PIN before decrypting or adding files.",
+                    fontSize = 13.5.sp,
+                    color = scheme.onSurfaceVariant,
+                    fontFamily = JakartaFontFamily
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmResetEncryptionPin = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Cancel", fontFamily = JakartaFontFamily)
+                }
+            },
+            confirmButton = {
+                M3EButton(
+                    onClick = {
+                        com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.clearPin(context)
+                        isEncryptionPinConfigured = false
+                        encryptionPinInput = ""
+                        confirmResetEncryptionPin = false
+                        viewModel.postStatusMessage("Encryption PIN reset")
+                    },
+                    containerColor = scheme.error,
+                    contentColor = scheme.onError
+                ) {
+                    Text("Reset Key", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             }
         )
@@ -976,13 +995,15 @@ fun SettingsScreen(
                 context.startActivity(
                     Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
-            } catch (_: Throwable) {}
+            } catch (_: Throwable) {
+                viewModel.postStatusMessage("Unable to open link — no browser installed.")
+            }
         }
 
         AlertDialog(
             onDismissRequest = { showUpdateDialog = false },
             shape = RoundedCornerShape(24.dp),
-            containerColor = scheme.surface,
+            containerColor = scheme.surfaceContainerHigh,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -1028,7 +1049,7 @@ fun SettingsScreen(
                     is UpdateCheckResult.UpToDate -> {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                "HollowMount v${state.currentVersion}",
+                                "Hollow Mount v${state.currentVersion}",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = scheme.primary,
@@ -1047,7 +1068,7 @@ fun SettingsScreen(
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
-                                .height(220.dp)
+                                .heightIn(max = 260.dp)
                                 .verticalScroll(rememberScrollState())
                         ) {
                             Text(
@@ -1102,17 +1123,26 @@ fun SettingsScreen(
             dismissButton = {
                 when (val state = updateState) {
                     is UpdateCheckResult.UpdateAvailable -> {
-                        TextButton(onClick = { showUpdateDialog = false }) {
+                        TextButton(
+                            onClick = { showUpdateDialog = false },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
                             Text("Later", fontFamily = JakartaFontFamily)
                         }
                     }
                     is UpdateCheckResult.Error -> {
-                        TextButton(onClick = { openUrl(state.releaseUrl) }) {
+                        TextButton(
+                            onClick = { openUrl(state.releaseUrl) },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
                             Text("Open Releases", fontFamily = JakartaFontFamily)
                         }
                     }
                     is UpdateCheckResult.UpToDate -> {
-                        TextButton(onClick = { openUrl(state.releaseUrl) }) {
+                        TextButton(
+                            onClick = { openUrl(state.releaseUrl) },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
                             Text("Releases", fontFamily = JakartaFontFamily)
                         }
                     }
@@ -1122,28 +1152,26 @@ fun SettingsScreen(
             confirmButton = {
                 when (val state = updateState) {
                     is UpdateCheckResult.UpdateAvailable -> {
-                        Button(
+                        M3EButton(
                             onClick = {
                                 openUrl(state.downloadUrl)
                                 showUpdateDialog = false
                             },
-                            shape = RoundedCornerShape(50),
                             modifier = Modifier.testTag("btn_download_update")
                         ) {
                             Text("Download APK", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     is UpdateCheckResult.Error -> {
-                        Button(
+                        M3EButton(
                             onClick = { retryKey++ },
-                            shape = RoundedCornerShape(50),
                             modifier = Modifier.testTag("btn_retry_update")
                         ) {
                             Text("Retry", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     else -> {
-                        Button(onClick = { showUpdateDialog = false }, shape = RoundedCornerShape(50)) {
+                        M3EButton(onClick = { showUpdateDialog = false }) {
                             Text("OK", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                         }
                     }
@@ -1156,7 +1184,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
             shape = RoundedCornerShape(24.dp),
-            containerColor = scheme.surface,
+            containerColor = scheme.surfaceContainerHigh,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -1169,27 +1197,27 @@ fun SettingsScreen(
                         Icon(Icons.Default.Info, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
                     }
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text("About HollowMount", fontWeight = FontWeight.Bold, fontSize = 19.sp, fontFamily = JakartaFontFamily)
+                    Text("About Hollow Mount", fontWeight = FontWeight.Bold, fontSize = 19.sp, fontFamily = JakartaFontFamily)
                 }
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        "HollowMount v${BuildConfig.VERSION_NAME}",
+                        "Hollow Mount v${BuildConfig.VERSION_NAME}",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = scheme.onSurface,
                         fontFamily = JakartaFontFamily
                     )
                     Text(
-                        "Zero-leak storage isolation and encrypted virtual drive environment for modern Android.",
+                        "Private app storage and locked folders for Android.",
                         fontSize = 14.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "• Per-app sandbox redirect & separate drives\n• On-demand clean filesystem initialization\n• PBKDF2-HMAC-SHA256 user-derived Safe Folder\n• Full native Android sharing support",
+                        "• Keep selected apps in their own private storage\n• Optional password-locked private drive\n• Locked Safe Folder for private photos and notes\n• Built-in file browser and viewer",
                         fontSize = 13.sp,
                         lineHeight = 19.sp,
                         color = scheme.onSurfaceVariant,
@@ -1198,74 +1226,8 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = { showAboutDialog = false }, shape = RoundedCornerShape(50)) {
+                M3EButton(onClick = { showAboutDialog = false }) {
                     Text("Close", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        )
-    }
-
-    if (showSetupGuideDialog) {
-        AlertDialog(
-            onDismissRequest = { showSetupGuideDialog = false },
-            shape = RoundedCornerShape(24.dp),
-            containerColor = scheme.surface,
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(scheme.primaryContainer)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Shield,
-                            contentDescription = null,
-                            tint = scheme.onPrimaryContainer,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "HollowMount Setup Guide",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        fontFamily = JakartaFontFamily,
-                        color = scheme.onSurface
-                    )
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SetupStep(
-                        step = "1",
-                        title = "Enable HollowMount in LSPosed / Vector",
-                        desc = "Open your Xposed manager, enable the HollowMount module, and select target apps in its scope."
-                    )
-                    SetupStep(
-                        step = "2",
-                        title = "Add apps in Storage Isolate",
-                        desc = "Open 'Storage Isolate', tap '+ Add Apps', and switch on any app you want isolated."
-                    )
-                    SetupStep(
-                        step = "3",
-                        title = "Force-stop & reopen the app",
-                        desc = "The app will now run inside Hollow Drive or its own Separate App Drive."
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { showSetupGuideDialog = false },
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Text("Got it", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSetupGuideDialog = false }) {
-                    Text("Close", fontFamily = JakartaFontFamily)
                 }
             }
         )
@@ -1285,7 +1247,15 @@ fun ToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onChange
+            )
+            .defaultMinSize(minHeight = 48.dp)
+            .padding(vertical = 8.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -1307,7 +1277,7 @@ fun ToggleRow(
         Spacer(modifier = Modifier.width(10.dp))
         Switch(
             checked = checked,
-            onCheckedChange = onChange,
+            onCheckedChange = null,
             enabled = enabled
         )
     }
@@ -1376,6 +1346,7 @@ private fun SettingsCardItem(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
+                .defaultMinSize(minHeight = 56.dp)
                 .padding(horizontal = 14.dp, vertical = 13.dp)
         ) {
             Box(

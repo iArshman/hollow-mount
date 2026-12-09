@@ -215,7 +215,34 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             return
         }
 
-        // Capture Application context & verify isolation rule once Application.onCreate() binds
+        // Capture Application context & verify isolation rule once Application.attach()/onCreate() binds
+        try {
+            XposedHelpers.findAndHookMethod(
+                android.app.Application::class.java,
+                "attach",
+                android.content.Context::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val app = param.thisObject as? android.app.Application ?: return
+                        if (capturedContext == null) {
+                            capturedContext = app
+                        }
+                    }
+
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val app = param.thisObject as? android.app.Application ?: return
+                        capturedContext = app
+                        if (!storageHooksAttachedInProcess.get()) {
+                            val ruleOnAttach = resolveRuleForPackage(pkg)
+                            if (ruleOnAttach.isIsolated) {
+                                attachAllIsolationHooksIfNeeded(lpparam, pkg, ruleOnAttach)
+                            }
+                        }
+                    }
+                }
+            )
+        } catch (_: Throwable) {}
+
         try {
             XposedHelpers.findAndHookMethod(
                 android.app.Application::class.java,
@@ -273,8 +300,13 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             appClassName.contains("nekogram", ignoreCase = true) ||
             appClassName.contains("nagram", ignoreCase = true)
 
-        XposedBridge.log("[IsoVault] >>> ACTIVATING FULL ISOLATION FOR: $pkg (Mode: ${rule.mode}, telegramEngine=$isTelegramEngineApp) <<<")
-        Log.i(TAG, "[IsoVault] Activating full isolation for $pkg (Mode: ${rule.mode}, telegramEngine=$isTelegramEngineApp)")
+        XposedBridge.log(
+            "[IsoVault] >>> ACTIVATING FULL ISOLATION FOR: $pkg (Mode: ${rule.mode}, telegramEngine=$isTelegramEngineApp) <<<"
+        )
+        Log.i(
+            TAG,
+            "[IsoVault] Activating full isolation for $pkg (Mode: ${rule.mode}, telegramEngine=$isTelegramEngineApp)"
+        )
 
         try {
             try { android.system.Os.umask(0) } catch (_: Throwable) {}
@@ -815,7 +847,17 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val byPath = LinkedHashMap<String, SandboxMediaEntry>()
         val seenNameAndSize = HashSet<String>()
 
-        // 1. Direct filesystem scan of the hidden sandbox directory (/storage/emulated/0/Download/.HollowMount/...)
+        fun matchesTypeFilter(f: File): Boolean {
+            val ext = f.extension.lowercase()
+            return when (filterType) {
+                "image" -> ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif")
+                "video" -> ext in setOf("mp4", "mkv", "3gp", "webm", "avi", "mov", "m4v")
+                "audio" -> ext in setOf("mp3", "m4a", "wav", "ogg", "oga", "opus", "aac", "flac", "amr")
+                else -> true
+            }
+        }
+
+        // 1. Direct filesystem scan of the hidden sandbox directory (/data/local/<folderName>/...)
         val searchDirs = listOf(
             File(sandboxRoot, "DCIM"),
             File(sandboxRoot, "Pictures"),
@@ -823,6 +865,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             File(sandboxRoot, "Download"),
             File(sandboxRoot, "Downloads"),
             File(sandboxRoot, "Music"),
+            File(sandboxRoot, "Telegram"),
             File(sandboxRoot, "Android/media/$pkg"),
             sandboxRoot
         )
@@ -834,16 +877,8 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         .maxDepth(8)
                         .filter { f ->
                             IsolationRuleManager.shouldIncludeMediaFile(f, sandboxRoot) &&
-                                isMediaFile(f)
-                        }
-                        .filter { f ->
-                            val ext = f.extension.lowercase()
-                            when (filterType) {
-                                "image" -> ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif")
-                                "video" -> ext in setOf("mp4", "mkv", "3gp", "webm", "avi", "mov", "m4v")
-                                "audio" -> ext in setOf("mp3", "m4a", "wav", "ogg", "oga", "opus", "aac", "flac", "amr")
-                                else -> true
-                            }
+                                isMediaFile(f) &&
+                                matchesTypeFilter(f)
                         }
                         .take(1000)
                         .forEach { f ->
@@ -857,8 +892,8 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             }
         }
 
-        // 2. Also merge any files from IsoVaultConfigProvider only when direct filesystem listing is restricted
-        if (!sandboxRoot.exists() || !sandboxRoot.canRead()) {
+        // 2. Also merge any files from IsoVaultConfigProvider when direct listing is restricted or empty
+        if (!sandboxRoot.exists() || !sandboxRoot.canRead() || byPath.isEmpty() || searchDirs.any { it.exists() && !it.canRead() }) {
             try {
                 val bundle = callProvider(
                     IsoVaultConfigProvider.METHOD_LIST_MEDIA_SANDBOX,
@@ -884,7 +919,9 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                                 seg.equals("Sent", ignoreCase = true) ||
                                 seg.equals("Private", ignoreCase = true) ||
                                 seg.contains("Stickers", ignoreCase = true) ||
-                                seg.contains("Voice Notes", ignoreCase = true)
+                                seg.contains("Voice Notes", ignoreCase = true) ||
+                                seg.equals("data", ignoreCase = true) ||
+                                (seg.equals("Android", ignoreCase = true) && segments.getOrNull(sIdx + 1)?.equals("data", ignoreCase = true) == true)
                             ) {
                                 skipSegment = true
                                 break
@@ -989,10 +1026,13 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 if (!isMediaOrExternalDocumentUri(uri)) return
 
                 isHandlingHook.set(true)
+                var isolatedNonWhitelisted = false
+                var fallbackColumns = SandboxMediaQueryEngine.DEFAULT_MEDIA_COLUMNS
                 try {
                     val rule = resolveRuleForPackage(pkg)
                     if (!rule.isIsolated) return
                     if (isGalleryWhitelisted(rule)) return
+                    isolatedNonWhitelisted = true
 
                     val requestedProjection = (param.args.getOrNull(uriIndex + 1) as? Array<*>)
                         ?.mapNotNull { (it as? String)?.takeIf { s -> s.isNotBlank() } }
@@ -1001,10 +1041,11 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     val mergedColumns = LinkedHashSet<String>()
                     requestedProjection?.forEach { mergedColumns.add(it) }
                     SandboxMediaQueryEngine.DEFAULT_MEDIA_COLUMNS.forEach { mergedColumns.add(it) }
+                    fallbackColumns = mergedColumns.toTypedArray()
 
                     // Blank Gallery (FAKE_EMPTY): always return 0 media items
                     if (rule.mode == IsolationMode.FAKE_EMPTY) {
-                        param.result = SandboxMediaQueryEngine.SafeEmptyMatrixCursor(mergedColumns.toTypedArray())
+                        param.result = SandboxMediaQueryEngine.SafeEmptyMatrixCursor(fallbackColumns)
                         return
                     }
 
@@ -1111,7 +1152,13 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                             uriStrLower.contains("/audio/") -> "audio"
                             else -> "all"
                         }
-                        mediaEntries.addAll(collectAllSandboxMedia(sandboxRoot, pkg, filterType))
+                        mediaEntries.addAll(
+                            collectAllSandboxMedia(
+                                sandboxRoot = sandboxRoot,
+                                pkg = pkg,
+                                filterType = filterType
+                            )
+                        )
                     }
 
                     val hasExpressionProjection = requestedProjection?.any { col ->
@@ -1119,7 +1166,7 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     } == true
 
                     if (mediaEntries.isEmpty() && !hasExpressionProjection) {
-                        param.result = SandboxMediaQueryEngine.SafeEmptyMatrixCursor(mergedColumns.toTypedArray())
+                        param.result = SandboxMediaQueryEngine.SafeEmptyMatrixCursor(fallbackColumns)
                         return
                     }
 
@@ -1156,6 +1203,11 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         offset = offset,
                         usePhysicalDataPathInOutput = isTelegramEngineApp
                     )
+                } catch (t: Throwable) {
+                    Log.e(TAG, "[IsoVault] mediaQueryHook error for $pkg ($uri): ${t.message}")
+                    if (isolatedNonWhitelisted) {
+                        param.result = SandboxMediaQueryEngine.SafeEmptyMatrixCursor(fallbackColumns)
+                    }
                 } finally {
                     isHandlingHook.set(false)
                 }
@@ -1505,6 +1557,13 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
                     // URI does NOT belong to the sandbox: Block read access to protect phone's real gallery
                     param.throwable = FileNotFoundException("Protected by IsoVault: media URI isolated")
+                } catch (t: Throwable) {
+                    if (t is FileNotFoundException) {
+                        param.throwable = t
+                    } else {
+                        Log.e(TAG, "[IsoVault] mediaStreamHook error for $pkg ($uri): ${t.message}")
+                        param.throwable = FileNotFoundException("Protected by IsoVault: media stream error")
+                    }
                 } finally {
                     isHandlingHook.set(false)
                 }
@@ -2518,6 +2577,53 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         try {
             XposedHelpers.findAndHookConstructor(android.media.ExifInterface::class.java, String::class.java, mediaPathArgHook)
         } catch (_: Throwable) {}
+
+        // 9. java.nio.file.Paths.get(String, String[]) -> redirect NIO paths (API 26+) into Hollow Drive
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            try {
+                XposedHelpers.findAndHookMethod(
+                    java.nio.file.Paths::class.java,
+                    "get",
+                    String::class.java,
+                    Array<String>::class.java,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            if (isHandlingHook.get() == true) return
+                            val first = param.args.getOrNull(0) as? String ?: return
+                            val more = param.args.getOrNull(1) as? Array<*>
+                            val full = buildString {
+                                append(first)
+                                if (more != null) {
+                                    for (seg in more) {
+                                        val s = seg as? String ?: continue
+                                        if (s.isNotEmpty()) {
+                                            if (!endsWith("/")) append('/')
+                                            append(s.trimStart('/'))
+                                        }
+                                    }
+                                }
+                            }
+                            IsolationRuleManager.restoreAppPrivateExternalPathIfNeeded(full)?.let { restored ->
+                                param.args[0] = restored
+                                param.args[1] = emptyArray<String>()
+                                return
+                            }
+                            if (!shouldInterceptPath(pkg, full)) return
+                            isHandlingHook.set(true)
+                            try {
+                                val redirected = redirectPathForApp(pkg, full, initialRule)
+                                if (redirected != full) {
+                                    param.args[0] = redirected
+                                    param.args[1] = emptyArray<String>()
+                                }
+                            } finally {
+                                isHandlingHook.set(false)
+                            }
+                        }
+                    }
+                )
+            } catch (_: Throwable) {}
+        }
     }
 
     /**
@@ -3157,10 +3263,9 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             })
         } catch (_: Throwable) {}
 
-        // Preserve app-private external dirs (/storage/emulated/0/Android/data/<pkg>/files & cache, /Android/obb/<pkg>)
-        // so ContextImpl.ensureExternalDirsExistOrFilter never passes /data/local/... to StorageManager.mkdirs()
-        // and NagramXF's EnvUtil.rootDirectories / availableDirectories[2] always receive valid non-null paths.
-        val passthroughAppDirsHook = object : XC_MethodHook() {
+        // Preserve Play Store OBB dirs (/storage/emulated/0/Android/obb/<pkg>) so large game expansion
+        // packs remain readable without being redirected into the vault.
+        val passthroughObbDirsHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val prev = isHandlingHook.get() == true
                 param.setObjectExtra("prev_handling", prev)
@@ -3172,28 +3277,46 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 isHandlingHook.set(prev)
             }
         }
-        val appPrivateDirMethods = listOf(
-            "getExternalFilesDir",
-            "getExternalFilesDirs",
-            "getExternalCacheDir",
-            "getExternalCacheDirs",
-            "getObbDir",
-            "getObbDirs"
-        )
+        val obbDirMethods = listOf("getObbDir", "getObbDirs")
         try {
             val contextImplClass = XposedHelpers.findClass("android.app.ContextImpl", lpparam.classLoader)
-            for (m in appPrivateDirMethods) {
-                try { XposedBridge.hookAllMethods(contextImplClass, m, passthroughAppDirsHook) } catch (_: Throwable) {}
+            for (m in obbDirMethods) {
+                try { XposedBridge.hookAllMethods(contextImplClass, m, passthroughObbDirsHook) } catch (_: Throwable) {}
             }
         } catch (_: Throwable) {}
-        for (m in appPrivateDirMethods) {
-            try { XposedBridge.hookAllMethods(android.content.ContextWrapper::class.java, m, passthroughAppDirsHook) } catch (_: Throwable) {}
+        for (m in obbDirMethods) {
+            try { XposedBridge.hookAllMethods(android.content.ContextWrapper::class.java, m, passthroughObbDirsHook) } catch (_: Throwable) {}
         }
 
-        // Redirect Context.getExternalMediaDirs() -> sandboxRoot/Android/media/<pkg> in beforeHookedMethod
-        // so ContextImpl never invokes StorageManager.mkdirs() on /data/local/... and WhatsApp & NagramXF
-        // always write their Android/media/<pkg> tree into the isolated vault drive.
-        val externalMediaDirsHook = object : XC_MethodHook() {
+        // Redirect Context.getExternalFilesDir(s), getExternalCacheDir(s), and getExternalMediaDirs()
+        // directly in beforeHookedMethod so ContextImpl.ensureExternalDirsExistOrFilter never passes
+        // /data/local/... to StorageManager.mkdirs(), guaranteed non-null writable vault paths are
+        // returned, and isolated apps NEVER create cache or data folders in real phone storage
+        // (/storage/emulated/0/Android/data/<pkg>/cache & files).
+        fun ensureSandboxSubdir(rule: IsolationRuleManager.AppRule, relPath: String): File {
+            val sandboxRoot = getOrCreateSandboxRoot(pkg)
+            val targetDir = try {
+                IsolationRuleManager.resolveSafeChild(sandboxRoot, relPath)
+            } catch (_: Throwable) {
+                File(sandboxRoot, relPath)
+            }
+            if (rule.mode != IsolationMode.READ_ONLY && (!targetDir.exists() || !targetDir.canWrite())) {
+                try {
+                    if (IsolationRuleManager.mkdirsInVault(targetDir, sandboxRoot) && targetDir.canWrite()) {
+                        IsolationRuleManager.makeWorldAccessibleInVault(targetDir, sandboxRoot)
+                    } else {
+                        callProvider(
+                            IsoVaultConfigProvider.METHOD_MKDIR_SANDBOX,
+                            pkg,
+                            Bundle().apply { putString("rel", relPath) }
+                        )
+                    }
+                } catch (_: Throwable) {}
+            }
+            return targetDir
+        }
+
+        val externalAppDataDirsHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (isHandlingHook.get() == true) return
                 if (isVolumeMounted()) return
@@ -3201,40 +3324,49 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 try {
                     val rule = resolveRuleForPackage(pkg)
                     if (!rule.isIsolated) return
-                    val sandboxRoot = getOrCreateSandboxRoot(pkg)
-                    val relMedia = "Android/media/$pkg"
-                    val mediaDir = try {
-                        IsolationRuleManager.resolveSafeChild(sandboxRoot, relMedia)
-                    } catch (_: Throwable) {
-                        File(sandboxRoot, relMedia)
-                    }
-                    if (rule.mode != IsolationMode.READ_ONLY && (!mediaDir.exists() || !mediaDir.canWrite())) {
-                        try {
-                            if (IsolationRuleManager.mkdirsInVault(mediaDir, sandboxRoot) && mediaDir.canWrite()) {
-                                IsolationRuleManager.makeWorldAccessibleInVault(mediaDir, sandboxRoot)
+                    val methodName = param.method.name
+                    val rel = when (methodName) {
+                        "getExternalFilesDir", "getExternalFilesDirs" -> {
+                            val typeArg = param.args.firstOrNull() as? String
+                            val cleanType = if (!typeArg.isNullOrBlank()) {
+                                IsolationRuleManager.sanitizeRelative(typeArg)
                             } else {
-                                callProvider(
-                                    IsoVaultConfigProvider.METHOD_MKDIR_SANDBOX,
-                                    pkg,
-                                    Bundle().apply { putString("rel", relMedia) }
-                                )
+                                ""
                             }
-                        } catch (_: Throwable) {}
+                            if (cleanType.isEmpty()) "Android/data/$pkg/files" else "Android/data/$pkg/files/$cleanType"
+                        }
+                        "getExternalCacheDir", "getExternalCacheDirs" -> "Android/data/$pkg/cache"
+                        "getExternalMediaDirs" -> "Android/media/$pkg"
+                        else -> return
                     }
-                    param.result = arrayOf(mediaDir)
+                    val targetDir = ensureSandboxSubdir(rule, rel)
+                    param.result = if (methodName.endsWith("Dirs")) {
+                        arrayOf(targetDir)
+                    } else {
+                        targetDir
+                    }
                 } catch (_: Throwable) {
                 } finally {
                     isHandlingHook.set(false)
                 }
             }
         }
+        val redirectedExternalDirMethods = listOf(
+            "getExternalFilesDir",
+            "getExternalFilesDirs",
+            "getExternalCacheDir",
+            "getExternalCacheDirs",
+            "getExternalMediaDirs"
+        )
         try {
             val contextImplClass = XposedHelpers.findClass("android.app.ContextImpl", lpparam.classLoader)
-            XposedBridge.hookAllMethods(contextImplClass, "getExternalMediaDirs", externalMediaDirsHook)
+            for (m in redirectedExternalDirMethods) {
+                try { XposedBridge.hookAllMethods(contextImplClass, m, externalAppDataDirsHook) } catch (_: Throwable) {}
+            }
         } catch (_: Throwable) {}
-        try {
-            XposedBridge.hookAllMethods(android.content.ContextWrapper::class.java, "getExternalMediaDirs", externalMediaDirsHook)
-        } catch (_: Throwable) {}
+        for (m in redirectedExternalDirMethods) {
+            try { XposedBridge.hookAllMethods(android.content.ContextWrapper::class.java, m, externalAppDataDirsHook) } catch (_: Throwable) {}
+        }
     }
 
     private fun isEncryptedVaultLockedInPrefs(): Boolean {
@@ -3282,6 +3414,12 @@ class StorageIsolationHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     private fun isWhitelisted(path: String, whitelistedFolders: Set<String>): Boolean {
+        val rel = IsolationRuleManager.extractRelative(path)
+        if (rel.equals("Android/data", ignoreCase = true) ||
+            rel.startsWith("Android/data/", ignoreCase = true)
+        ) {
+            return false
+        }
         for (wf in whitelistedFolders) {
             if (wf.isNotBlank() && path.contains("/$wf", ignoreCase = true)) {
                 return true

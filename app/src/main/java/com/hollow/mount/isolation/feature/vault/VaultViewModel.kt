@@ -146,26 +146,60 @@ class VaultViewModel(
     }
 
     fun decryptVaultFileToWorkspace(fileItem: VaultFileItem) {
+        decryptVaultFilesToWorkspace(listOf(fileItem))
+    }
+
+    fun decryptVaultFilesToWorkspace(items: List<VaultFileItem>) {
+        if (items.isEmpty()) return
         viewModelScope.launch {
-            _operationProgress.value = 0f
-            vaultRepository.decryptVaultFileToWorkspace(fileItem) { progress ->
-                _operationProgress.value = progress
+            var successCount = 0
+            var lastError: String? = null
+            items.forEachIndexed { idx, item ->
+                _operationProgress.value = idx.toFloat() / items.size.coerceAtLeast(1)
+                vaultRepository.decryptVaultFileToWorkspace(item) { progress ->
+                    _operationProgress.value = (idx + progress) / items.size.coerceAtLeast(1)
+                }
+                    .onSuccess { successCount++ }
+                    .onFailure { err -> lastError = err.message }
             }
-                .onSuccess { cleanName ->
-                    settingsRepository.postStatusMessage("Decrypted $cleanName to Hollow Drive/Decrypted")
-                }
-                .onFailure { err ->
-                    settingsRepository.postStatusMessage("Decrypt failed: ${err.message}")
-                }
             _operationProgress.value = null
+            val msg = when {
+                successCount == items.size && items.size == 1 ->
+                    "Decrypted ${items.first().relativePath.substringAfterLast('/')} to Hollow Drive/Decrypted"
+                successCount == items.size ->
+                    "Decrypted $successCount items to Hollow Drive/Decrypted"
+                successCount > 0 ->
+                    "Decrypted $successCount of ${items.size} items (${lastError ?: "some failed"})"
+                else -> "Decrypt failed: ${lastError ?: "Unknown error"}"
+            }
+            settingsRepository.postStatusMessage(msg)
         }
     }
 
     fun deleteVaultFile(fileItem: VaultFileItem) {
+        deleteVaultFiles(listOf(fileItem))
+    }
+
+    fun deleteVaultFiles(items: List<VaultFileItem>) {
+        if (items.isEmpty()) return
         viewModelScope.launch {
-            vaultRepository.deleteVaultFile(fileItem, secureShred = true)
-                .onSuccess { name -> settingsRepository.postStatusMessage("Securely shredded $name from Safe Folder") }
-                .onFailure { err -> settingsRepository.postStatusMessage("Delete failed: ${err.message}") }
+            var deleted = 0
+            var lastError: String? = null
+            for (item in items) {
+                vaultRepository.deleteVaultFile(item, secureShred = true)
+                    .onSuccess { deleted++ }
+                    .onFailure { err -> lastError = err.message }
+            }
+            val msg = when {
+                deleted == items.size && items.size == 1 ->
+                    "Securely shredded ${items.first().relativePath.substringAfterLast('/')} from Safe Folder"
+                deleted == items.size ->
+                    "Securely shredded $deleted items from Safe Folder"
+                deleted > 0 ->
+                    "Shredded $deleted of ${items.size} items (${lastError ?: "some failed"})"
+                else -> "Delete failed: ${lastError ?: "Unknown error"}"
+            }
+            settingsRepository.postStatusMessage(msg)
         }
     }
 

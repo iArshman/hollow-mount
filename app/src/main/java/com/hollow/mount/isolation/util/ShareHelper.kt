@@ -56,6 +56,7 @@ object ShareHelper {
     }
 
     private fun getShareableUri(context: Context, file: File): Uri {
+        com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(file)
         val authority = "${context.packageName}$AUTHORITY_SUFFIX"
         return try {
             FileProvider.getUriForFile(context, authority, file)
@@ -81,7 +82,7 @@ object ShareHelper {
         mimeType: String? = null,
         title: String? = null
     ) {
-        if (!file.exists() || file.isDirectory) {
+        if (!com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(file) || file.isDirectory) {
             Toast.makeText(context, "Cannot share directory or missing file", Toast.LENGTH_SHORT).show()
             return
         }
@@ -108,7 +109,9 @@ object ShareHelper {
         files: List<File>,
         title: String? = null
     ) {
-        val validFiles = files.filter { it.exists() && !it.isDirectory }
+        val validFiles = files.filter {
+            com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(it) && !it.isDirectory
+        }
         if (validFiles.isEmpty()) {
             Toast.makeText(context, "No files available to share", Toast.LENGTH_SHORT).show()
             return
@@ -178,7 +181,7 @@ object ShareHelper {
     }
 
     fun openFileWithSystem(context: Context, file: File) {
-        if (!file.exists() || file.isDirectory) {
+        if (!com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(file) || file.isDirectory) {
             Toast.makeText(context, "File does not exist", Toast.LENGTH_SHORT).show()
             return
         }

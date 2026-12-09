@@ -1223,11 +1223,21 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                                 entries = emptyList(),
                                 itemsPath = targetPath,
                                 isLoading = false,
-                                errorMessage = "Encrypted HollowMount is locked — tap Unlock in the top bar."
+                                errorMessage = "Encrypted Hollow Mount is locked — tap Unlock in the top bar."
                             )
                         }
                         syncActiveTabSnapshot()
                         return@launch
+                    }
+                    val hollowRootPath = workspaceRoot.absolutePath
+                    val portalDirPath = "$hollowRootPath/${com.hollow.mount.isolation.mount.PortalFolderManager.PORTAL_SUBDIR_NAME}"
+                    if (currentDir.absolutePath == hollowRootPath ||
+                        currentDir.absolutePath == portalDirPath ||
+                        currentDir.absolutePath.startsWith("$portalDirPath/")
+                    ) {
+                        runCatching {
+                            com.hollow.mount.isolation.mount.PortalFolderManager.harvestAndRepairIfEnabledBlocking(ctx)
+                        }
                     }
                     if (!currentDir.exists()) {
                         try {
@@ -1270,7 +1280,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
 
                 val categoryFilter = state.activeCategoryFilter
-                val rawFiles: List<File> = if (categoryFilter != null) {
+                var rawFiles: List<File> = if (categoryFilter != null) {
                     val roots = linkedSetOf<File>().apply {
                         add(workspaceRoot)
                         val drivesDir = File(SEPARATE_DRIVES_BASE_PATH)
@@ -1280,6 +1290,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     val collected = mutableListOf<File>()
                     for (r in roots) {
                         if (!r.exists()) continue
+                        if (IsolationRuleManager.isVaultPath(r.absolutePath) && !r.canRead()) {
+                            com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(r)
+                        }
                         r.walkTopDown().maxDepth(10).forEach { f ->
                             ensureActive()
                             if (f.isFile &&
@@ -1315,6 +1328,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         f.name != HollowTrashManager.TRASH_DIR_NAME &&
                             (state.showHiddenFiles || !f.name.startsWith("."))
                     } ?: emptyList()
+                }
+
+                if (IsolationRuleManager.isVaultPath(currentDir.absolutePath) && rawFiles.any { !it.canRead() }) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(currentDir)
+                    if (categoryFilter == null && state.searchQuery.isBlank()) {
+                        rawFiles = currentDir.listFiles()?.filter { f ->
+                            f.name != HollowTrashManager.TRASH_DIR_NAME &&
+                                (state.showHiddenFiles || !f.name.startsWith("."))
+                        } ?: rawFiles
+                    }
                 }
 
                 ensureActive()
@@ -1421,11 +1444,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                                 entries = emptyList(),
                                 itemsPath = targetPath,
                                 isLoading = false,
-                                errorMessage = "Encrypted HollowMount is locked."
+                                errorMessage = "Encrypted Hollow Mount is locked."
                             )
                         )
                     }
                     return@launch
+                }
+                if (IsolationRuleManager.isVaultPath(dir.absolutePath) &&
+                    (!dir.exists() || !dir.canRead() || dir.listFiles() == null)
+                ) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(dir)
                 }
                 if (!dir.exists() || !dir.canRead()) {
                     spinnerJob?.cancel()
@@ -1443,10 +1471,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     return@launch
                 }
 
-                val raw = dir.listFiles()?.filter { f ->
+                var raw = dir.listFiles()?.filter { f ->
                     f.name != HollowTrashManager.TRASH_DIR_NAME &&
                         (state.showHiddenFiles || !f.name.startsWith("."))
                 } ?: emptyList()
+                if (IsolationRuleManager.isVaultPath(dir.absolutePath) && raw.any { !it.canRead() }) {
+                    com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(dir)
+                    raw = dir.listFiles()?.filter { f ->
+                        f.name != HollowTrashManager.TRASH_DIR_NAME &&
+                            (state.showHiddenFiles || !f.name.startsWith("."))
+                    } ?: raw
+                }
 
                 ensureActive()
                 val sorted = sortEntries(raw.map { toEntryItem(it, computeChildCount = false) }, state.sortField, state.sortAscending)
@@ -1504,7 +1539,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             FileSortField.TYPE -> compareBy<FileEntryItem> { it.extension.lowercase() }.thenBy { it.name.lowercase() }
         }
         val directed = if (sortAscending) comparator else comparator.reversed()
-        return mapped.sortedWith(compareByDescending<FileEntryItem> { it.isDirectory }.then(directed))
+        return mapped.sortedWith(
+            compareByDescending<FileEntryItem> { it.isDirectory }
+                .thenByDescending {
+                    it.isDirectory && it.name.equals(
+                        com.hollow.mount.isolation.mount.PortalFolderManager.PORTAL_SUBDIR_NAME,
+                        ignoreCase = true
+                    )
+                }
+                .then(directed)
+        )
     }
 
     fun refreshStorageBreakdown() {
@@ -1698,6 +1742,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     suspend fun readTextFileContent(path: String): String = withContext(Dispatchers.IO) {
         try {
             val file = File(path)
+            com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(file)
             if (file.length() > 2 * 1024 * 1024) {
                 "File is larger than 2 MB. Showing first 64 KB:\n\n" +
                     file.inputStream().bufferedReader().use {
@@ -1811,7 +1856,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun importExternalUrisHere(uris: List<Uri>, fromBrowseHome: Boolean = false) {
         if (uris.isEmpty()) return
         if (com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()) {
-            _notice.value = "Encrypted HollowMount is locked — unlock first to import files."
+            _notice.value = "Encrypted Hollow Mount is locked — unlock first to import files."
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1884,7 +1929,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun importExternalFolderHere(treeUri: Uri, fromBrowseHome: Boolean = false) {
         if (com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()) {
-            _notice.value = "Encrypted HollowMount is locked — unlock first to import folders."
+            _notice.value = "Encrypted Hollow Mount is locked — unlock first to import folders."
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1999,6 +2044,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val src = File(path)
+                com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(src)
                 val out = ctx.contentResolver.openOutputStream(destination, "w")
                     ?: throw IllegalStateException("Could not open destination")
                 out.use { dst ->
@@ -2029,6 +2075,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 fun exportRecursively(src: File, parentDocUri: Uri) {
                     if (!src.exists()) return
                     if (src.isDirectory) {
+                        if (IsolationRuleManager.isVaultPath(src.absolutePath) && !src.canRead()) {
+                            com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(src)
+                        }
                         val dirUri = DocumentsContract.createDocument(
                             resolver,
                             parentDocUri,
@@ -2041,7 +2090,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                                 exportRecursively(child, dirUri)
                             }
                         }
-                    } else if (src.isFile && src.canRead()) {
+                    } else if (src.isFile) {
+                        com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(src)
+                        if (!src.canRead()) return
                         val fileUri = DocumentsContract.createDocument(
                             resolver,
                             parentDocUri,
@@ -2107,6 +2158,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             for (p in paths) {
                 val f = File(p)
                 if (!f.exists() || !f.isFile) continue
+                com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(f)
                 val target = File(lockerDir, "${UUID.randomUUID()}.isovault")
                 try {
                     var plainSize = 0L
@@ -2150,6 +2202,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     suspend fun inspectProperties(entry: FileEntryItem): FilePropertiesDetail = withContext(Dispatchers.IO) {
         val file = File(entry.path)
+        com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(file)
         val r = if (file.canRead()) "r" else "-"
         val w = if (file.canWrite()) "w" else "-"
         val x = if (file.canExecute()) "x" else "-"

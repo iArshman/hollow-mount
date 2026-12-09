@@ -24,7 +24,7 @@ data class ArchiveEntryItem(
 )
 
 /**
- * Read-only in-archive browser:
+ * Read-only in-archive browser modeled on Findex's ArchiveBrowser:
  * - Lists entries inside ZIP/APK/JAR archives without extracting the whole archive.
  * - Extracts a single tapped entry into a self-cleaning preview cache (`cacheDir/archive-preview`)
  *   with strict Zip Slip path-traversal protection.
@@ -38,6 +38,7 @@ object HollowArchiveBrowser {
 
     suspend fun listAllEntries(archivePath: String): List<ArchiveEntryItem> = withContext(Dispatchers.IO) {
         val file = File(archivePath)
+        com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(file)
         if (!file.exists() || !file.canRead()) return@withContext emptyList()
         val items = mutableListOf<ArchiveEntryItem>()
         ZipFile(file).use { zip ->
@@ -123,7 +124,9 @@ object HollowArchiveBrowser {
         }
 
         try {
-            ZipFile(File(archivePath)).use { zip ->
+            val archiveFile = File(archivePath)
+            com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(archiveFile)
+            ZipFile(archiveFile).use { zip ->
                 val zipEntry = zip.getEntry(entryFullPath)
                     ?: zip.getEntry("/$entryFullPath")
                     ?: throw IllegalStateException("Entry not found in archive")
@@ -172,7 +175,7 @@ data class ImageCompressOutcome(
 )
 
 /**
- * Pure-Android batch image compressor & format converter.
+ * Pure-Android batch image compressor & format converter modeled on Findex's ImageTransformer.
  * Preserves EXIF orientation, respects cancellation, and skips animated WebP/GIF safely.
  */
 object HollowImageCompressor {
@@ -189,6 +192,7 @@ object HollowImageCompressor {
         paths.forEachIndexed { index, path ->
             currentCoroutineContext().ensureActive()
             val src = File(path)
+            com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(src)
             if (!src.isFile || !src.canRead()) return@forEachIndexed
             onItemProgress(index, paths.size, src.name)
 

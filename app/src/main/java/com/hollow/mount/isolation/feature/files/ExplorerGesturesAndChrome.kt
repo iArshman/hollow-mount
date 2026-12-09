@@ -27,10 +27,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -108,15 +110,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hollow.mount.isolation.util.formatBytes
+import com.hollow.mount.ui.m3e.LocalBottomDockClearance
 import com.hollow.mount.ui.m3e.M3ELoadingIndicator
 import com.hollow.mount.ui.m3e.M3EMotion
+import com.hollow.mount.ui.m3e.M3ESkeletonList
 import com.hollow.mount.ui.m3e.m3eGroupPosition
 import com.hollow.mount.ui.theme.JakartaFontFamily
 import com.hollow.mount.ui.theme.JetBrainsMonoFontFamily as MonoFontFamily
 import kotlinx.coroutines.delay
 
 /**
- * Google Photos-style Drag-to-Select modifier for fast multi-file selection:
+ * Google Photos-style Drag-to-Select modifier modeled on Findex's ExplorerContent:
  * Long-press selects the item under the finger, then dragging selects the contiguous range
  * while smoothly auto-scrolling when the finger approaches the top/bottom edges.
  */
@@ -314,11 +318,11 @@ fun AutoScrollingBreadcrumbBar(
         itemsIndexed(breadcrumbs, key = { idx, c -> "${idx}_${c.absolutePath}" }) { index, crumb ->
             val isLast = index == breadcrumbs.lastIndex
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    color = if (isLast) scheme.primaryContainer.copy(alpha = 0.65f) else Color.Transparent,
-                    shape = RoundedCornerShape(10.dp),
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .combinedClickable(
                             onClick = { onNavigate(crumb.absolutePath) },
                             onLongClick = {
@@ -329,15 +333,20 @@ fun AutoScrollingBreadcrumbBar(
                             }
                         )
                 ) {
-                    Text(
-                        text = crumb.label,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isLast) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
-                        fontFamily = JakartaFontFamily,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                    Surface(
+                        color = if (isLast) scheme.primaryContainer.copy(alpha = 0.75f) else Color.Transparent,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = crumb.label,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (isLast) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                            fontFamily = JakartaFontFamily,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
                 }
                 if (!isLast) {
                     Icon(
@@ -606,24 +615,25 @@ fun ExplorerTabStrip(
                     color = bg,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable { onSelectTab(idx) }
                         .testTag("explorer_tab_$idx")
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 10.dp, end = if (tabs.size > 1) 4.dp else 10.dp, top = 5.dp, bottom = 5.dp)
+                        modifier = Modifier.padding(start = 12.dp, end = if (tabs.size > 1) 4.dp else 12.dp, top = 8.dp, bottom = 8.dp)
                     ) {
                         Icon(
                             imageVector = if (tab.rootType == StorageRootType.SHARED_STORAGE) Icons.Default.Storage else Icons.Default.Folder,
                             contentDescription = null,
                             tint = fg,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(15.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = tab.displayTitle,
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             color = fg,
                             maxLines = 1,
@@ -631,19 +641,19 @@ fun ExplorerTabStrip(
                             fontFamily = JakartaFontFamily
                         )
                         if (tabs.size > 1) {
-                            Spacer(modifier = Modifier.width(3.dp))
+                            Spacer(modifier = Modifier.width(2.dp))
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(20.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
                                     .clickable { onCloseTab(idx) }
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Close tab",
-                                    tint = fg.copy(alpha = 0.75f),
-                                    modifier = Modifier.size(12.dp)
+                                    tint = fg.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
@@ -653,22 +663,27 @@ fun ExplorerTabStrip(
 
             item(key = "add_tab_btn") {
                 Box {
-                    Surface(
-                        color = scheme.surfaceContainerHigh,
-                        shape = CircleShape,
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .clickable { showNewTabMenu = true }
                             .testTag("btn_add_explorer_tab")
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "New tab",
-                                tint = scheme.onSurface,
-                                modifier = Modifier.size(16.dp)
-                            )
+                        Surface(
+                            color = scheme.surfaceContainerHigh,
+                            shape = CircleShape,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "New tab",
+                                    tint = scheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                     DropdownMenu(
@@ -696,27 +711,28 @@ fun ExplorerTabStrip(
             }
         }
 
-        // Dual-Pane Toggle Pill
+        // Dual-Pane Toggle Pill (>= 48dp min height)
         Surface(
             color = if (isDualPane) scheme.primary else scheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(RoundedCornerShape(14.dp))
                 .clickable { onToggleDualPane() }
                 .testTag("btn_toggle_dual_pane")
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 SplitPaneIcon(
                     tint = if (isDualPane) scheme.onPrimary else scheme.onSurface,
-                    size = 15.dp
+                    size = 16.dp
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = "Split",
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (isDualPane) scheme.onPrimary else scheme.onSurface,
                     fontFamily = JakartaFontFamily
@@ -727,8 +743,8 @@ fun ExplorerTabStrip(
 }
 
 /**
- * MT Manager-style Dual-Pane Split View: Always side-by-side (Left & Right) on phones and tablets.
- * Supports 1-tap directional Copy / Move (→ / ←) between panes via the queued Foreground Service engine.
+ * Adaptive Dual-Pane Split View: Stacked top/bottom on compact screens (<600dp),
+ * side-by-side left/right on wide screens (>=600dp).
  */
 @Composable
 fun DualPaneExplorerContent(
@@ -753,57 +769,114 @@ fun DualPaneExplorerContent(
         errorMessage = uiState.errorMessage
     )
 
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .padding(bottom = 8.dp)
             .testTag("dual_pane_left_right_row")
     ) {
-        DualPanePanel(
-            pane = primaryTab,
-            fmViewModel = fmViewModel,
-            selectedPaths = uiState.selectedPaths,
-            isActive = uiState.activePane == 0,
-            isRightPane = false,
-            onFocus = { fmViewModel.setActivePane(0) },
-            onSwitchRoot = { fmViewModel.switchStorageRoot(it) },
-            onNavigate = { fmViewModel.navigateToPath(it) },
-            onUp = { fmViewModel.navigateUp() },
-            onToggleSelect = { fmViewModel.toggleSelection(it) },
-            onClearSelect = { fmViewModel.clearSelection() },
-            onCopyToOther = { fmViewModel.transferToOtherPane(uiState.selectedPaths.toList(), fromSecondary = false, move = false) },
-            onMoveToOther = { fmViewModel.transferToOtherPane(uiState.selectedPaths.toList(), fromSecondary = false, move = true) },
-            onTrashSelected = { fmViewModel.moveEntriesToTrash(uiState.selectedPaths.toList()) },
-            onOpenEntry = { onOpenEntry(it, false) },
-            onPathCopied = onPathCopied,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .testTag("dual_pane_left")
-        )
-        DualPanePanel(
-            pane = secondary,
-            fmViewModel = fmViewModel,
-            selectedPaths = uiState.secondarySelectedPaths,
-            isActive = uiState.activePane == 1,
-            isRightPane = true,
-            onFocus = { fmViewModel.setActivePane(1) },
-            onSwitchRoot = { fmViewModel.switchSecondaryRoot(it) },
-            onNavigate = { fmViewModel.navigateSecondaryTo(it) },
-            onUp = { fmViewModel.navigateSecondaryUp() },
-            onToggleSelect = { fmViewModel.toggleSecondarySelection(it) },
-            onClearSelect = { fmViewModel.clearSecondarySelection() },
-            onCopyToOther = { fmViewModel.transferToOtherPane(uiState.secondarySelectedPaths.toList(), fromSecondary = true, move = false) },
-            onMoveToOther = { fmViewModel.transferToOtherPane(uiState.secondarySelectedPaths.toList(), fromSecondary = true, move = true) },
-            onTrashSelected = { fmViewModel.moveEntriesToTrash(uiState.secondarySelectedPaths.toList()) },
-            onOpenEntry = { onOpenEntry(it, true) },
-            onPathCopied = onPathCopied,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .testTag("dual_pane_right")
-        )
+        val isWide = maxWidth >= 600.dp
+        if (isWide) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                DualPanePanel(
+                    pane = primaryTab,
+                    fmViewModel = fmViewModel,
+                    selectedPaths = uiState.selectedPaths,
+                    isActive = uiState.activePane == 0,
+                    isRightPane = false,
+                    onFocus = { fmViewModel.setActivePane(0) },
+                    onSwitchRoot = { fmViewModel.switchStorageRoot(it) },
+                    onNavigate = { fmViewModel.navigateToPath(it) },
+                    onUp = { fmViewModel.navigateUp() },
+                    onToggleSelect = { fmViewModel.toggleSelection(it) },
+                    onClearSelect = { fmViewModel.clearSelection() },
+                    onCopyToOther = { fmViewModel.transferToOtherPane(uiState.selectedPaths.toList(), fromSecondary = false, move = false) },
+                    onMoveToOther = { fmViewModel.transferToOtherPane(uiState.selectedPaths.toList(), fromSecondary = false, move = true) },
+                    onTrashSelected = { fmViewModel.moveEntriesToTrash(uiState.selectedPaths.toList()) },
+                    onOpenEntry = { onOpenEntry(it, false) },
+                    onPathCopied = onPathCopied,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("dual_pane_left")
+                )
+                DualPanePanel(
+                    pane = secondary,
+                    fmViewModel = fmViewModel,
+                    selectedPaths = uiState.secondarySelectedPaths,
+                    isActive = uiState.activePane == 1,
+                    isRightPane = true,
+                    onFocus = { fmViewModel.setActivePane(1) },
+                    onSwitchRoot = { fmViewModel.switchSecondaryRoot(it) },
+                    onNavigate = { fmViewModel.navigateSecondaryTo(it) },
+                    onUp = { fmViewModel.navigateSecondaryUp() },
+                    onToggleSelect = { fmViewModel.toggleSecondarySelection(it) },
+                    onClearSelect = { fmViewModel.clearSecondarySelection() },
+                    onCopyToOther = { fmViewModel.transferToOtherPane(uiState.secondarySelectedPaths.toList(), fromSecondary = true, move = false) },
+                    onMoveToOther = { fmViewModel.transferToOtherPane(uiState.secondarySelectedPaths.toList(), fromSecondary = true, move = true) },
+                    onTrashSelected = { fmViewModel.moveEntriesToTrash(uiState.secondarySelectedPaths.toList()) },
+                    onOpenEntry = { onOpenEntry(it, true) },
+                    onPathCopied = onPathCopied,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("dual_pane_right")
+                )
+            }
+        } else {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                DualPanePanel(
+                    pane = primaryTab,
+                    fmViewModel = fmViewModel,
+                    selectedPaths = uiState.selectedPaths,
+                    isActive = uiState.activePane == 0,
+                    isRightPane = false,
+                    onFocus = { fmViewModel.setActivePane(0) },
+                    onSwitchRoot = { fmViewModel.switchStorageRoot(it) },
+                    onNavigate = { fmViewModel.navigateToPath(it) },
+                    onUp = { fmViewModel.navigateUp() },
+                    onToggleSelect = { fmViewModel.toggleSelection(it) },
+                    onClearSelect = { fmViewModel.clearSelection() },
+                    onCopyToOther = { fmViewModel.transferToOtherPane(uiState.selectedPaths.toList(), fromSecondary = false, move = false) },
+                    onMoveToOther = { fmViewModel.transferToOtherPane(uiState.selectedPaths.toList(), fromSecondary = false, move = true) },
+                    onTrashSelected = { fmViewModel.moveEntriesToTrash(uiState.selectedPaths.toList()) },
+                    onOpenEntry = { onOpenEntry(it, false) },
+                    onPathCopied = onPathCopied,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("dual_pane_left")
+                )
+                DualPanePanel(
+                    pane = secondary,
+                    fmViewModel = fmViewModel,
+                    selectedPaths = uiState.secondarySelectedPaths,
+                    isActive = uiState.activePane == 1,
+                    isRightPane = true,
+                    onFocus = { fmViewModel.setActivePane(1) },
+                    onSwitchRoot = { fmViewModel.switchSecondaryRoot(it) },
+                    onNavigate = { fmViewModel.navigateSecondaryTo(it) },
+                    onUp = { fmViewModel.navigateSecondaryUp() },
+                    onToggleSelect = { fmViewModel.toggleSecondarySelection(it) },
+                    onClearSelect = { fmViewModel.clearSecondarySelection() },
+                    onCopyToOther = { fmViewModel.transferToOtherPane(uiState.secondarySelectedPaths.toList(), fromSecondary = true, move = false) },
+                    onMoveToOther = { fmViewModel.transferToOtherPane(uiState.secondarySelectedPaths.toList(), fromSecondary = true, move = true) },
+                    onTrashSelected = { fmViewModel.moveEntriesToTrash(uiState.secondarySelectedPaths.toList()) },
+                    onOpenEntry = { onOpenEntry(it, true) },
+                    onPathCopied = onPathCopied,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("dual_pane_right")
+                )
+            }
+        }
     }
 }
 
@@ -874,7 +947,7 @@ private fun DualPanePanel(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(26.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .clickable { onClearSelect() }
                         ) {
@@ -882,32 +955,33 @@ private fun DualPanePanel(
                                 Icons.Default.Close,
                                 contentDescription = "Clear selection",
                                 tint = scheme.onPrimaryContainer,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Surface(
                             color = scheme.primary,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { onCopyToOther() }
                         ) {
                             Row(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(vertical = 5.dp, horizontal = 4.dp)
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
                             ) {
                                 Text(
                                     text = if (isRightPane) "$transferArrow Copy" else "Copy $transferArrow",
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = scheme.onPrimary,
                                     maxLines = 1,
@@ -917,20 +991,21 @@ private fun DualPanePanel(
                         }
                         Surface(
                             color = scheme.surface,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { onMoveToOther() }
                         ) {
                             Row(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(vertical = 5.dp, horizontal = 4.dp)
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
                             ) {
                                 Text(
                                     text = if (isRightPane) "$transferArrow Move" else "Move $transferArrow",
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = scheme.primary,
                                     maxLines = 1,
@@ -940,10 +1015,10 @@ private fun DualPanePanel(
                         }
                         Surface(
                             color = scheme.errorContainer,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { onTrashSelected() }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -951,7 +1026,7 @@ private fun DualPanePanel(
                                     Icons.Default.Delete,
                                     contentDescription = "Move to Recycle Bin",
                                     tint = scheme.onErrorContainer,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
@@ -965,35 +1040,36 @@ private fun DualPanePanel(
                             if (isActive) scheme.primaryContainer.copy(alpha = 0.24f)
                             else scheme.surfaceContainer
                         )
-                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Box {
                             Surface(
                                 color = if (isActive) scheme.primary else scheme.primaryContainer.copy(alpha = 0.8f),
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable { onFocus(); showRootMenu = true }
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                                 ) {
                                     Icon(
                                         imageVector = if (pane.rootType == StorageRootType.SHARED_STORAGE) Icons.Default.Storage else Icons.Default.Folder,
                                         contentDescription = null,
                                         tint = if (isActive) scheme.onPrimary else scheme.onPrimaryContainer,
-                                        modifier = Modifier.size(12.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text(
                                         text = shortRootLabel,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isActive) scheme.onPrimary else scheme.onPrimaryContainer,
                                         maxLines = 1,
@@ -1020,7 +1096,7 @@ private fun DualPanePanel(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(26.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .clickable { onFocus(); onUp() }
                             ) {
@@ -1028,12 +1104,12 @@ private fun DualPanePanel(
                                     Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Parent folder",
                                     tint = scheme.onSurface,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(3.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                     AutoScrollingBreadcrumbBar(
                         breadcrumbs = pane.breadcrumbs,
                         onNavigate = { onFocus(); onNavigate(it) },
@@ -1049,10 +1125,15 @@ private fun DualPanePanel(
             )
 
             // Pane File List
+            val dockClearance = LocalBottomDockClearance.current
             when {
                 pane.isLoading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        M3ELoadingIndicator(size = 30.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp)
+                    ) {
+                        M3ESkeletonList(count = 5)
                     }
                 }
                 pane.errorMessage != null -> {
@@ -1083,7 +1164,7 @@ private fun DualPanePanel(
                 else -> {
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
-                        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 148.dp),
+                        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 4.dp, bottom = dockClearance + 24.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         // Classic MT Manager ".." parent directory row
@@ -1201,13 +1282,13 @@ private fun DualPaneFileRow(
 
     val (icon, tint) = when {
         entry.isDirectory -> Icons.Default.Folder to scheme.primary
-        entry.category == FileCategory.IMAGE -> Icons.Default.Image to Color(0xFFD93025)
-        entry.category == FileCategory.VIDEO -> Icons.Default.VideoFile to Color(0xFF188038)
-        entry.category == FileCategory.AUDIO -> Icons.Default.AudioFile to Color(0xFFE37400)
+        entry.category == FileCategory.IMAGE -> Icons.Default.Image to scheme.tertiary
+        entry.category == FileCategory.VIDEO -> Icons.Default.VideoFile to scheme.secondary
+        entry.category == FileCategory.AUDIO -> Icons.Default.AudioFile to scheme.primary
         entry.category == FileCategory.APK -> Icons.Default.Apps to scheme.primary
-        entry.category == FileCategory.ARCHIVE -> Icons.Default.FolderZip to Color(0xFF0B57D0)
+        entry.category == FileCategory.ARCHIVE -> Icons.Default.FolderZip to scheme.secondary
         entry.category == FileCategory.CODE_OR_TEXT || entry.category == FileCategory.PDF_OR_DOC ->
-            Icons.Default.Description to Color(0xFF7627BB)
+            Icons.Default.Description to scheme.onSurfaceVariant
         else -> Icons.AutoMirrored.Filled.InsertDriveFile to scheme.onSurfaceVariant
     }
 

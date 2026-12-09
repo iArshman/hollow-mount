@@ -13,6 +13,8 @@ import com.hollow.mount.isolation.mount.EncryptedVaultManager
 import com.hollow.mount.isolation.mount.EncryptedVaultState
 import com.hollow.mount.isolation.mount.MountEntry
 import com.hollow.mount.isolation.mount.MountManager
+import com.hollow.mount.isolation.mount.PortalFolderManager
+import com.hollow.mount.isolation.mount.PortalFolderStatus
 import com.hollow.mount.isolation.pkg.InstalledAppInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -34,9 +36,11 @@ class SettingsViewModel(
     val statusMessage: StateFlow<String?> = settingsRepository.statusMessage
     val allInstalledApps: StateFlow<List<InstalledAppInfo>> = configRepository.allInstalledApps
     val encryptedVaultState: StateFlow<EncryptedVaultState> = EncryptedVaultManager.state
+    val portalStatus: StateFlow<PortalFolderStatus> = PortalFolderManager.status
 
     init {
         refreshEncryptedVaultState()
+        refreshPortalStatus()
     }
 
     fun clearStatusMessage() {
@@ -79,7 +83,7 @@ class SettingsViewModel(
     fun renameHollowMountFolder(newName: String) {
         viewModelScope.launch {
             if (EncryptedVaultManager.isEncryptedContainerEnabled()) {
-                settingsRepository.postStatusMessage("Lock or disable Encrypted HollowMount before renaming the mount folder.")
+                settingsRepository.postStatusMessage("Lock or disable Encrypted Hollow Mount before renaming the mount folder.")
                 return@launch
             }
             val trimmed = newName.trim()
@@ -90,14 +94,14 @@ class SettingsViewModel(
                 return@launch
             }
             val applied = settingsRepository.renameHollowMountFolder(trimmed)
-            settingsRepository.postStatusMessage("HollowMount folder renamed to /data/local/$applied")
+            settingsRepository.postStatusMessage("Hollow Mount folder renamed to /data/local/$applied")
         }
     }
 
     fun setHideAppFromLauncher(hide: Boolean) {
         settingsRepository.setHideAppFromLauncher(hide)
         settingsRepository.postStatusMessage(
-            if (hide) "HollowMount hidden from launcher" else "HollowMount visible in launcher"
+            if (hide) "Hollow Mount hidden from launcher" else "Hollow Mount visible in launcher"
         )
     }
 
@@ -122,9 +126,8 @@ class SettingsViewModel(
         checkRoot()
     }
 
-    fun generateBootScript(): String {
-        val packages = configRepository.configs.value.filter { it.isIsolated }.map { it.packageName }
-        return MountManager.generateBootService(app, packages)
+    fun clearTerminalLogs() {
+        settingsRepository.clearTerminalLogs()
     }
 
     // ---- Encrypted Hollow Mount (Kernel dm-crypt 32GB Sparse Container) --------------------
@@ -192,8 +195,11 @@ class SettingsViewModel(
         onNeedsPassphrase: () -> Unit = {}
     ) {
         vaultScope.launch(Dispatchers.IO) {
-            val st = EncryptedVaultManager.refreshState(app)
-            if (st.requiresRebootPin || !st.hasKeystoreSlot || st.unlockMode == EncryptedVaultUnlockMode.MANUAL_PIN_SESSION) {
+            val currentState = EncryptedVaultManager.state.value
+            val bootId = EncryptedVaultManager.readCurrentBootId()
+            val bootAuthed = com.hollow.mount.isolation.crypto.EncryptedVaultHeader.isBootSessionAuthenticated(app, bootId)
+            val hasSlot = com.hollow.mount.isolation.crypto.EncryptedVaultHeader.hasKeystoreSlot(app)
+            if (!bootAuthed || !hasSlot || currentState.unlockMode == EncryptedVaultUnlockMode.MANUAL_PIN_SESSION) {
                 onNeedsPassphrase()
                 return@launch
             }
@@ -260,6 +266,82 @@ class SettingsViewModel(
             settingsRepository.appendTerminalLog("[dm-crypt] ${res.message}")
             settingsRepository.refreshDiagnostics()
             onComplete(res.success, res.message)
+        }
+    }
+
+    // ---- Phone Storage Portal Folder (FUSE <-> Hollow_Drive Bind Mount) --------------------
+
+    fun refreshPortalStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            PortalFolderManager.refreshStatusBlocking(app)
+        }
+    }
+
+    fun setPortalFolderEnabled(
+        enabled: Boolean,
+        customRelativePath: String? = null,
+        hideFromGallery: Boolean? = null
+    ) {
+        vaultScope.launch(Dispatchers.IO) {
+            val res = if (enabled) {
+                PortalFolderManager.enableAndMountBlocking(app, customRelativePath, hideFromGallery)
+            } else {
+                PortalFolderManager.disableAndUnmountBlocking(app)
+            }
+            settingsRepository.syncFromStore()
+            settingsRepository.postStatusMessage(res.message)
+            settingsRepository.appendTerminalLog("[portal] ${res.message}")
+            settingsRepository.refreshDiagnostics()
+        }
+    }
+
+    fun updatePortalFolderPath(relativePath: String) {
+        vaultScope.launch(Dispatchers.IO) {
+            val current = settings.value
+            val clean = com.hollow.mount.isolation.model.SettingsStore.sanitizePortalRelativePath(relativePath)
+            if (current.portalFolderEnabled) {
+                val res = PortalFolderManager.enableAndMountBlocking(app, clean, current.portalHideFromGallery)
+                settingsRepository.syncFromStore()
+                settingsRepository.postStatusMessage(res.message)
+                settingsRepository.appendTerminalLog("[portal] ${res.message}")
+            } else {
+                val updated = com.hollow.mount.isolation.model.SettingsStore.load(app)
+                    .copy(portalFolderRelativePath = clean)
+                com.hollow.mount.isolation.model.SettingsStore.save(app, updated)
+                settingsRepository.syncFromStore()
+                PortalFolderManager.refreshStatusBlocking(app)
+                settingsRepository.postStatusMessage("Portal path set to /storage/emulated/0/$clean")
+            }
+        }
+    }
+
+    fun setPortalHideFromGallery(hide: Boolean) {
+        vaultScope.launch(Dispatchers.IO) {
+            val current = com.hollow.mount.isolation.model.SettingsStore.load(app)
+            val updated = current.copy(portalHideFromGallery = hide)
+            com.hollow.mount.isolation.model.SettingsStore.save(app, updated)
+            settingsRepository.syncFromStore()
+            if (updated.portalFolderEnabled) {
+                val res = PortalFolderManager.enableAndMountBlocking(app, updated.portalFolderRelativePath, hide)
+                settingsRepository.postStatusMessage(res.message)
+                settingsRepository.appendTerminalLog("[portal] ${res.message}")
+            } else {
+                PortalFolderManager.refreshStatusBlocking(app)
+                settingsRepository.postStatusMessage(
+                    if (hide) "Portal will hide media from system Gallery (.nomedia)"
+                    else "Portal media will be visible in system Gallery & Camera Roll"
+                )
+            }
+        }
+    }
+
+    fun runPortalDiagnostic() {
+        vaultScope.launch(Dispatchers.IO) {
+            val res = PortalFolderManager.diagnosePortalBlocking(app)
+            settingsRepository.appendTerminalLog(res.message)
+            settingsRepository.postStatusMessage(
+                if (res.success) "Portal write-through verified" else "Portal diagnostic found an issue"
+            )
         }
     }
 }

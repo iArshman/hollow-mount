@@ -187,7 +187,7 @@ object EncryptedVaultManager {
                 fi
 
                 # 2. Verify & only mount explicitly in any namespace that did NOT receive shared propagation
-                ZYG_PIDS=${'$'}(pidof zygote64 zygote usap64 usap32 webview_zygote 2>/dev/null || true)
+                ZYG_PIDS=${'$'}(pidof zygote64 zygote usap64 usap32 webview_zygote com.android.providers.media.module com.google.android.providers.media.module android.process.media vold 2>/dev/null || true)
                 APP_PIDS=""
                 for PKG in $pkgPidArgs; do
                     P_LIST=${'$'}(pidof "${'$'}PKG" 2>/dev/null || true)
@@ -589,6 +589,12 @@ object EncryptedVaultManager {
                 "am force-stop ${shellQuote(it)} 2>/dev/null || true"
             }
 
+            // Harvest any pending files from lower /data/media/0/<rel> into Hollow_Drive/Portal,
+            // then detach the Portal bind-mount BEFORE migrating and swapping $MNT so the bind-mount
+            // never stays attached to $PLAIN_OLD and 100% of Portal files migrate into encrypted ext4.
+            runCatching { PortalFolderManager.harvestAndRepairIfEnabledBlocking(context) }
+            runCatching { PortalFolderManager.unmountPortalForVaultLockBlocking(context) }
+
             // Phase 1: Prepare sparse image & verified writable loop device (no key material in shell)
             val loopPrepScript = """
                 DM_BIN=${shellQuote(dmBin)}
@@ -684,6 +690,7 @@ object EncryptedVaultManager {
                 val errLines = prepRes.output.lines().map { it.trim() }.filter { it.isNotBlank() }
                 val errMsg = if (errLines.isNotEmpty()) errLines.takeLast(3).joinToString(" | ")
                     else "Loop preparation failed (exit ${prepRes.exitCode})"
+                PortalFolderManager.syncWithCurrentStateAsync(context)
                 refreshState(context)
                 _state.value = _state.value.copy(isBusy = false, lastError = errMsg)
                 return EncryptedVaultOpResult(false, errMsg)
@@ -692,6 +699,7 @@ object EncryptedVaultManager {
             val loopDev = readyParts.getOrNull(0)?.trim().orEmpty()
             val sectors = readyParts.getOrNull(1)?.trim().orEmpty()
             if (loopDev.isBlank() || sectors.isBlank()) {
+                PortalFolderManager.syncWithCurrentStateAsync(context)
                 refreshState(context)
                 return EncryptedVaultOpResult(false, "Malformed loop device info: $readyLine")
             }
@@ -734,6 +742,7 @@ object EncryptedVaultManager {
                     timeoutSeconds = 8L
                 )
                 val errMsg = "ERROR: All dm-crypt profiles failed ($lastDmErr) | ${diagRes.output}"
+                PortalFolderManager.syncWithCurrentStateAsync(context)
                 refreshState(context)
                 _state.value = _state.value.copy(isBusy = false, lastError = errMsg)
                 return EncryptedVaultOpResult(false, errMsg)
@@ -798,7 +807,7 @@ object EncryptedVaultManager {
                     exit 14
                 fi
 
-                mkdir -p "${'$'}TMP_MNT/Hollow_Drive" "${'$'}TMP_MNT/Hollow_Drive/Android/media" "${'$'}TMP_MNT/Hollow_Drive/DCIM/Camera" "${'$'}TMP_MNT/Hollow_Drive/Pictures" "${'$'}TMP_MNT/Hollow_Drive/Movies" "${'$'}TMP_MNT/Hollow_Drive/Music" "${'$'}TMP_MNT/Hollow_Drive/Download" "${'$'}TMP_MNT/Hollow_Drive/Documents" "${'$'}TMP_MNT/Hollow_Drive/Telegram" "${'$'}TMP_MNT/Drives"
+                mkdir -p "${'$'}TMP_MNT/Hollow_Drive" "${'$'}TMP_MNT/Hollow_Drive/Portal" "${'$'}TMP_MNT/Hollow_Drive/Android/media" "${'$'}TMP_MNT/Hollow_Drive/DCIM/Camera" "${'$'}TMP_MNT/Hollow_Drive/Pictures" "${'$'}TMP_MNT/Hollow_Drive/Movies" "${'$'}TMP_MNT/Hollow_Drive/Music" "${'$'}TMP_MNT/Hollow_Drive/Download" "${'$'}TMP_MNT/Hollow_Drive/Documents" "${'$'}TMP_MNT/Hollow_Drive/Telegram" "${'$'}TMP_MNT/Drives"
                 touch "${'$'}TMP_MNT/.nomedia" "${'$'}TMP_MNT/Hollow_Drive/.nomedia" "${'$'}TMP_MNT/$MOUNT_MARKER"
 
                 if [ "${if (migrateExisting) "1" else "0"}" = "1" ] && [ -d "${'$'}MNT" ]; then
@@ -854,6 +863,7 @@ object EncryptedVaultManager {
                 } else {
                     "Container creation failed (exit ${res.exitCode})"
                 }
+                PortalFolderManager.syncWithCurrentStateAsync(context)
                 refreshState(context)
                 _state.value = _state.value.copy(isBusy = false, lastError = errMsg)
                 return EncryptedVaultOpResult(false, errMsg)
@@ -901,6 +911,7 @@ object EncryptedVaultManager {
                     """.trimIndent(),
                     timeoutSeconds = 12L
                 )
+                PortalFolderManager.syncWithCurrentStateAsync(context)
                 refreshState(context)
                 val err = "Failed writing recovery header (rolled back safely): ${hdrWrite.output}"
                 _state.value = _state.value.copy(isBusy = false, lastError = err)
@@ -927,6 +938,7 @@ object EncryptedVaultManager {
             mountedPidsCache.add(myPid)
             IsolationRuleManager.setEncryptedVaultLockState(context, enabled = true, locked = false)
             RootStorageShield.invalidateAll()
+            runCatching { PortalFolderManager.syncWithCurrentStateBlocking(context) }
             RootStorageShield.syncAndMountAsync(cleanPkgs)
             refreshState(context)
 
@@ -954,9 +966,15 @@ object EncryptedVaultManager {
         if (passphrase.isEmpty()) {
             return EncryptedVaultOpResult(false, "Please enter your Recovery PIN / Passphrase.")
         }
+        val dmBin = resolveDmHelperPath(context)
+        if (!File(dmBin).exists()) {
+            return EncryptedVaultOpResult(false, "Native dm-crypt helper missing ($dmBin).")
+        }
         _state.value = _state.value.copy(isBusy = true, lastError = null, lastStatus = "Deriving key & unlocking container...")
         val passChars = passphrase.toCharArray()
         var masterKey: ByteArray? = null
+        var prepThread: Thread? = null
+        var prepResultHolder: MountManager.ShellResult? = null
         return try {
             val hdrRes = MountManager.runAsRoot(
                 "base64 ${shellQuote(CONTAINER_HDR_PATH)} 2>/dev/null | tr -d '\\n\\r '",
@@ -968,16 +986,36 @@ object EncryptedVaultManager {
                 return EncryptedVaultOpResult(false, msg)
             }
             val headerBytes = Base64.decode(hdrRes.output.trim(), Base64.DEFAULT)
+
+            // Overlap loop-device setup (root shell) with 200k-round PBKDF2 key derivation (CPU)
+            val prepScript = buildContainerPrepScript(dmBin)
+            prepThread = Thread({
+                prepResultHolder = runCatching {
+                    MountManager.runAsRoot(prepScript, timeoutSeconds = 12L)
+                }.getOrElse {
+                    MountManager.ShellResult(-1, it.message ?: "Prep failed", false)
+                }
+            }, "HollowVaultLoopPrep").apply { isDaemon = true; start() }
+
             val unsealed = try {
                 EncryptedVaultHeader.openRecoveryHeaderWithProfile(headerBytes, passChars)
             } catch (_: GeneralSecurityException) {
+                runCatching { prepThread?.join(5000L) }
+                cleanupUnusedLoopFromPrep(prepResultHolder)
                 val msg = "Incorrect Recovery PIN or Passphrase."
                 _state.value = _state.value.copy(isBusy = false, lastError = msg)
                 return EncryptedVaultOpResult(false, msg)
             }
             masterKey = unsealed.masterKey
 
-            val mountRes = mountContainerWithKeyLocked(context, masterKey, unsealed.profile, isolatedPackages)
+            runCatching { prepThread.join(12_500L) }
+            val mountRes = mountContainerWithKeyLocked(
+                context = context,
+                masterKey = masterKey,
+                profile = unsealed.profile,
+                isolatedPackages = isolatedPackages,
+                precomputedPrepRes = prepResultHolder
+            )
             if (!mountRes.success) {
                 _state.value = _state.value.copy(isBusy = false, lastError = mountRes.message)
                 return mountRes
@@ -996,9 +1034,10 @@ object EncryptedVaultManager {
                 com.hollow.mount.IsoVaultApp.instanceOrNull()?.settingsRepository?.syncFromStore()
             }
 
-            refreshState(context)
             EncryptedVaultOpResult(true, "Encrypted HollowMount unlocked (${unsealed.profile.displayCipher}).")
         } catch (t: Throwable) {
+            runCatching { prepThread?.join(3000L) }
+            cleanupUnusedLoopFromPrep(prepResultHolder)
             val msg = t.message ?: "Unlock failed"
             _state.value = _state.value.copy(isBusy = false, lastError = msg)
             EncryptedVaultOpResult(false, msg)
@@ -1047,8 +1086,9 @@ object EncryptedVaultManager {
             val res = mountContainerWithKeyLocked(context, unsealed.masterKey, unsealed.profile, isolatedPackages)
             if (res.success) {
                 EncryptedVaultHeader.setManuallyLocked(context, false)
+            } else {
+                refreshState(context)
             }
-            refreshState(context)
             res
         } finally {
             unsealed.masterKey.fill(0)
@@ -1080,9 +1120,15 @@ object EncryptedVaultManager {
         val cleanPkgs = isolatedPackages
             .map { IsolationRuleManager.sanitizePackageName(it) }
             .filter { IsolationRuleManager.isValidPackageName(it) }
+            .distinct()
         val forceStopBlock = cleanPkgs.joinToString("\n") {
             "am force-stop ${shellQuote(it)} 2>/dev/null || true"
         }
+
+        // Harvest any pending lower /data/media/0/<rel> files into Hollow_Drive/Portal,
+        // then release Storage Portal bind-mount BEFORE unmounting dm-crypt ext4
+        runCatching { PortalFolderManager.harvestAndRepairIfEnabledBlocking(context) }
+        PortalFolderManager.unmountPortalForVaultLockBlocking(context)
 
         val lockScript = """
             DM_BIN=${shellQuote(dmBin)}
@@ -1269,6 +1315,11 @@ object EncryptedVaultManager {
             "am force-stop ${shellQuote(it)} 2>/dev/null || true"
         }
 
+        // Harvest any pending lower /data/media/0/<rel> files into Hollow_Drive/Portal,
+        // then release Storage Portal bind-mount BEFORE unmounting dm-crypt ext4
+        runCatching { PortalFolderManager.harvestAndRepairIfEnabledBlocking(context) }
+        PortalFolderManager.unmountPortalForVaultLockBlocking(context)
+
         val disableScript = """
             DM_BIN=${shellQuote(dmBin)}
             IMG=${shellQuote(CONTAINER_IMG_PATH)}
@@ -1328,6 +1379,7 @@ object EncryptedVaultManager {
         IsolationRuleManager.setEncryptedVaultLockState(context, enabled = false, locked = false)
         RootStorageShield.invalidateAll()
         RootStorageShield.syncAndMountAsync(cleanPkgs)
+        runCatching { PortalFolderManager.syncWithCurrentStateBlocking(context) }
         refreshState(context)
 
         return EncryptedVaultOpResult(true, "Encrypted container disabled and files restored to standard HollowMount.")
@@ -1375,11 +1427,55 @@ object EncryptedVaultManager {
         }, "HollowAutoLock").apply { isDaemon = true; start() }
     }
 
+    private fun buildContainerPrepScript(dmBin: String): String = """
+        DM_BIN=${shellQuote(dmBin)}
+        IMG=${shellQuote(CONTAINER_IMG_PATH)}
+        DM_NAME=${shellQuote(DM_NAME)}
+        if [ ! -f "${'$'}IMG" ]; then
+            echo "ERROR: Container image missing at ${'$'}IMG"
+            exit 10
+        fi
+        chmod 0711 /data /data/local 2>/dev/null || true
+        chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true
+        DM_DEV=${'$'}("${'$'}DM_BIN" status "${'$'}DM_NAME" 2>/dev/null || true)
+        if [ -n "${'$'}DM_DEV" ] && [ -b "${'$'}DM_DEV" ]; then
+            echo "REUSE_DM:${'$'}DM_DEV"
+            exit 0
+        fi
+        LOOP=${'$'}((losetup -j "${'$'}IMG" 2>/dev/null || losetup -a 2>/dev/null | grep -F "${'$'}IMG" || true) | head -n1 | cut -d: -f1)
+        if [ -z "${'$'}LOOP" ]; then
+            LOOP=${'$'}(losetup -f --show "${'$'}IMG" 2>&1)
+        fi
+        if [ ! -b "${'$'}LOOP" ]; then
+            echo "ERROR: losetup failed: ${'$'}LOOP"
+            exit 12
+        fi
+        blockdev --setrw "${'$'}LOOP" 2>/dev/null || true
+        SECTORS=${'$'}(blockdev --getsz "${'$'}LOOP" 2>&1)
+        if [ -z "${'$'}SECTORS" ] || ! [ "${'$'}SECTORS" -gt 0 ] 2>/dev/null; then
+            losetup -d "${'$'}LOOP" 2>/dev/null || true
+            echo "ERROR: blockdev --getsz failed on ${'$'}LOOP: ${'$'}SECTORS"
+            exit 12
+        fi
+        echo "NEED_DM:${'$'}LOOP:${'$'}SECTORS"
+    """.trimIndent()
+
+    private fun cleanupUnusedLoopFromPrep(prepRes: MountManager.ShellResult?) {
+        val needLine = prepRes?.output?.lines()?.lastOrNull { it.startsWith("NEED_DM:") } ?: return
+        val loopDev = needLine.removePrefix("NEED_DM:").split(":", limit = 2).getOrNull(0)?.trim().orEmpty()
+        if (loopDev.startsWith("/dev/")) {
+            runCatching {
+                MountManager.runAsRoot("losetup -d ${shellQuote(loopDev)} 2>/dev/null || true", timeoutSeconds = 4L)
+            }
+        }
+    }
+
     private fun mountContainerWithKeyLocked(
         context: Context,
         masterKey: ByteArray,
         profile: DmCryptProfile,
-        isolatedPackages: Collection<String>
+        isolatedPackages: Collection<String>,
+        precomputedPrepRes: MountManager.ShellResult? = null
     ): EncryptedVaultOpResult {
         val dmBin = resolveDmHelperPath(context)
         if (!File(dmBin).exists()) {
@@ -1391,41 +1487,8 @@ object EncryptedVaultManager {
             .map { IsolationRuleManager.sanitizePackageName(it) }
             .filter { IsolationRuleManager.isValidPackageName(it) }
 
-        // Phase 1: Check existing dm-crypt status or attach loop device (no key material in shell)
-        val prepScript = """
-            DM_BIN=${shellQuote(dmBin)}
-            IMG=${shellQuote(CONTAINER_IMG_PATH)}
-            DM_NAME=${shellQuote(DM_NAME)}
-            if [ ! -f "${'$'}IMG" ]; then
-                echo "ERROR: Container image missing at ${'$'}IMG"
-                exit 10
-            fi
-            chmod 0711 /data /data/local 2>/dev/null || true
-            chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true
-            DM_DEV=${'$'}("${'$'}DM_BIN" status "${'$'}DM_NAME" 2>/dev/null || true)
-            if [ -n "${'$'}DM_DEV" ] && [ -b "${'$'}DM_DEV" ]; then
-                echo "REUSE_DM:${'$'}DM_DEV"
-                exit 0
-            fi
-            LOOP=${'$'}((losetup -j "${'$'}IMG" 2>/dev/null || losetup -a 2>/dev/null | grep -F "${'$'}IMG" || true) | head -n1 | cut -d: -f1)
-            if [ -z "${'$'}LOOP" ]; then
-                LOOP=${'$'}(losetup -f --show "${'$'}IMG" 2>&1)
-            fi
-            if [ ! -b "${'$'}LOOP" ]; then
-                echo "ERROR: losetup failed: ${'$'}LOOP"
-                exit 12
-            fi
-            blockdev --setrw "${'$'}LOOP" 2>/dev/null || true
-            SECTORS=${'$'}(blockdev --getsz "${'$'}LOOP" 2>&1)
-            if [ -z "${'$'}SECTORS" ] || ! [ "${'$'}SECTORS" -gt 0 ] 2>/dev/null; then
-                losetup -d "${'$'}LOOP" 2>/dev/null || true
-                echo "ERROR: blockdev --getsz failed on ${'$'}LOOP: ${'$'}SECTORS"
-                exit 12
-            fi
-            echo "NEED_DM:${'$'}LOOP:${'$'}SECTORS"
-        """.trimIndent()
-
-        val prepRes = MountManager.runAsRoot(prepScript, timeoutSeconds = 12L)
+        // Phase 1: Check existing dm-crypt status or attach loop device (uses precomputed result if overlapped with PBKDF2)
+        val prepRes = precomputedPrepRes ?: MountManager.runAsRoot(buildContainerPrepScript(dmBin), timeoutSeconds = 12L)
         if (prepRes.exitCode != 0) {
             val errLines = prepRes.output.lines().map { it.trim() }.filter { it.isNotBlank() }
             val err = if (errLines.isNotEmpty()) errLines.takeLast(3).joinToString(" | ") else "Prep failed (exit ${prepRes.exitCode})"
@@ -1460,7 +1523,7 @@ object EncryptedVaultManager {
             else -> return EncryptedVaultOpResult(false, "Unexpected dm prep response: ${prepRes.output}")
         }
 
-        // Phase 3: Unseal mountpoint & mount ext4 across all Android namespaces
+        // Phase 3: Unseal mountpoint, mount ext4 across all Android namespaces, and report O(1) usage stats in one call
         val mountScript = """
             DM_BIN=${shellQuote(dmBin)}
             IMG=${shellQuote(CONTAINER_IMG_PATH)}
@@ -1477,7 +1540,15 @@ object EncryptedVaultManager {
 
             MNT_OUT=${'$'}(mount_all_namespaces 2>&1)
             if [ ${'$'}? -eq 0 ]; then
-                echo "MOUNTED_OK:${'$'}DM_DEV"
+                PHYS=0
+                if [ -f "${'$'}IMG" ]; then
+                    BLOCKS=${'$'}(stat -c %b "${'$'}IMG" 2>/dev/null || echo 0)
+                    PHYS=${'$'}((BLOCKS * 512))
+                fi
+                F_KB=${'$'}(nsenter -t "${'$'}MY_PID" -m -- df -k "${'$'}MNT" 2>/dev/null | tail -n1 | tr -s ' ' | cut -d' ' -f3 || echo 0)
+                case "${'$'}F_KB" in ''|*[!0-9]*) F_KB=0 ;; esac
+                FILES_BYTES=${'$'}((F_KB * 1024))
+                echo "MOUNTED_OK:${'$'}DM_DEV PHYS=${'$'}PHYS FILES=${'$'}FILES_BYTES"
             else
                 "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || true
                 for L in ${'$'}((losetup -j "${'$'}IMG" 2>/dev/null || losetup -a 2>/dev/null | grep -F "${'$'}IMG" || true) | cut -d: -f1); do
@@ -1498,12 +1569,40 @@ object EncryptedVaultManager {
             return EncryptedVaultOpResult(false, err)
         }
 
+        val okLine = res.output.lines().lastOrNull { it.contains("MOUNTED_OK:") }.orEmpty()
+        val statsMatch = Regex("""PHYS=(\d+)\s+FILES=(\d+)""").find(okLine)
+        val physBytes = statsMatch?.groupValues?.getOrNull(1)?.toLongOrNull() ?: _state.value.physicalUsedBytes
+        val filesBytes = statsMatch?.groupValues?.getOrNull(2)?.toLongOrNull() ?: _state.value.vaultFilesUsedBytes
+
         encryptedEnabledFlag.set(true)
         mountedFlag.set(true)
+        hasProbedOnce.set(true)
         mountedPidsCache.clear()
         mountedPidsCache.add(myPid)
         IsolationRuleManager.setEncryptedVaultLockState(context, enabled = true, locked = false)
+
+        val settings = SettingsStore.load(context)
+        _state.value = EncryptedVaultState(
+            isEnabledInSettings = true,
+            containerExistsOnDisk = true,
+            headerExistsOnDisk = true,
+            isMounted = true,
+            isManuallyLocked = false,
+            requiresRebootPin = false,
+            hasKeystoreSlot = true,
+            unlockMode = settings.encryptedContainerUnlockMode,
+            logicalCeilingGb = settings.encryptedContainerSizeGb,
+            physicalUsedBytes = physBytes,
+            vaultFilesUsedBytes = filesBytes,
+            isBusy = false,
+            lastStatus = "Unlocked & mounted (${profile.displayCipher} hardware dm-crypt)",
+            lastError = null
+        )
+
+        // Mount Portal synchronously BEFORE scheduling RootStorageShield async sync so RootStorageShield
+        // never contends for PersistentRootShell.lock while Unlock is finishing.
         RootStorageShield.invalidateAll()
+        runCatching { PortalFolderManager.syncWithCurrentStateBlocking(context) }
         RootStorageShield.syncAndMountAsync(cleanPkgs)
         return EncryptedVaultOpResult(true, "Mounted encrypted container across all namespaces.")
     }

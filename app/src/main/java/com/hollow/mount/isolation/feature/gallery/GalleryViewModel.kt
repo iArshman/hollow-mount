@@ -503,6 +503,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (com.hollow.mount.isolation.mount.EncryptedVaultManager.isEncryptedContainerLocked()) {
             return emptyList()
         }
+        runCatching {
+            com.hollow.mount.isolation.mount.PortalFolderManager.harvestAndRepairIfEnabledBlocking(ctx)
+        }
         val result = mutableListOf<GalleryMediaItem>()
         val seenPaths = HashSet<String>()
         val hollowDrive = FileManagerViewModel.resolveHollowDriveRoot(ctx)
@@ -513,32 +516,52 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         )
         for (root in roots) {
             if (!root.exists()) continue
-            root.walkTopDown()
-                .onEnter { d -> !com.hollow.mount.isolation.model.IsolationRuleManager.shouldSkipMediaScanDirectory(d, hollowDrive) }
-                .maxDepth(10)
-                .forEach { file ->
-                    if (seenPaths.add(file.absolutePath) &&
-                        com.hollow.mount.isolation.model.IsolationRuleManager.shouldIncludeMediaFile(file, hollowDrive)
-                    ) {
-                        val sz = file.length()
-                        val album = file.parentFile?.name?.takeIf { it != "Hollow_Drive" && it != "hollow_drive" } ?: "Hollow Drive"
-                        val id = "local:${file.absolutePath}"
-                        result.add(
-                            GalleryMediaItem(
-                                id = id,
-                                name = file.name,
-                                albumName = album,
-                                kind = kindOf(file.name),
-                                sizeBytes = sz,
-                                modifiedMillis = file.lastModified(),
-                                sourceTab = GallerySourceTab.WORKSPACE_ALBUMS,
-                                isEncrypted = false,
-                                isFavorite = favs.contains(id),
-                                localFile = file
-                            )
-                        )
+            if (!root.canRead()) {
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(root)
+            }
+            var sawUnreadable = false
+            fun collectFromRoot(): List<GalleryMediaItem> {
+                val collected = mutableListOf<GalleryMediaItem>()
+                root.walkTopDown()
+                    .onEnter { d ->
+                        if (!d.canRead()) sawUnreadable = true
+                        !com.hollow.mount.isolation.model.IsolationRuleManager.shouldSkipMediaScanDirectory(d, root)
                     }
+                    .maxDepth(10)
+                    .forEach { file ->
+                        if (!file.canRead()) sawUnreadable = true
+                        if (com.hollow.mount.isolation.model.IsolationRuleManager.shouldIncludeMediaFile(file, root)) {
+                            val sz = file.length()
+                            val album = file.parentFile?.name?.takeIf { it != "Hollow_Drive" && it != "hollow_drive" } ?: "Hollow Drive"
+                            val id = "local:${file.absolutePath}"
+                            collected.add(
+                                GalleryMediaItem(
+                                    id = id,
+                                    name = file.name,
+                                    albumName = album,
+                                    kind = kindOf(file.name),
+                                    sizeBytes = sz,
+                                    modifiedMillis = file.lastModified(),
+                                    sourceTab = GallerySourceTab.WORKSPACE_ALBUMS,
+                                    isEncrypted = false,
+                                    isFavorite = favs.contains(id),
+                                    localFile = file
+                                )
+                            )
+                        }
+                    }
+                return collected
+            }
+            var items = collectFromRoot()
+            if (sawUnreadable) {
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(root)
+                items = collectFromRoot()
+            }
+            items.forEach { item ->
+                if (seenPaths.add(item.localFile?.absolutePath ?: item.id)) {
+                    result.add(item)
                 }
+            }
         }
         return result.distinctBy { it.id }
     }
@@ -855,6 +878,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (item.kind != FileKind.IMAGE && item.kind != FileKind.VIDEO) return@withContext null
         val maxSide = if (fullRes) FULL_SIDE else THUMB_SIDE
         val cacheKey = "${item.id}|${item.modifiedMillis}|$maxSide"
+        if (item.localFile != null) {
+            com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(item.localFile)
+        }
         if (!fullRes) {
             thumbs.get(cacheKey)?.let { return@withContext it }
             if (item.localFile != null && item.localFile.exists()) {
@@ -942,6 +968,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         try {
             when {
                 item.localFile != null && item.localFile.exists() -> {
+                    com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(item.localFile)
                     item.localFile.readText(Charsets.UTF_8).take(100_000)
                 }
                 item.vaultItem != null -> {
@@ -978,6 +1005,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val md = MessageDigest.getInstance("SHA-256")
             when {
                 item.localFile != null && item.localFile.exists() -> {
+                    com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(item.localFile)
                     val buf = ByteArray(64 * 1024)
                     FileInputStream(item.localFile).use { fis ->
                         while (true) {
@@ -1302,7 +1330,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     ?: throw IllegalStateException("Could not open destination")
                 out.use { dst ->
                     when {
-                        item.localFile != null -> FileInputStream(item.localFile).use { it.copyTo(dst) }
+                        item.localFile != null -> {
+                            com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(item.localFile)
+                            FileInputStream(item.localFile).use { it.copyTo(dst) }
+                        }
                         item.vaultItem != null -> FileInputStream(File(item.vaultItem.physicalPath)).use {
                             AesVaultCipher.decryptStream(it, dst)
                         }
@@ -1328,6 +1359,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         return try {
             when {
                 item.localFile != null && item.localFile.exists() -> {
+                    com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(item.localFile)
                     FileInputStream(item.localFile).use { src ->
                         FileOutputStream(target).use { out ->
                             plainSize = AesVaultCipher.encryptStream(src, out)

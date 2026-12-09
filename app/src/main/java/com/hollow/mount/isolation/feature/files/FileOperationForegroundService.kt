@@ -20,7 +20,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Foreground Service (`dataSync`) for persistent background file operations.
+ * Foreground Service (`dataSync`) modeled on Findex's FileOperationForegroundService.
  * Drains [FileOperationQueue] on `Dispatchers.IO`, posts throttled progress notifications (500ms)
  * with a live Cancel action, and stops itself cleanly once the queue empties.
  */

@@ -92,7 +92,7 @@ data class FileOperationResult(
 )
 
 /**
- * Queued background operation manager.
+ * Queued background operation manager modeled on Findex's OperationManager.
  * Operations run inside [FileOperationForegroundService] so minimizing the app never interrupts transfers.
  */
 object FileOperationQueue {
@@ -173,7 +173,7 @@ object FileOperationQueue {
 }
 
 /**
- * Chunked 256 KB cancellable file operation engine:
+ * Chunked 256 KB cancellable file operation engine modeled on Findex's FileOperationExecutor:
  * - Same-volume Move tries instant `File.renameTo()` first, falling back to chunked copy + delete.
  * - Checks cancellation every 256 KB and cleans up partial destination files or archives.
  * - Never overwrites existing files (auto-generates `name (1).ext`).
@@ -489,6 +489,9 @@ object FileOperationExecutor {
                 suspend fun addNode(node: File, entryPath: String) {
                     currentCoroutineContext().ensureActive()
                     if (node.isDirectory) {
+                        if (IsolationRuleManager.isVaultPath(node.absolutePath) && !node.canRead()) {
+                            com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(node)
+                        }
                         val children = node.listFiles() ?: emptyArray()
                         if (children.isEmpty()) {
                             zos.putNextEntry(ZipEntry("$entryPath/"))
@@ -499,6 +502,7 @@ object FileOperationExecutor {
                             }
                         }
                     } else {
+                        com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(node)
                         zos.putNextEntry(ZipEntry(entryPath))
                         BufferedInputStream(FileInputStream(node)).use { bis ->
                             while (true) {
@@ -539,6 +543,7 @@ object FileOperationExecutor {
         val maxExtractEntries = 10_000
         val maxExtractBytes = 2L * 1024L * 1024L * 1024L // 2 GiB safety limit
         val zipFile = File(task.zipPath)
+        com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(zipFile)
         val outDir = File(task.destinationDir).also {
             if (IsolationRuleManager.isVaultPath(it.absolutePath)) {
                 IsolationRuleManager.mkdirsInVault(it)
@@ -648,6 +653,9 @@ object FileOperationExecutor {
     ) {
         currentCoroutineContext().ensureActive()
         if (src.isDirectory) {
+            if (IsolationRuleManager.isVaultPath(src.absolutePath) && !src.canRead()) {
+                com.hollow.mount.isolation.mount.RootStorageShield.repairVaultPermissionsBlocking(src)
+            }
             dst.mkdirs()
             val children = src.listFiles() ?: return
             for (child in children) {
@@ -655,6 +663,7 @@ object FileOperationExecutor {
             }
             return
         }
+        com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(src)
         dst.parentFile?.mkdirs()
         val buf = ByteArray(BUFFER_SIZE)
         try {

@@ -1,28 +1,50 @@
 package com.hollow.mount.ui.theme
 
 import androidx.compose.material3.Typography
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.hollow.mount.R
 
 // ============================================================================
-// Vercel-Inspired Compact Precision Typography (Inter + JetBrains Mono)
+// Compact Precision Variable Typography (Inter + JetBrains Mono)
 // ============================================================================
 
+@OptIn(ExperimentalTextApi::class)
+private fun interWeightFont(weight: FontWeight): Font = Font(
+    resId = R.font.inter,
+    weight = weight,
+    variationSettings = FontVariation.Settings(
+        FontVariation.weight(weight.weight)
+    )
+)
+
+@OptIn(ExperimentalTextApi::class)
+private fun monoWeightFont(weight: FontWeight): Font = Font(
+    resId = R.font.jetbrains_mono,
+    weight = weight,
+    variationSettings = FontVariation.Settings(
+        FontVariation.weight(weight.weight)
+    )
+)
+
 val InterFontFamily = FontFamily(
-    Font(R.font.inter, FontWeight.Normal),
-    Font(R.font.inter, FontWeight.Medium),
-    Font(R.font.inter, FontWeight.SemiBold),
-    Font(R.font.inter, FontWeight.Bold)
+    interWeightFont(FontWeight.Normal),
+    interWeightFont(FontWeight.Medium),
+    interWeightFont(FontWeight.SemiBold),
+    interWeightFont(FontWeight.Bold),
+    interWeightFont(FontWeight.ExtraBold)
 )
 
 val JetBrainsMonoFontFamily = FontFamily(
-    Font(R.font.jetbrains_mono, FontWeight.Normal),
-    Font(R.font.jetbrains_mono, FontWeight.Medium),
-    Font(R.font.jetbrains_mono, FontWeight.SemiBold)
+    monoWeightFont(FontWeight.Normal),
+    monoWeightFont(FontWeight.Medium),
+    monoWeightFont(FontWeight.SemiBold),
+    monoWeightFont(FontWeight.Bold)
 )
 
 // Backwards-compatible aliases used across screens
@@ -150,5 +172,6 @@ val MonospaceCodeTextStyle = TextStyle(
     fontFamily = JetBrainsMonoFontFamily,
     fontWeight = FontWeight.Normal,
     fontSize = 11.5.sp,
-    lineHeight = 16.sp
+    lineHeight = 16.sp,
+    fontFeatureSettings = "tnum"
 )

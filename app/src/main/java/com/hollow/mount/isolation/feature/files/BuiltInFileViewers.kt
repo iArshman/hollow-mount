@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -149,6 +151,7 @@ fun BuiltInPdfViewerOverlay(
         pdfHandle = null
         try {
             val opened = withContext(Dispatchers.IO) {
+                com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(file)
                 var pfd: ParcelFileDescriptor? = null
                 try {
                     pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -393,6 +396,7 @@ fun BuiltInAudioPlayerOverlay(
         isPrepared = false
         isPlaying = false
         withContext(Dispatchers.IO) {
+            com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(currentFile)
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(currentFile.absolutePath)
@@ -1122,6 +1126,7 @@ fun ImageCompressDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(26.dp),
+        containerColor = scheme.surfaceContainerHigh,
         title = {
             Text(
                 text = "Compress ${imagePaths.size} image(s)",
@@ -1137,7 +1142,8 @@ fun ImageCompressDialog(
                         FilterChip(
                             selected = format == fmt,
                             onClick = { format = fmt },
-                            label = { Text(fmt.label, fontFamily = JakartaFontFamily, fontSize = 12.5.sp) }
+                            label = { Text(fmt.label, fontFamily = JakartaFontFamily, fontSize = 12.5.sp) },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         )
                     }
                 }
@@ -1163,7 +1169,8 @@ fun ImageCompressDialog(
                         FilterChip(
                             selected = maxDimPx == px,
                             onClick = { maxDimPx = px },
-                            label = { Text(label, fontFamily = JakartaFontFamily, fontSize = 12.sp) }
+                            label = { Text(label, fontFamily = JakartaFontFamily, fontSize = 12.sp) },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         )
                     }
                 }
@@ -1182,7 +1189,7 @@ fun ImageCompressDialog(
             }
         },
         confirmButton = {
-            Button(
+            com.hollow.mount.ui.m3e.M3EButton(
                 onClick = {
                     onConfirm(
                         ImageCompressConfig(
@@ -1192,14 +1199,16 @@ fun ImageCompressDialog(
                             replaceOriginal = replaceOriginals
                         )
                     )
-                },
-                shape = CircleShape
+                }
             ) {
                 Text("Compress", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
                 Text("Cancel", fontFamily = JakartaFontFamily)
             }
         }
@@ -1220,6 +1229,7 @@ fun RecycleBinOverlay(
     val activeOp by fmViewModel.activeOperation.collectAsState()
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showEmptyConfirm by remember { mutableStateOf(false) }
+    var showDeleteSelectedConfirm by remember { mutableStateOf(false) }
 
     val totalTrashBytes = remember(trashItems) { trashItems.sumOf { it.sizeBytes } }
 
@@ -1233,180 +1243,186 @@ fun RecycleBinOverlay(
             .fillMaxSize()
             .testTag("overlay_recycle_bin")
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 10.dp)
+                    .align(Alignment.TopCenter)
+                    .widthIn(max = 720.dp)
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
             ) {
-                M3ETonalIconButton(
-                    onClick = onClose,
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    size = 40.dp,
-                    iconSize = 19.dp
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Recycle Bin",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = scheme.onSurface,
-                        fontFamily = JakartaFontFamily
-                    )
-                    Text(
-                        text = "${trashItems.size} item(s) • ${formatBytes(totalTrashBytes)} • Auto-deletes after 30 days",
-                        fontSize = 12.sp,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontFamily = JakartaFontFamily
-                    )
-                }
-                if (trashItems.isNotEmpty()) {
-                    TextButton(onClick = { showEmptyConfirm = true }) {
-                        Text("Empty", color = scheme.error, fontWeight = FontWeight.SemiBold, fontFamily = JakartaFontFamily)
-                    }
-                }
-            }
-
-            OperationProgressBanner(
-                operation = activeOp,
-                onCancel = { fmViewModel.cancelActiveOperation() }
-            )
-
-            if (selectedIds.isNotEmpty()) {
-                Surface(
-                    color = scheme.primaryContainer,
-                    shape = RoundedCornerShape(16.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 8.dp)
+                        .padding(vertical = 10.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    M3ETonalIconButton(
+                        onClick = onClose,
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        size = 40.dp,
+                        iconSize = 19.dp
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Recycle Bin",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = scheme.onSurface,
+                            fontFamily = JakartaFontFamily
+                        )
+                        Text(
+                            text = "${trashItems.size} item(s) • ${formatBytes(totalTrashBytes)} • Auto-deletes after 30 days",
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontFamily = JakartaFontFamily
+                        )
+                    }
+                    if (trashItems.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showEmptyConfirm = true },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text("Empty", color = scheme.error, fontWeight = FontWeight.SemiBold, fontFamily = JakartaFontFamily)
+                        }
+                    }
+                }
+
+                OperationProgressBanner(
+                    operation = activeOp,
+                    onCancel = { fmViewModel.cancelActiveOperation() }
+                )
+
+                if (selectedIds.isNotEmpty()) {
+                    Surface(
+                        color = scheme.primaryContainer,
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .padding(bottom = 8.dp)
                     ) {
-                        Text(
-                            text = "${selectedIds.size} selected",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = scheme.onPrimaryContainer,
-                            fontFamily = JakartaFontFamily
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Button(
-                                onClick = {
-                                    fmViewModel.restoreTrashItems(selectedIds.toList())
-                                    selectedIds = emptySet()
-                                },
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier.height(34.dp)
-                            ) {
-                                Text("Restore", fontSize = 12.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
-                            }
-                            TextButton(
-                                onClick = {
-                                    fmViewModel.deleteTrashForever(selectedIds.toList())
-                                    selectedIds = emptySet()
-                                }
-                            ) {
-                                Text("Delete", color = scheme.error, fontSize = 12.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (trashItems.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(CircleShape)
-                                .background(scheme.surfaceContainerHigh)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = null,
-                                tint = scheme.primary,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text("Recycle Bin is empty", fontSize = 17.sp, fontWeight = FontWeight.Bold, fontFamily = JakartaFontFamily)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Deleted files stay here privately for 30 days before permanent removal.",
-                            fontSize = 13.sp,
-                            color = scheme.onSurfaceVariant,
-                            fontFamily = JakartaFontFamily
-                        )
-                    }
-                }
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    contentPadding = PaddingValues(bottom = 28.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    itemsIndexed(trashItems, key = { _, item -> item.id }) { idx, item ->
-                        val checked = item.id in selectedIds
-                        val shape = rememberM3EGroupedShape(m3eGroupPosition(idx, trashItems.size), pressed = false)
-                        Surface(
-                            color = if (checked) scheme.primaryContainer.copy(alpha = 0.5f) else scheme.surfaceContainerLow,
-                            shape = shape,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(shape)
-                                .clickable {
-                                    selectedIds = if (checked) selectedIds - item.id else selectedIds + item.id
-                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            Text(
+                                text = "${selectedIds.size} selected",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.onPrimaryContainer,
+                                fontFamily = JakartaFontFamily
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                com.hollow.mount.ui.m3e.M3EButton(
+                                    onClick = {
+                                        fmViewModel.restoreTrashItems(selectedIds.toList())
+                                        selectedIds = emptySet()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                ) {
+                                    Text("Restore", fontSize = 12.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                                }
+                                TextButton(
+                                    onClick = { showDeleteSelectedConfirm = true },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                ) {
+                                    Text("Delete", color = scheme.error, fontSize = 12.5.sp, fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (trashItems.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.surfaceContainerHigh)
                             ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = null,
+                                    tint = scheme.primary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text("Recycle Bin is empty", fontSize = 17.sp, fontWeight = FontWeight.Bold, fontFamily = JakartaFontFamily)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Deleted files stay here privately for 30 days before permanent removal.",
+                                fontSize = 13.sp,
+                                color = scheme.onSurfaceVariant,
+                                fontFamily = JakartaFontFamily
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        itemsIndexed(trashItems, key = { _, item -> item.id }) { idx, item ->
+                            val checked = item.id in selectedIds
+                            val shape = rememberM3EGroupedShape(m3eGroupPosition(idx, trashItems.size), pressed = false)
+                            Surface(
+                                color = if (checked) scheme.primaryContainer.copy(alpha = 0.5f) else scheme.surfaceContainerLow,
+                                shape = shape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(shape)
+                                    .clickable {
                                         selectedIds = if (checked) selectedIds - item.id else selectedIds + item.id
                                     }
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.name,
-                                        fontSize = 14.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = scheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        fontFamily = JakartaFontFamily
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            selectedIds = if (checked) selectedIds - item.id else selectedIds + item.id
+                                        }
                                     )
-                                    Text(
-                                        text = "${formatBytes(item.sizeBytes)} • ${item.daysRemaining()}d left",
-                                        fontSize = 11.5.sp,
-                                        color = scheme.onSurfaceVariant,
-                                        fontFamily = MonoFontFamily
-                                    )
-                                }
-                                TextButton(onClick = { fmViewModel.restoreTrashItems(listOf(item.id)) }) {
-                                    Text("Restore", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = JakartaFontFamily)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.name,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = scheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontFamily = JakartaFontFamily
+                                        )
+                                        Text(
+                                            text = "${formatBytes(item.sizeBytes)} • ${item.daysRemaining()}d left",
+                                            fontSize = 11.5.sp,
+                                            color = scheme.onSurfaceVariant,
+                                            fontFamily = MonoFontFamily
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { fmViewModel.restoreTrashItems(listOf(item.id)) },
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                    ) {
+                                        Text("Restore", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = JakartaFontFamily)
+                                    }
                                 }
                             }
                         }
@@ -1416,10 +1432,48 @@ fun RecycleBinOverlay(
         }
     }
 
+    if (showDeleteSelectedConfirm) {
+        val count = selectedIds.size
+        AlertDialog(
+            onDismissRequest = { showDeleteSelectedConfirm = false },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surfaceContainerHigh,
+            title = { Text("Delete Forever?", fontWeight = FontWeight.Bold, fontFamily = JakartaFontFamily) },
+            text = {
+                Text(
+                    "Permanently delete $count selected item(s) from the Recycle Bin? This cannot be undone.",
+                    fontFamily = JakartaFontFamily
+                )
+            },
+            confirmButton = {
+                com.hollow.mount.ui.m3e.M3EButton(
+                    onClick = {
+                        fmViewModel.deleteTrashForever(selectedIds.toList())
+                        selectedIds = emptySet()
+                        showDeleteSelectedConfirm = false
+                    },
+                    containerColor = scheme.error,
+                    contentColor = scheme.onError
+                ) {
+                    Text("Delete Forever", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteSelectedConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Cancel", fontFamily = JakartaFontFamily)
+                }
+            }
+        )
+    }
+
     if (showEmptyConfirm) {
         AlertDialog(
             onDismissRequest = { showEmptyConfirm = false },
             shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surfaceContainerHigh,
             title = { Text("Empty Recycle Bin?", fontWeight = FontWeight.Bold, fontFamily = JakartaFontFamily) },
             text = {
                 Text(
@@ -1428,20 +1482,23 @@ fun RecycleBinOverlay(
                 )
             },
             confirmButton = {
-                Button(
+                com.hollow.mount.ui.m3e.M3EButton(
                     onClick = {
                         fmViewModel.emptyTrash()
                         selectedIds = emptySet()
                         showEmptyConfirm = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = scheme.error),
-                    shape = CircleShape
+                    containerColor = scheme.error,
+                    contentColor = scheme.onError
                 ) {
                     Text("Delete All", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showEmptyConfirm = false }) {
+                TextButton(
+                    onClick = { showEmptyConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Cancel", fontFamily = JakartaFontFamily)
                 }
             }

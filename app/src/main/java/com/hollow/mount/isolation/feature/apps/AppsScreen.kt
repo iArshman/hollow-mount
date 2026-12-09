@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,11 +33,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -49,30 +52,25 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ripple
 import java.io.File
@@ -97,12 +95,16 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -114,6 +116,7 @@ import com.hollow.mount.isolation.ui.components.ModeBadge
 import com.hollow.mount.isolation.ui.components.StatusBadge
 import com.hollow.mount.isolation.ui.components.rememberAppIconBitmap
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
+import com.hollow.mount.ui.m3e.LocalBottomDockClearance
 import com.hollow.mount.ui.m3e.M3EButton
 import com.hollow.mount.ui.m3e.M3EConnectedButtonGroup
 import com.hollow.mount.ui.m3e.M3EGroupPosition
@@ -122,29 +125,39 @@ import com.hollow.mount.ui.m3e.M3ELoadingIndicator
 import com.hollow.mount.ui.m3e.M3EMotion
 import com.hollow.mount.ui.m3e.M3ESearchBar
 import com.hollow.mount.ui.m3e.M3ESectionHeader
+import com.hollow.mount.ui.m3e.M3ESkeletonList
 import com.hollow.mount.ui.m3e.M3ETonalIconButton
 import com.hollow.mount.ui.m3e.m3eGroupPosition
+import com.hollow.mount.ui.m3e.rememberReducedMotionEnabled
 import com.hollow.mount.ui.theme.JakartaFontFamily
-import com.hollow.mount.ui.theme.JetBrainsMonoFontFamily
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+
+private enum class HomeAppsSort(val label: String) {
+    NAME_ASC("Name (A–Z)"),
+    ISOLATION_MODE("Isolation Mode")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppsScreen(
     viewModel: AppIsolationViewModel = viewModel(factory = AppViewModelProvider.Factory),
     vaultState: com.hollow.mount.isolation.mount.EncryptedVaultState? = null,
+    portalStatus: com.hollow.mount.isolation.mount.PortalFolderStatus? = null,
     isLsposedActive: Boolean = false,
     rootStatus: String = "Not checked",
     onLockVault: (() -> Unit)? = null,
     onUnlockVaultQuick: (() -> Unit)? = null,
     onConfigureEncryptedVault: (() -> Unit)? = null,
+    onConfigurePortal: (() -> Unit)? = null,
+    onTogglePortal: ((Boolean) -> Unit)? = null,
     onOpenSetup: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     onNavigateToFiles: (() -> Unit)? = null
 ) {
     val scheme = MaterialTheme.colorScheme
+    val dockClearance = LocalBottomDockClearance.current
     val filteredApps by viewModel.filteredApps.collectAsState()
     val allInstalledApps by viewModel.allInstalledApps.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
@@ -153,7 +166,21 @@ fun AppsScreen(
     val configs by viewModel.configs.collectAsState()
     val isLoadingApps by viewModel.isLoadingApps.collectAsState()
 
+    var homeSort by remember { mutableStateOf(HomeAppsSort.NAME_ASC) }
+    var showSortMenu by remember { mutableStateOf(false) }
+
     val isSelectAppsMode = activeFilter != AppListFilter.ISOLATED_ONLY
+
+    val displayedApps = remember(filteredApps, homeSort, isSelectAppsMode) {
+        if (isSelectAppsMode || homeSort == HomeAppsSort.NAME_ASC) {
+            filteredApps
+        } else {
+            filteredApps.sortedWith(
+                compareBy<InstalledAppInfo> { it.isolationMode.ordinal }
+                    .thenBy { it.appName.lowercase() }
+            )
+        }
+    }
 
     BackHandler(enabled = selectedApp != null || isSelectAppsMode || onBack != null) {
         when {
@@ -166,7 +193,6 @@ fun AppsScreen(
         }
     }
 
-    // Default to Storage Isolate (ISOLATED_ONLY) whenever opening this screen
     LaunchedEffect(Unit) {
         viewModel.setFilter(AppListFilter.ISOLATED_ONLY)
     }
@@ -182,14 +208,16 @@ fun AppsScreen(
     }
 
     Box(
+        contentAlignment = Alignment.TopCenter,
         modifier = Modifier
             .fillMaxSize()
             .testTag("apps_screen")
     ) {
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(2.dp),
-            contentPadding = PaddingValues(top = 6.dp, bottom = 140.dp),
+            contentPadding = PaddingValues(top = 6.dp, bottom = dockClearance + 28.dp),
             modifier = Modifier
+                .widthIn(max = 840.dp)
                 .fillMaxSize()
                 .padding(horizontal = 16.dp)
         ) {
@@ -197,6 +225,7 @@ fun AppsScreen(
                 if (!isSelectAppsMode) {
                     DashboardDriveLockStorageCard(
                         vaultState = vaultState,
+                        portalActive = portalStatus?.isMounted == true,
                         isLsposedActive = isLsposedActive,
                         rootStatus = rootStatus,
                         protectedAppsCount = protectedAppsCount,
@@ -207,35 +236,94 @@ fun AppsScreen(
                         onOpenFiles = onNavigateToFiles
                     )
 
+                    if (portalStatus != null && (onConfigurePortal != null || onTogglePortal != null)) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        PortalFolderDashboardCard(
+                            portalStatus = portalStatus,
+                            onConfigure = onConfigurePortal ?: {},
+                            onToggle = onTogglePortal
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Expressive Section Row: Isolated Apps + Morphing Pill Add Button
                     M3ESectionHeader(
                         title = "Isolated Apps",
                         countBadge = if (isLoadingApps && protectedAppsCount == 0) null else "$protectedAppsCount",
                         trailing = {
-                            M3EButton(
-                                onClick = { viewModel.setFilter(AppListFilter.USER_APPS) },
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("btn_add_apps_search_row")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = "Add App",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFamily = JakartaFontFamily
-                                )
+                                if (protectedAppsCount > 1) {
+                                    Box {
+                                        M3ETonalIconButton(
+                                            onClick = { showSortMenu = true },
+                                            icon = Icons.Default.Sort,
+                                            contentDescription = "Sort isolated apps (${homeSort.label})",
+                                            size = 48.dp,
+                                            iconSize = 19.dp,
+                                            modifier = Modifier.testTag("btn_home_sort_apps")
+                                        )
+                                        DropdownMenu(
+                                            expanded = showSortMenu,
+                                            onDismissRequest = { showSortMenu = false }
+                                        ) {
+                                            HomeAppsSort.entries.forEach { option ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = option.label,
+                                                            fontWeight = if (homeSort == option) FontWeight.Bold else FontWeight.Normal,
+                                                            color = if (homeSort == option) scheme.primary else scheme.onSurface,
+                                                            fontFamily = JakartaFontFamily
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        homeSort = option
+                                                        showSortMenu = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                M3EButton(
+                                    onClick = { viewModel.setFilter(AppListFilter.USER_APPS) },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("btn_add_apps_search_row")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "Add App",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = JakartaFontFamily
+                                    )
+                                }
                             }
                         }
                     )
+
+                    if (protectedAppsCount > 0 || searchQuery.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        M3ESearchBar(
+                            value = searchQuery,
+                            onValueChange = { viewModel.setSearchQuery(it) },
+                            placeholder = "Filter isolated apps...",
+                            imeAction = ImeAction.Search,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_isolated_search_input")
+                        )
+                    }
                 } else {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -253,7 +341,7 @@ fun AppsScreen(
                                 },
                                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Back",
-                                size = 40.dp,
+                                size = 48.dp,
                                 iconSize = 19.dp
                             )
                             Spacer(modifier = Modifier.width(10.dp))
@@ -309,11 +397,11 @@ fun AppsScreen(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Spacer(modifier = Modifier.height(12.dp))
 
-                        // Material 3 Expressive Full-Pill Search Bar (Select Apps mode only)
                         M3ESearchBar(
                             value = searchQuery,
                             onValueChange = { viewModel.setSearchQuery(it) },
                             placeholder = "Search installed apps...",
+                            imeAction = ImeAction.Search,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("apps_search_input")
@@ -321,7 +409,6 @@ fun AppsScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // Material 3 Expressive Connected Button Group (Select Apps mode only)
                         M3EConnectedButtonGroup(
                             items = listOf(
                                 AppListFilter.USER_APPS to "Apps",
@@ -341,28 +428,14 @@ fun AppsScreen(
                 }
             }
 
-            if (isLoadingApps && filteredApps.isEmpty()) {
+            if (isLoadingApps && displayedApps.isEmpty()) {
                 item(key = "state_loading") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 72.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            M3ELoadingIndicator(size = 52.dp)
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = "Loading apps...",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = scheme.onSurfaceVariant,
-                                fontFamily = JakartaFontFamily
-                            )
-                        }
-                    }
+                    M3ESkeletonList(
+                        count = 5,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
-            } else if (filteredApps.isEmpty()) {
+            } else if (displayedApps.isEmpty()) {
                 item(key = "state_empty") {
                     Box(
                         modifier = Modifier
@@ -390,10 +463,10 @@ fun AppsScreen(
                             }
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = if (activeFilter == AppListFilter.ISOLATED_ONLY) {
-                                    "No isolated apps yet"
-                                } else {
-                                    "No matching apps"
+                                text = when {
+                                    searchQuery.isNotBlank() -> "No matching apps"
+                                    activeFilter == AppListFilter.ISOLATED_ONLY -> "No isolated apps yet"
+                                    else -> "No apps found"
                                 },
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
@@ -402,12 +475,16 @@ fun AppsScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Add apps to redirect their storage and gallery access into Hollow Drive.",
+                                text = if (searchQuery.isNotBlank()) {
+                                    "Try a different name or clear the filter."
+                                } else {
+                                    "Add apps to redirect their storage and gallery access into Hollow Drive."
+                                },
                                 fontSize = 14.sp,
                                 color = scheme.onSurfaceVariant,
                                 fontFamily = JakartaFontFamily
                             )
-                            if (!isSelectAppsMode) {
+                            if (!isSelectAppsMode && searchQuery.isBlank()) {
                                 Spacer(modifier = Modifier.height(16.dp))
                                 M3EButton(
                                     onClick = { viewModel.setFilter(AppListFilter.USER_APPS) },
@@ -429,12 +506,12 @@ fun AppsScreen(
                 }
             } else {
                 itemsIndexed(
-                    items = filteredApps,
+                    items = displayedApps,
                     key = { _, app -> app.packageName }
                 ) { index, appInfo ->
                     AppItemCard(
                         appInfo = appInfo,
-                        position = m3eGroupPosition(index, filteredApps.size),
+                        position = m3eGroupPosition(index, displayedApps.size),
                         onToggleIsolation = { enable -> viewModel.toggleAppIsolation(appInfo, enable) },
                         onClick = { viewModel.selectAppForDetail(appInfo) },
                         modifier = Modifier.animateItem()
@@ -466,6 +543,7 @@ fun AppsScreen(
 @Composable
 private fun DashboardDriveLockStorageCard(
     vaultState: com.hollow.mount.isolation.mount.EncryptedVaultState?,
+    portalActive: Boolean,
     isLsposedActive: Boolean,
     rootStatus: String,
     protectedAppsCount: Int,
@@ -485,7 +563,7 @@ private fun DashboardDriveLockStorageCard(
         s.contains("uid 0") || s.contains("uid=0") || s.contains("verified")
     }
     val isCheckingRoot = rootStatus.equals("Checking...", ignoreCase = true) || rootStatus.equals("Not checked", ignoreCase = true)
-    val isEnvironmentReady = hasRoot && isLsposedActive
+    val isEnvironmentReady = hasRoot && (isLsposedActive || portalActive)
 
     // Live storage calculation for Hollow_Drive / dm-crypt container
     val driveUsedBytes by produceState(
@@ -527,38 +605,42 @@ private fun DashboardDriveLockStorageCard(
     val statusTitle = when {
         hasVault && isLocked -> "Drive Locked"
         hasVault && isMounted -> "Drive Unlocked"
-        isEnvironmentReady -> "Hollow Drive"
+        isEnvironmentReady -> "Private Drive"
         isCheckingRoot -> "Checking System"
-        else -> "Setup Required"
+        hasRoot -> "Ready"
+        else -> "Setup Needed"
     }
 
     val engineStatusText = when {
         isEnvironmentReady -> "Active"
         isCheckingRoot -> "Checking"
+        hasRoot -> "Root Ready"
         else -> "Inactive"
     }
 
     val engineContextNote = when {
         hasVault && isLocked -> "Locked"
         hasVault && isMounted -> "Encrypted"
+        isEnvironmentReady && !isLsposedActive && portalActive -> "Shared Folder"
         isEnvironmentReady -> "Working"
+        hasRoot -> "Turn on Shared Folder"
         !isCheckingRoot -> "Setup needed"
         else -> null
     }
 
     val storageLabel = when {
         !isEnvironmentReady && !isCheckingRoot && !hasVault -> when {
-            !hasRoot && !isLsposedActive -> "No root • LSPosed inactive"
-            !hasRoot -> "Root access unavailable"
-            else -> "LSPosed module inactive"
+            !hasRoot -> "Root access needed"
+            else -> "Turn on Shared Folder below"
         }
         hasVault && isMounted -> "$usedFormatted / $ceilingGb GB"
-        hasVault && isLocked -> "$usedFormatted encrypted"
-        isEnvironmentReady -> "$usedFormatted used • Standard"
-        else -> "Verifying root & hooks…"
+        hasVault && isLocked -> "$usedFormatted locked"
+        isEnvironmentReady && !isLsposedActive && portalActive -> "$usedFormatted used • Shared Folder"
+        isEnvironmentReady -> "$usedFormatted used"
+        else -> "Checking root & storage…"
     }
 
-    val isEngineAlert = !isEnvironmentReady && !isCheckingRoot
+    val isEngineAlert = !hasRoot && !isCheckingRoot
     val isAlertState = isLocked || (!hasVault && isEngineAlert)
 
     val leftBg by animateColorAsState(
@@ -774,32 +856,65 @@ private fun DashboardDriveLockStorageCard(
                             text = "Vault →",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = leftFg.copy(alpha = 0.82f),
-                            fontFamily = JakartaFontFamily
-                        )
-                    } else if (isEnvironmentReady) {
-                        Text(
-                            text = "Encrypt →",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
                             color = leftFg.copy(alpha = 0.85f),
                             fontFamily = JakartaFontFamily
                         )
+                    } else if (isEnvironmentReady) {
+                        if (onOpenFiles != null) {
+                            Surface(
+                                color = scheme.surfaceContainerLowest.copy(alpha = 0.55f),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onOpenFiles.invoke() }
+                                    .defaultMinSize(minHeight = 32.dp)
+                                    .testTag("btn_open_hollow_drive")
+                            ) {
+                                Text(
+                                    text = "Browse Drive →",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = leftFg,
+                                    fontFamily = JakartaFontFamily,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "Encrypt →",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = leftFg.copy(alpha = 0.85f),
+                                fontFamily = JakartaFontFamily
+                            )
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Material 3 Expressive Wavy Track
-                M3EWavyStorageTrack(
-                    progress = if (hasVault) storageRatio else if (isEnvironmentReady) 0.18f else 0f,
-                    activeColor = if (isAlertState) scheme.error else badgeBg,
-                    trackColor = leftFg.copy(alpha = 0.22f),
-                    animateWave = isBusy || isCheckingRoot,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(12.dp)
-                )
+                if (hasVault) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    // Real encrypted container storage ratio track (hidden when not encrypted — no fake 0.18f bar)
+                    M3EWavyStorageTrack(
+                        progress = storageRatio,
+                        activeColor = if (isAlertState) scheme.error else badgeBg,
+                        trackColor = leftFg.copy(alpha = 0.22f),
+                        animateWave = isBusy || isCheckingRoot,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(12.dp)
+                    )
+                } else if (isBusy || isCheckingRoot) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    M3EWavyStorageTrack(
+                        progress = 0f,
+                        activeColor = badgeBg,
+                        trackColor = leftFg.copy(alpha = 0.22f),
+                        animateWave = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(12.dp)
+                    )
+                }
             }
         }
 
@@ -884,6 +999,112 @@ private fun DashboardDriveLockStorageCard(
                         color = rightFg,
                         maxLines = 1,
                         fontFamily = JakartaFontFamily
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PortalFolderDashboardCard(
+    portalStatus: com.hollow.mount.isolation.mount.PortalFolderStatus,
+    onConfigure: () -> Unit,
+    onToggle: ((Boolean) -> Unit)?
+) {
+    val scheme = MaterialTheme.colorScheme
+    val containerColor = when {
+        portalStatus.isMounted -> scheme.secondaryContainer.copy(alpha = 0.65f)
+        portalStatus.vaultLocked -> scheme.tertiaryContainer.copy(alpha = 0.6f)
+        else -> scheme.surfaceContainerHigh
+    }
+    val contentColor = when {
+        portalStatus.isMounted -> scheme.onSecondaryContainer
+        portalStatus.vaultLocked -> scheme.onTertiaryContainer
+        else -> scheme.onSurface
+    }
+
+    M3EGroupedCard(
+        position = M3EGroupPosition.SINGLE,
+        outerRadius = 22.dp,
+        containerColor = containerColor,
+        onClick = onConfigure,
+        modifier = Modifier.testTag("card_home_portal_folder")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (portalStatus.isMounted) scheme.primary else scheme.surfaceContainerHighest
+                        )
+                ) {
+                    Icon(
+                        imageVector = when {
+                            portalStatus.vaultLocked -> Icons.Default.Lock
+                            portalStatus.isMounted -> Icons.Default.Shield
+                            else -> Icons.Default.Folder
+                        },
+                        contentDescription = "Storage Portal Folder",
+                        tint = if (portalStatus.isMounted) scheme.onPrimary else scheme.primary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            portalStatus.isMounted -> "Shared Folder Active"
+                            portalStatus.vaultLocked -> "Shared Folder Locked"
+                            portalStatus.enabled -> "Shared Folder Paused"
+                            else -> "Shared Phone Folder"
+                        },
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontFamily = JakartaFontFamily
+                    )
+                    Text(
+                        text = when {
+                            portalStatus.isMounted -> "${portalStatus.phoneVisiblePath} → Private Drive"
+                            portalStatus.vaultLocked -> "Unlock Drive to open ${portalStatus.phoneVisiblePath}"
+                            portalStatus.enabled -> "Tap to reconnect ${portalStatus.phoneVisiblePath}"
+                            else -> "Access one private folder from Phone Storage"
+                        },
+                        fontSize = 12.sp,
+                        color = contentColor.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontFamily = JakartaFontFamily
+                    )
+                }
+            }
+
+            if (onToggle != null) {
+                Spacer(modifier = Modifier.width(10.dp))
+                if (portalStatus.isBusy) {
+                    M3ELoadingIndicator(size = 28.dp, contained = true)
+                } else {
+                    Switch(
+                        checked = portalStatus.enabled,
+                        onCheckedChange = onToggle,
+                        modifier = Modifier.testTag("switch_home_portal_folder")
                     )
                 }
             }
@@ -1005,7 +1226,8 @@ private fun M3EWavyStorageTrack(
     animateWave: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val phase = if (animateWave) {
+    val reducedMotion = rememberReducedMotionEnabled()
+    val phase = if (animateWave && !reducedMotion) {
         val infiniteTransition = rememberInfiniteTransition(label = "m3e_wave_phase")
         val animated by infiniteTransition.animateFloat(
             initialValue = 0f,
@@ -1102,7 +1324,7 @@ fun AppItemCard(
             if (iconBitmap != null) {
                 Image(
                     bitmap = iconBitmap,
-                    contentDescription = appInfo.appName,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     filterQuality = FilterQuality.High,
                     modifier = Modifier
@@ -1251,15 +1473,21 @@ fun AppIsolationDetailContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 4.dp)
+                    .semantics {
+                        this.role = Role.RadioButton
+                        this.selected = isSelected
+                    }
                     .clickable { onUpdateMode(mode) }
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(12.dp)
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 56.dp)
+                        .padding(12.dp)
                 ) {
                     RadioButton(
                         selected = isSelected,
-                        onClick = { onUpdateMode(mode) }
+                        onClick = null
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -1281,7 +1509,9 @@ fun AppIsolationDetailContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
+        HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.6f))
+        Spacer(modifier = Modifier.height(14.dp))
 
         // Clickable Allowed Shared Folders Card (Opens Folder Browser & Toggle Sheet)
         Card(
@@ -1440,7 +1670,7 @@ private fun SharedFoldersBrowserDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
-        containerColor = scheme.surface,
+        containerColor = scheme.surfaceContainerHigh,
         title = {
             Column {
                 Text(
@@ -1463,9 +1693,8 @@ private fun SharedFoldersBrowserDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(400.dp)
+                    .heightIn(max = 420.dp)
             ) {
-                // Breadcrumb / Back Navigation Bar
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -1599,13 +1828,16 @@ private fun SharedFoldersBrowserDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 56.dp)
                                         .padding(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
                                             .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
                                             .clickable { currentRelPath = folderRel }
+                                            .defaultMinSize(minHeight = 48.dp)
                                             .padding(vertical = 4.dp)
                                     ) {
                                         Icon(
@@ -1626,7 +1858,7 @@ private fun SharedFoldersBrowserDialog(
                                                 fontFamily = JakartaFontFamily
                                             )
                                             Text(
-                                                text = if (isEnabled) "Allowed • Tap name to open subfolders" else "Tap name to open subfolders",
+                                                text = if (isEnabled) "Allowed • Tap to open" else "Tap to open subfolders",
                                                 fontSize = 12.sp,
                                                 color = if (isEnabled) scheme.primary else scheme.onSurfaceVariant,
                                                 maxLines = 1,
@@ -1638,12 +1870,21 @@ private fun SharedFoldersBrowserDialog(
 
                                     Spacer(modifier = Modifier.width(8.dp))
 
-                                    Switch(
-                                        checked = isEnabled,
-                                        onCheckedChange = { checked ->
-                                            onToggleFolder(folderRel, checked)
-                                        }
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .toggleable(
+                                                value = isEnabled,
+                                                role = Role.Switch,
+                                                onValueChange = { checked -> onToggleFolder(folderRel, checked) }
+                                            )
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    ) {
+                                        Switch(
+                                            checked = isEnabled,
+                                            onCheckedChange = null
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1652,10 +1893,7 @@ private fun SharedFoldersBrowserDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(50)
-            ) {
+            M3EButton(onClick = onDismiss) {
                 Text("Done", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
             }
         }

@@ -1489,3 +1489,117 @@ val Icons.Filled.FileCopy: ImageVector
         return _fileCopy!!
     }
 
+private var _visibilityOff: ImageVector? = null
+val Icons.Filled.VisibilityOff: ImageVector
+    get() {
+        if (_visibilityOff != null) return _visibilityOff!!
+        _visibilityOff = materialIcon(name = "Filled.VisibilityOff") {
+            materialPath {
+                moveTo(12.0f, 7.0f)
+                curveToRelative(2.76f, 0.0f, 5.0f, 2.24f, 5.0f, 5.0f)
+                curveToRelative(0.0f, 0.65f, -0.13f, 1.26f, -0.36f, 1.83f)
+                lineToRelative(2.92f, 2.92f)
+                curveToRelative(1.51f, -1.26f, 2.7f, -2.89f, 3.43f, -4.75f)
+                curveToRelative(-1.73f, -4.39f, -6.0f, -7.5f, -11.0f, -7.5f)
+                curveToRelative(-1.4f, 0.0f, -2.74f, 0.25f, -3.98f, 0.7f)
+                lineToRelative(2.16f, 2.16f)
+                curveTo(10.74f, 7.13f, 11.35f, 7.0f, 12.0f, 7.0f)
+                close()
+                moveTo(2.0f, 4.27f)
+                lineToRelative(2.28f, 2.28f)
+                lineToRelative(0.46f, 0.46f)
+                curveTo(3.08f, 8.3f, 1.78f, 10.02f, 1.0f, 12.0f)
+                curveToRelative(1.73f, 4.39f, 6.0f, 7.5f, 11.0f, 7.5f)
+                curveToRelative(1.55f, 0.0f, 3.03f, -0.3f, 4.38f, -0.84f)
+                lineToRelative(0.42f, 0.42f)
+                lineTo(19.73f, 22.0f)
+                lineTo(21.0f, 20.73f)
+                lineTo(3.27f, 3.0f)
+                lineTo(2.0f, 4.27f)
+                close()
+                moveTo(7.53f, 9.8f)
+                lineToRelative(1.55f, 1.55f)
+                curveToRelative(-0.05f, 0.21f, -0.08f, 0.43f, -0.08f, 0.65f)
+                curveToRelative(0.0f, 1.66f, 1.34f, 3.0f, 3.0f, 3.0f)
+                curveToRelative(0.22f, 0.0f, 0.44f, -0.03f, 0.65f, -0.08f)
+                lineToRelative(1.55f, 1.55f)
+                curveToRelative(-0.67f, 0.33f, -1.41f, 0.53f, -2.2f, 0.53f)
+                curveToRelative(-2.76f, 0.0f, -5.0f, -2.24f, -5.0f, -5.0f)
+                curveToRelative(0.0f, -0.79f, 0.2f, -1.53f, 0.53f, -2.2f)
+                close()
+                moveTo(11.84f, 9.02f)
+                lineToRelative(3.15f, 3.15f)
+                lineToRelative(0.02f, -0.16f)
+                curveToRelative(0.0f, -1.66f, -1.34f, -3.0f, -3.0f, -3.0f)
+                lineToRelative(-0.17f, 0.01f)
+                close()
+            }
+        }
+        return _visibilityOff!!
+    }
+
+private var _sort: ImageVector? = null
+val Icons.Filled.Sort: ImageVector
+    get() {
+        if (_sort != null) return _sort!!
+        _sort = materialIcon(name = "Filled.Sort") {
+            materialPath {
+                moveTo(3.0f, 18.0f)
+                horizontalLineToRelative(6.0f)
+                verticalLineToRelative(-2.0f)
+                horizontalLineTo(3.0f)
+                verticalLineTo(18.0f)
+                close()
+                moveTo(3.0f, 6.0f)
+                verticalLineToRelative(2.0f)
+                horizontalLineToRelative(18.0f)
+                verticalLineTo(6.0f)
+                horizontalLineTo(3.0f)
+                close()
+                moveTo(3.0f, 13.0f)
+                horizontalLineToRelative(12.0f)
+                verticalLineToRelative(-2.0f)
+                horizontalLineTo(3.0f)
+                verticalLineTo(13.0f)
+                close()
+            }
+        }
+        return _sort!!
+    }
+
+private var _photoLibrary: ImageVector? = null
+val Icons.Filled.PhotoLibrary: ImageVector
+    get() {
+        if (_photoLibrary != null) return _photoLibrary!!
+        _photoLibrary = materialIcon(name = "Filled.PhotoLibrary") {
+            materialPath {
+                moveTo(22.0f, 16.0f)
+                verticalLineTo(4.0f)
+                curveToRelative(0.0f, -1.1f, -0.9f, -2.0f, -2.0f, -2.0f)
+                horizontalLineTo(8.0f)
+                curveToRelative(-1.1f, 0.0f, -2.0f, 0.9f, -2.0f, 2.0f)
+                verticalLineToRelative(12.0f)
+                curveToRelative(0.0f, 1.1f, 0.9f, 2.0f, 2.0f, 2.0f)
+                horizontalLineToRelative(12.0f)
+                curveToRelative(1.1f, 0.0f, 2.0f, -0.9f, 2.0f, -2.0f)
+                close()
+                moveTo(11.0f, 12.0f)
+                lineToRelative(2.03f, 2.71f)
+                lineTo(16.0f, 11.0f)
+                lineToRelative(4.0f, 5.0f)
+                horizontalLineTo(8.0f)
+                lineToRelative(3.0f, -4.0f)
+                close()
+                moveTo(2.0f, 6.0f)
+                verticalLineToRelative(14.0f)
+                curveToRelative(0.0f, 1.1f, 0.9f, 2.0f, 2.0f, 2.0f)
+                horizontalLineToRelative(14.0f)
+                verticalLineToRelative(-2.0f)
+                horizontalLineTo(4.0f)
+                verticalLineTo(6.0f)
+                horizontalLineTo(2.0f)
+                close()
+            }
+        }
+        return _photoLibrary!!
+    }

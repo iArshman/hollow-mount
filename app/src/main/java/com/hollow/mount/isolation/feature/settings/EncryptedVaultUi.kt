@@ -1,5 +1,6 @@
 package com.hollow.mount.isolation.feature.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,30 +10,34 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
@@ -48,8 +53,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hollow.mount.isolation.model.AppSettings
@@ -85,6 +97,7 @@ fun EncryptedVaultManagementCards(
     var showUnlockDialog by remember { mutableStateOf(false) }
     var showRotateDialog by remember { mutableStateOf(false) }
     var showDisableDialog by remember { mutableStateOf(false) }
+    var showHowItWorks by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshEncryptedVaultState()
@@ -124,7 +137,7 @@ fun EncryptedVaultManagementCards(
                     ) {
                         Icon(
                             imageVector = if (vaultState.isMounted) Icons.Default.Shield else Icons.Default.Lock,
-                            contentDescription = "Encrypted container status",
+                            contentDescription = "Drive encryption status",
                             tint = if (vaultState.isMounted) scheme.primary else scheme.onSurfaceVariant,
                             modifier = Modifier.size(22.dp)
                         )
@@ -133,11 +146,11 @@ fun EncryptedVaultManagementCards(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = when {
-                                !vaultState.hasValidVault -> "Encryption Not Enabled"
-                                vaultState.isMounted -> "Vault Unlocked (dm-crypt)"
-                                vaultState.isRecoveryAvailable -> "Encrypted Vault Detected"
-                                vaultState.requiresRebootPin -> "Reboot Lock Active"
-                                else -> "Vault Locked (Zero Plaintext)"
+                                !vaultState.hasValidVault -> "Drive Lock Off"
+                                vaultState.isMounted -> "Drive Unlocked"
+                                vaultState.isRecoveryAvailable -> "Encrypted Drive Found"
+                                vaultState.requiresRebootPin -> "Restart Lock Active"
+                                else -> "Drive Locked"
                             },
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.5.sp,
@@ -145,7 +158,13 @@ fun EncryptedVaultManagementCards(
                             color = scheme.onSurface
                         )
                         Text(
-                            text = vaultState.lastStatus,
+                            text = when {
+                                !vaultState.hasValidVault -> "Private app files are not password-locked yet"
+                                vaultState.isMounted -> "Your isolated apps and files are accessible"
+                                vaultState.isRecoveryAvailable -> "Enter your password to restore your files"
+                                vaultState.requiresRebootPin -> "Enter your password once after phone restart"
+                                else -> "Locked safely — unreadable until unlocked"
+                            },
                             fontSize = 13.sp,
                             fontFamily = JakartaFontFamily,
                             color = scheme.onSurfaceVariant
@@ -168,14 +187,14 @@ fun EncryptedVaultManagementCards(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     MetricPill(
-                        label = "Cipher",
-                        value = "AES-256-XTS",
+                        label = "Protection",
+                        value = "AES-256",
                         modifier = Modifier.weight(1f)
                     )
                     MetricPill(
-                        label = if (vaultState.isMounted) "Vault Data (Image)" else "Container Image",
+                        label = if (vaultState.isMounted) "Used Space" else "Locked Size",
                         value = if (vaultState.isMounted) {
-                            "${formatCompactBytes(vaultState.vaultFilesUsedBytes)} (${formatCompactBytes(vaultState.physicalUsedBytes)})"
+                            "${formatCompactBytes(vaultState.vaultFilesUsedBytes)} / ${vaultState.logicalCeilingGb} GB"
                         } else {
                             "${formatCompactBytes(vaultState.physicalUsedBytes)} / ${vaultState.logicalCeilingGb} GB"
                         },
@@ -188,7 +207,7 @@ fun EncryptedVaultManagementCards(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = vaultState.lastError,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     color = scheme.error,
                     fontFamily = JakartaFontFamily
                 )
@@ -209,7 +228,7 @@ fun EncryptedVaultManagementCards(
                         Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Enable 32 GB Encrypted HollowMount",
+                            text = "Turn On Drive Encryption",
                             fontFamily = JakartaFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp
@@ -233,7 +252,7 @@ fun EncryptedVaultManagementCards(
                         ) {
                             Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Lock Now", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text("Lock", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         }
                         M3EButton(
                             onClick = { viewModel.lockEncryptedContainer(requirePinNextUnlock = true) },
@@ -244,7 +263,7 @@ fun EncryptedVaultManagementCards(
                                 .weight(1f)
                                 .testTag("btn_lock_vault_require_pin")
                         ) {
-                            Text("Lock + PIN", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text("Lock + Ask PIN", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         }
                     }
                 }
@@ -273,9 +292,9 @@ fun EncryptedVaultManagementCards(
                             Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (vaultState.isRecoveryAvailable) "Recover with Passphrase"
-                                else if (vaultState.requiresRebootPin) "Unlock (PIN Required)"
-                                else "Unlock Vault",
+                                text = if (vaultState.isRecoveryAvailable) "Restore Drive"
+                                else if (vaultState.requiresRebootPin) "Unlock with PIN"
+                                else "Unlock Drive",
                                 fontFamily = JakartaFontFamily,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp
@@ -285,7 +304,7 @@ fun EncryptedVaultManagementCards(
                             onClick = { if (!vaultState.isBusy) viewModel.refreshEncryptedVaultState() },
                             icon = Icons.Default.Refresh,
                             contentDescription = "Refresh status",
-                            size = 42.dp,
+                            size = 48.dp,
                             iconSize = 18.dp
                         )
                     }
@@ -296,17 +315,17 @@ fun EncryptedVaultManagementCards(
 
     Spacer(modifier = Modifier.height(12.dp))
 
-    // 2. Unlock Mode Selector (Mode C: Auto-Unlock on App Open vs Manual / PIN Session)
+    // 2. Unlock Mode Selector
     M3EGroupedCard(
         position = M3EGroupPosition.SINGLE,
         outerRadius = 24.dp,
         containerColor = scheme.surface
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            M3ESectionHeader(title = "Unlock Policy")
+            M3ESectionHeader(title = "How It Unlocks")
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Reboot lock is always enforced: after any device reboot, PIN / manual unlock is required once.",
+                text = "Your password is always required once after restarting your phone.",
                 fontSize = 12.5.sp,
                 color = scheme.onSurfaceVariant,
                 fontFamily = JakartaFontFamily,
@@ -319,18 +338,23 @@ fun EncryptedVaultManagementCards(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .defaultMinSize(minHeight = 56.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(
                             if (selected) scheme.primary.copy(alpha = 0.14f)
                             else scheme.surfaceVariant.copy(alpha = 0.3f)
                         )
+                        .semantics {
+                            this.role = Role.RadioButton
+                            this.selected = selected
+                        }
                         .clickable { viewModel.setEncryptedContainerUnlockMode(mode) }
                         .padding(horizontal = 10.dp, vertical = 10.dp)
                         .testTag("radio_unlock_mode_${mode.name.lowercase()}")
                 ) {
                     RadioButton(
                         selected = selected,
-                        onClick = { viewModel.setEncryptedContainerUnlockMode(mode) }
+                        onClick = null
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -345,7 +369,7 @@ fun EncryptedVaultManagementCards(
                             text = mode.subtitle,
                             fontSize = 12.5.sp,
                             fontFamily = JakartaFontFamily,
-                            color = if (selected) scheme.onSurface.copy(alpha = 0.82f) else scheme.onSurfaceVariant
+                            color = if (selected) scheme.onSurface.copy(alpha = 0.85f) else scheme.onSurfaceVariant
                         )
                     }
                 }
@@ -356,21 +380,54 @@ fun EncryptedVaultManagementCards(
 
     Spacer(modifier = Modifier.height(12.dp))
 
-    // 3. Architecture & Recovery Guarantees Card
+    // 3. Collapsible Plain-English Overview Card
     M3EGroupedCard(
         position = M3EGroupPosition.SINGLE,
         outerRadius = 24.dp,
         containerColor = scheme.surface
     ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(16.dp)
-        ) {
-            M3ESectionHeader(title = "Security Guarantees")
-            SecurityBullet("Whole /data/local/${settings.customDriveName} (Hollow Drive + Separate Drives) lives inside a single 32 GB sparse AES-256-XTS kernel dm-crypt image.")
-            SecurityBullet("Zero plaintext ever touches flash — no file shred or delete-rewrite required; locking wipes the key from kernel RAM and seals the mountpoint (chmod 0000).")
-            SecurityBullet("Auto-locks automatically when all isolated apps are disabled, and always locks across reboots or crashes.")
-            SecurityBullet("Portable recovery header (/data/local/.hollow_vault.hdr) survives app uninstall or ROM flash — enter your Recovery Passphrase anytime to restore.")
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { showHowItWorks = !showHowItWorks }
+                    .defaultMinSize(minHeight = 48.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "How Drive Encryption Works",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                        fontFamily = JakartaFontFamily
+                    )
+                    Text(
+                        text = if (showHowItWorks) "Tap to hide details" else "Tap to read what gets protected",
+                        fontSize = 12.5.sp,
+                        color = scheme.onSurfaceVariant,
+                        fontFamily = JakartaFontFamily
+                    )
+                }
+                Icon(
+                    imageVector = if (showHowItWorks) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (showHowItWorks) "Collapse" else "Expand",
+                    tint = scheme.onSurfaceVariant
+                )
+            }
+
+            AnimatedVisibility(visible = showHowItWorks) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 10.dp)
+                ) {
+                    SecurityBullet("All isolated app files and your Shared Phone Folder live inside one encrypted drive (up to 32 GB).")
+                    SecurityBullet("When locked, files are completely unreadable and automatically seal on phone restarts.")
+                    SecurityBullet("Keep your recovery password safe — you can restore your drive even after reinstalling the app.")
+                }
+            }
         }
     }
 
@@ -382,7 +439,7 @@ fun EncryptedVaultManagementCards(
             containerColor = scheme.surface
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                M3ESectionHeader(title = "Container Maintenance")
+                M3ESectionHeader(title = "Manage Drive")
                 Spacer(modifier = Modifier.height(12.dp))
                 M3EButton(
                     onClick = { showRotateDialog = true },
@@ -393,7 +450,7 @@ fun EncryptedVaultManagementCards(
                         .fillMaxWidth()
                         .testTag("btn_change_recovery_passphrase")
                 ) {
-                    Text("Change Recovery Passphrase", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text("Change Drive Password", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 M3EButton(
@@ -405,7 +462,7 @@ fun EncryptedVaultManagementCards(
                         .fillMaxWidth()
                         .testTag("btn_disable_encrypted_container")
                 ) {
-                    Text("Disable & Extract to Plain Storage", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text("Turn Off & Move Files Back", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 }
             }
         }
@@ -416,34 +473,65 @@ fun EncryptedVaultManagementCards(
     if (showCreateDialog) {
         var pass by remember { mutableStateOf("") }
         var confirm by remember { mutableStateOf("") }
+        var showPass by remember { mutableStateOf(false) }
         var migrateExisting by remember { mutableStateOf(true) }
         var localError by remember { mutableStateOf<String?>(null) }
+
+        val submitCreate: () -> Unit = {
+            when {
+                pass.length < 4 -> localError = "Must be at least 4 characters."
+                pass != confirm -> localError = "Passwords do not match."
+                else -> {
+                    showCreateDialog = false
+                    viewModel.createEncryptedContainer(
+                        passphrase = pass,
+                        sizeGb = EncryptedVaultManager.DEFAULT_SIZE_GB,
+                        migrateExisting = migrateExisting
+                    )
+                }
+            }
+        }
 
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
             shape = RoundedCornerShape(24.dp),
-            containerColor = scheme.surface,
+            containerColor = scheme.surfaceContainerHigh,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Storage, contentDescription = null, tint = scheme.primary)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Create 32 GB Encrypted Vault", fontWeight = FontWeight.Bold, fontSize = 17.sp, fontFamily = JakartaFontFamily)
+                    Text("Turn On Drive Encryption", fontWeight = FontWeight.Bold, fontSize = 17.sp, fontFamily = JakartaFontFamily)
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
                     Text(
-                        text = "Set a Recovery PIN / Passphrase. Keep it safe — if you ever uninstall HollowMount or flash a ROM, this passphrase is the ONLY way to recover your encrypted files.",
-                        fontSize = 12.sp,
+                        text = "Choose a password (4+ characters). Keep it safe — you will need it after phone restarts or if you reinstall the app.",
+                        fontSize = 12.5.sp,
                         fontFamily = JakartaFontFamily,
                         color = scheme.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = pass,
                         onValueChange = { pass = it; localError = null },
-                        label = { Text("Recovery PIN / Passphrase (4+ chars)", fontFamily = JakartaFontFamily) },
+                        label = { Text("Password (4+ chars)", fontFamily = JakartaFontFamily) },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Next
+                        ),
+                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPass = !showPass }) {
+                                Icon(
+                                    imageVector = if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showPass) "Hide password" else "Show password"
+                                )
+                            }
+                        },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -452,9 +540,14 @@ fun EncryptedVaultManagementCards(
                     OutlinedTextField(
                         value = confirm,
                         onValueChange = { confirm = it; localError = null },
-                        label = { Text("Confirm Passphrase", fontFamily = JakartaFontFamily) },
+                        label = { Text("Confirm Password", fontFamily = JakartaFontFamily) },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submitCreate() }),
+                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -463,43 +556,42 @@ fun EncryptedVaultManagementCards(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .toggleable(
+                                value = migrateExisting,
+                                role = Role.Switch,
+                                onValueChange = { migrateExisting = it }
+                            )
+                            .defaultMinSize(minHeight = 48.dp)
+                            .padding(vertical = 4.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Migrate existing files", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = JakartaFontFamily)
-                            Text("Copy current HollowMount files inside & wipe plain copies", fontSize = 11.sp, color = scheme.onSurfaceVariant, fontFamily = JakartaFontFamily)
+                            Text("Move existing files in", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = JakartaFontFamily)
+                            Text("Move your current private files into the locked drive", fontSize = 11.5.sp, color = scheme.onSurfaceVariant, fontFamily = JakartaFontFamily)
                         }
-                        Switch(checked = migrateExisting, onCheckedChange = { migrateExisting = it })
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(checked = migrateExisting, onCheckedChange = null)
                     }
                     if (localError != null) {
-                        Text(localError!!, fontSize = 11.sp, color = scheme.error, fontFamily = JakartaFontFamily)
+                        Text(localError!!, fontSize = 12.sp, color = scheme.error, fontFamily = JakartaFontFamily)
                     }
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        when {
-                            pass.length < 4 -> localError = "Must be at least 4 characters."
-                            pass != confirm -> localError = "Passphrases do not match."
-                            else -> {
-                                showCreateDialog = false
-                                viewModel.createEncryptedContainer(
-                                    passphrase = pass,
-                                    sizeGb = EncryptedVaultManager.DEFAULT_SIZE_GB,
-                                    migrateExisting = migrateExisting
-                                )
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(50),
+                M3EButton(
+                    onClick = submitCreate,
                     modifier = Modifier.testTag("btn_confirm_create_vault")
                 ) {
-                    Text("Create & Encrypt", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                    Text("Enable Lock", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
+                TextButton(
+                    onClick = { showCreateDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Cancel", fontFamily = JakartaFontFamily)
                 }
             }
@@ -508,13 +600,13 @@ fun EncryptedVaultManagementCards(
 
     if (showUnlockDialog) {
         VaultPassphraseUnlockDialog(
-            title = if (vaultState.isRecoveryAvailable) "Recover Encrypted Vault" else "Unlock Encrypted Vault",
+            title = if (vaultState.isRecoveryAvailable) "Restore Encrypted Drive" else "Unlock Private Drive",
             subtitle = if (vaultState.isRecoveryAvailable) {
-                "Existing encrypted HollowMount container detected at /data/local/.hollow_vault.img. Enter your Recovery Passphrase to restore all files."
+                "An encrypted drive was found on your phone. Enter its password to restore your files."
             } else if (vaultState.requiresRebootPin) {
-                "Device rebooted — enter your Recovery PIN / Passphrase to unlock the kernel AES-256-XTS container."
+                "Phone restarted — enter your Drive password to unlock."
             } else {
-                "Enter your Recovery PIN / Passphrase to mount the encrypted container."
+                "Enter your Drive password to unlock your private files."
             },
             onDismiss = { showUnlockDialog = false },
             onSubmit = { pass ->
@@ -527,59 +619,79 @@ fun EncryptedVaultManagementCards(
     if (showRotateDialog) {
         var currentPass by remember { mutableStateOf("") }
         var newPass by remember { mutableStateOf("") }
+        var showRotatePass by remember { mutableStateOf(false) }
         var err by remember { mutableStateOf<String?>(null) }
+
+        val submitRotate: () -> Unit = {
+            if (newPass.length < 4) {
+                err = "New password must be at least 4 characters."
+            } else {
+                showRotateDialog = false
+                viewModel.changeEncryptedContainerPassphrase(currentPass, newPass)
+            }
+        }
 
         AlertDialog(
             onDismissRequest = { showRotateDialog = false },
             shape = RoundedCornerShape(24.dp),
-            containerColor = scheme.surface,
-            title = { Text("Change Recovery Passphrase", fontWeight = FontWeight.Bold, fontSize = 17.sp, fontFamily = JakartaFontFamily) },
+            containerColor = scheme.surfaceContainerHigh,
+            title = { Text("Change Drive Password", fontWeight = FontWeight.Bold, fontSize = 17.sp, fontFamily = JakartaFontFamily) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Re-wraps the 512-bit container key instantly without re-encrypting your files.",
-                        fontSize = 12.sp,
+                        text = "Updates your unlock password right away without touching your files.",
+                        fontSize = 12.5.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
                     OutlinedTextField(
                         value = currentPass,
                         onValueChange = { currentPass = it; err = null },
-                        label = { Text("Current Passphrase", fontFamily = JakartaFontFamily) },
+                        label = { Text("Current Password", fontFamily = JakartaFontFamily) },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Next
+                        ),
+                        visualTransformation = if (showRotatePass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showRotatePass = !showRotatePass }) {
+                                Icon(
+                                    imageVector = if (showRotatePass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showRotatePass) "Hide password" else "Show password"
+                                )
+                            }
+                        },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = newPass,
                         onValueChange = { newPass = it; err = null },
-                        label = { Text("New Passphrase (4+ chars)", fontFamily = JakartaFontFamily) },
+                        label = { Text("New Password (4+ chars)", fontFamily = JakartaFontFamily) },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submitRotate() }),
+                        visualTransformation = if (showRotatePass) VisualTransformation.None else PasswordVisualTransformation(),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (err != null) Text(err!!, fontSize = 11.sp, color = scheme.error, fontFamily = JakartaFontFamily)
+                    if (err != null) Text(err!!, fontSize = 12.sp, color = scheme.error, fontFamily = JakartaFontFamily)
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        if (newPass.length < 4) {
-                            err = "New passphrase must be at least 4 characters."
-                        } else {
-                            showRotateDialog = false
-                            viewModel.changeEncryptedContainerPassphrase(currentPass, newPass)
-                        }
-                    },
-                    shape = RoundedCornerShape(50)
-                ) {
+                M3EButton(onClick = submitRotate) {
                     Text("Update", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showRotateDialog = false }) {
+                TextButton(
+                    onClick = { showRotateDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Cancel", fontFamily = JakartaFontFamily)
                 }
             }
@@ -588,50 +700,70 @@ fun EncryptedVaultManagementCards(
 
     if (showDisableDialog) {
         var pass by remember { mutableStateOf("") }
+        var showDisablePass by remember { mutableStateOf(false) }
+
+        val submitDisable: () -> Unit = {
+            showDisableDialog = false
+            viewModel.disableEncryptedContainer(pass)
+        }
+
         AlertDialog(
             onDismissRequest = { showDisableDialog = false },
             shape = RoundedCornerShape(24.dp),
-            containerColor = scheme.surface,
+            containerColor = scheme.surfaceContainerHigh,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Warning, contentDescription = null, tint = scheme.error)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Disable Encrypted Vault?", fontWeight = FontWeight.Bold, fontSize = 17.sp, fontFamily = JakartaFontFamily)
+                    Text("Turn Off Encryption?", fontWeight = FontWeight.Bold, fontSize = 17.sp, fontFamily = JakartaFontFamily)
                 }
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "All files will be extracted back to standard /data/local/${settings.customDriveName} and the encrypted container image will be deleted. Enter your Recovery Passphrase to confirm.",
-                        fontSize = 12.sp,
+                        text = "Your files will be moved back to normal private storage and the encrypted drive will be removed. Enter your password to confirm.",
+                        fontSize = 12.5.sp,
                         color = scheme.onSurfaceVariant,
                         fontFamily = JakartaFontFamily
                     )
                     OutlinedTextField(
                         value = pass,
                         onValueChange = { pass = it },
-                        label = { Text("Recovery Passphrase", fontFamily = JakartaFontFamily) },
+                        label = { Text("Drive Password", fontFamily = JakartaFontFamily) },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submitDisable() }),
+                        visualTransformation = if (showDisablePass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showDisablePass = !showDisablePass }) {
+                                Icon(
+                                    imageVector = if (showDisablePass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showDisablePass) "Hide password" else "Show password"
+                                )
+                            }
+                        },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        showDisableDialog = false
-                        viewModel.disableEncryptedContainer(pass)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = scheme.error, contentColor = scheme.onError),
-                    shape = RoundedCornerShape(50)
+                M3EButton(
+                    onClick = submitDisable,
+                    containerColor = scheme.error,
+                    contentColor = scheme.onError
                 ) {
-                    Text("Extract & Disable", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                    Text("Turn Off & Extract", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDisableDialog = false }) {
+                TextButton(
+                    onClick = { showDisableDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Cancel", fontFamily = JakartaFontFamily)
                 }
             }
@@ -648,12 +780,21 @@ fun VaultPassphraseUnlockDialog(
 ) {
     val scheme = MaterialTheme.colorScheme
     var passphrase by remember { mutableStateOf("") }
+    var showPassphrase by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
+
+    val submitUnlock: () -> Unit = {
+        if (passphrase.isEmpty()) {
+            localError = "Enter your Drive password."
+        } else {
+            onSubmit(passphrase)
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
-        containerColor = scheme.surface,
+        containerColor = scheme.surfaceContainerHigh,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Lock, contentDescription = null, tint = scheme.primary)
@@ -663,40 +804,50 @@ fun VaultPassphraseUnlockDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(subtitle, fontSize = 12.sp, color = scheme.onSurfaceVariant, fontFamily = JakartaFontFamily)
+                Text(subtitle, fontSize = 12.5.sp, color = scheme.onSurfaceVariant, fontFamily = JakartaFontFamily)
                 OutlinedTextField(
                     value = passphrase,
                     onValueChange = { passphrase = it; localError = null },
-                    label = { Text("Recovery PIN / Passphrase", fontFamily = JakartaFontFamily) },
+                    label = { Text("Drive Password", fontFamily = JakartaFontFamily) },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    isError = localError != null,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submitUnlock() }),
+                    visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassphrase = !showPassphrase }) {
+                            Icon(
+                                imageVector = if (showPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (showPassphrase) "Hide password" else "Show password"
+                            )
+                        }
+                    },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("input_unlock_vault_passphrase")
                 )
                 if (localError != null) {
-                    Text(localError!!, fontSize = 11.sp, color = scheme.error, fontFamily = JakartaFontFamily)
+                    Text(localError!!, fontSize = 12.sp, color = scheme.error, fontFamily = JakartaFontFamily)
                 }
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    if (passphrase.isEmpty()) {
-                        localError = "Enter your Recovery PIN / Passphrase."
-                    } else {
-                        onSubmit(passphrase)
-                    }
-                },
-                shape = RoundedCornerShape(50),
+            M3EButton(
+                onClick = submitUnlock,
                 modifier = Modifier.testTag("btn_submit_vault_passphrase")
             ) {
                 Text("Unlock", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
                 Text("Cancel", fontFamily = JakartaFontFamily)
             }
         }

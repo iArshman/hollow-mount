@@ -96,7 +96,7 @@ object AppUpdater {
 
             val rawTag = json.optString("tag_name", "").trim()
             val latest = normalizeVersion(rawTag)
-            val releaseName = json.optString("name", "").ifBlank { "HollowMount v$latest" }
+            val releaseName = json.optString("name", "").ifBlank { "Hollow Mount v$latest" }
             val releaseUrl = json.optString("html_url", RELEASES_URL).ifBlank { RELEASES_URL }
             val changelog = json.optString("body", "").trim()
 
@@ -185,7 +185,7 @@ object AppUpdater {
                     "App Updates",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "Notifies when a new HollowMount release is available"
+                    description = "Notifies when a new Hollow Mount release is available"
                 }
                 manager?.createNotificationChannel(channel)
             }
@@ -202,7 +202,7 @@ object AppUpdater {
 
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification_hollow)
-                .setContentTitle("HollowMount v${update.latestVersion} Available")
+                .setContentTitle("Hollow Mount v${update.latestVersion} Available")
                 .setContentText("A new release is ready. Tap to download the update.")
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setAutoCancel(true)

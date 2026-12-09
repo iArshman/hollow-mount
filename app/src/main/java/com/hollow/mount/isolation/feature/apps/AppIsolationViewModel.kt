@@ -9,6 +9,7 @@ import com.hollow.mount.isolation.data.repository.SettingsRepository
 import com.hollow.mount.isolation.data.repository.VaultRepository
 import com.hollow.mount.isolation.feature.files.FileManagerViewModel
 import com.hollow.mount.isolation.model.IsolationMode
+import com.hollow.mount.isolation.mount.EncryptedVaultManager
 import com.hollow.mount.isolation.mount.MountManager
 import com.hollow.mount.isolation.pkg.InstalledAppInfo
 import kotlinx.coroutines.Dispatchers
@@ -107,10 +108,7 @@ class AppIsolationViewModel(
                     FileManagerViewModel.resolveSeparateAppDriveRoot(app, appInfo.packageName)
                 }
                 configRepository.publishEnabledRule(newConfig)
-                com.hollow.mount.isolation.mount.EncryptedVaultManager.onPackageEnabledAsync(
-                    context = app,
-                    enabledPkg = appInfo.packageName
-                )
+                EncryptedVaultManager.onPackageEnabledAsync(app, appInfo.packageName)
                 settingsRepository.postStatusMessage("Isolated ${appInfo.appName} (restarted to apply)")
             } else {
                 configRepository.disableRule(newConfig)
@@ -149,6 +147,7 @@ class AppIsolationViewModel(
             configRepository.notifyConfigChanged()
             if (updated.isIsolated) {
                 configRepository.publishEnabledRule(updated)
+                EncryptedVaultManager.onPackageEnabledAsync(app, packageName)
             }
             settingsRepository.postStatusMessage("${existing.appName}: mode set to ${mode.title}")
             refreshSelectedApp(packageName)
@@ -182,6 +181,7 @@ class AppIsolationViewModel(
             configRepository.notifyConfigChanged()
             if (updated.isIsolated) {
                 configRepository.publishEnabledRule(updated)
+                EncryptedVaultManager.onPackageEnabledAsync(app, packageName)
             }
             settingsRepository.postStatusMessage("Updated folder rules for ${existing.appName}")
             refreshSelectedApp(packageName)

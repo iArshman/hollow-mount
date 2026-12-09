@@ -129,6 +129,12 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.ripple
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import com.hollow.mount.isolation.feature.gallery.GalleryScreen
 import com.hollow.mount.isolation.feature.vault.VaultScreen
 import com.hollow.mount.isolation.feature.vault.VaultViewModel
@@ -138,21 +144,37 @@ import com.hollow.mount.isolation.ui.components.VercelSearchBar
 import com.hollow.mount.isolation.ui.navigation.Motion
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
 import com.hollow.mount.isolation.util.formatBytes
+import com.hollow.mount.ui.m3e.LocalBottomDockClearance
+import com.hollow.mount.ui.m3e.M3EButton
 import com.hollow.mount.ui.m3e.M3EExtendedFab
 import com.hollow.mount.ui.m3e.M3EGroupPosition
 import com.hollow.mount.ui.m3e.M3EGroupedCard
 import com.hollow.mount.ui.m3e.M3ELoadingIndicator
 import com.hollow.mount.ui.m3e.M3EMotion
 import com.hollow.mount.ui.m3e.M3ESectionHeader
+import com.hollow.mount.ui.m3e.M3ESkeletonList
 import com.hollow.mount.ui.m3e.M3ETonalIconButton
 import com.hollow.mount.ui.m3e.m3eGroupPosition
 import com.hollow.mount.ui.m3e.rememberM3EGroupedShape
 import com.hollow.mount.ui.theme.JakartaFontFamily
 import com.hollow.mount.ui.theme.JetBrainsMonoFontFamily as MonoFontFamily
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+
+private fun validateEntryName(raw: String): String? {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.isEmpty() -> "Name cannot be empty."
+        trimmed == "." || trimmed == ".." -> "Name cannot be '.' or '..'."
+        trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\u0000') ->
+            "Name cannot contain slashes."
+        else -> null
+    }
+}
 
 private fun formatItemCount(count: Int): String = if (count == 1) "1 item" else "$count items"
 
@@ -350,8 +372,21 @@ private fun GoogleFilesBrowseHome(
         }
     }
 
+    val dockClearance = LocalBottomDockClearance.current
+    val allApps by isoViewModel.allInstalledApps.collectAsState()
+    val isolatedApps = remember(allApps, searchQuery) {
+        val base = allApps.filter { it.isIsolated }
+        if (searchQuery.isBlank()) base
+        else base.filter { it.appName.contains(searchQuery.trim(), ignoreCase = true) }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = 900.dp)
+                .fillMaxSize()
+        ) {
             VercelScreenTopBar(
                 title = "Files",
                 subtitle = "Hollow Drive & Storage",
@@ -362,14 +397,15 @@ private fun GoogleFilesBrowseHome(
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 148.dp)
+                verticalArrangement = Arrangement.Top,
+                contentPadding = PaddingValues(top = 12.dp, bottom = dockClearance + 88.dp)
             ) {
                 if (activeOp != null) {
                     item(key = "home_active_op") {
                         OperationProgressBanner(
                             operation = activeOp,
-                            onCancel = { fmViewModel.cancelActiveOperation() }
+                            onCancel = { fmViewModel.cancelActiveOperation() },
+                            modifier = Modifier.padding(bottom = 14.dp)
                         )
                     }
                 }
@@ -380,30 +416,93 @@ private fun GoogleFilesBrowseHome(
                             message = notice,
                             canUndoTrash = uiState.lastTrashBatchId != null,
                             onUndo = { fmViewModel.undoLastTrash() },
-                            onDismiss = { fmViewModel.clearNotice() }
+                            onDismiss = { fmViewModel.clearNotice() },
+                            modifier = Modifier.padding(bottom = 14.dp)
                         )
                     }
                 }
 
-                // 1. Compact Vercel Search Bar
-                item {
-                    VercelSearchBar(
-                        value = searchQuery,
-                        onValueChange = { query ->
-                            searchQuery = query
-                            if (query.isNotBlank()) {
-                                fmViewModel.switchStorageRoot(StorageRootType.WORKSPACE)
-                                fmViewModel.setSearchQuery(query)
-                                onOpenFolder(StorageRootType.WORKSPACE, null)
+                // 1. Inline Search Bar (submits global Explorer search on IME action or action chip without stealing focus)
+                item(key = "home_search") {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 14.dp)
+                    ) {
+                        VercelSearchBar(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = "Search drives or press Search for all files...",
+                            imeAction = ImeAction.Search,
+                            onSearch = {
+                                val trimmed = searchQuery.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    fmViewModel.switchStorageRoot(StorageRootType.WORKSPACE)
+                                    fmViewModel.setSearchQuery(trimmed)
+                                    onOpenFolder(StorageRootType.WORKSPACE, null)
+                                }
                             }
-                        },
-                        placeholder = "Search files and folders..."
-                    )
+                        )
+                        if (searchQuery.isNotBlank()) {
+                            Surface(
+                                color = scheme.primaryContainer,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        val trimmed = searchQuery.trim()
+                                        fmViewModel.switchStorageRoot(StorageRootType.WORKSPACE)
+                                        fmViewModel.setSearchQuery(trimmed)
+                                        onOpenFolder(StorageRootType.WORKSPACE, null)
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Search,
+                                            contentDescription = null,
+                                            tint = scheme.onPrimaryContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Search all files for \"${searchQuery.trim()}\"",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = scheme.onPrimaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontFamily = JakartaFontFamily
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.ChevronRight,
+                                        contentDescription = null,
+                                        tint = scheme.onPrimaryContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // 2. Categories Section (Item Counts)
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item(key = "home_categories") {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 14.dp)
+                    ) {
                         M3ESectionHeader(title = "Categories")
 
                         Row(
@@ -489,86 +588,122 @@ private fun GoogleFilesBrowseHome(
                     }
                 }
 
-        // 3. Collections Section (Safe Folder + Recycle Bin)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                M3ESectionHeader(title = "Collections")
+                // 3. Collections Section (Safe Folder + Recycle Bin)
+                item(key = "home_collections") {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 14.dp)
+                    ) {
+                        M3ESectionHeader(title = "Collections")
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    GoogleFilesCollectionCard(
-                        title = "Safe Folder",
-                        subtitle = "${formatItemCount(vaultFiles.size)} • ${formatBytes(totalEncryptedBytes)}",
-                        icon = Icons.Default.Lock,
-                        accent = scheme.onSurface,
-                        onClick = onOpenSafeFolder,
-                        modifier = Modifier.weight(1f)
-                    )
-                    GoogleFilesCollectionCard(
-                        title = "Recycle Bin",
-                        subtitle = if (trashItems.isEmpty()) "Empty" else "${formatItemCount(trashItems.size)} • ${formatBytes(totalTrashBytes)}",
-                        icon = Icons.Default.Delete,
-                        accent = scheme.error,
-                        onClick = onOpenRecycleBin,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("card_browse_recycle_bin")
-                    )
-                }
-            }
-        }
-
-        // 4. Storage Devices: Internal Storage (Hollow Drive) & Isolated App Drives / Folders
-        item {
-            val allApps by isoViewModel.allInstalledApps.collectAsState()
-            val isolatedApps = allApps.filter { it.isIsolated }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                M3ESectionHeader(title = "Storage Devices")
-
-                val workspaceUsedBytes = breakdown.imagesBytes +
-                        breakdown.videosBytes +
-                        breakdown.audioBytes +
-                        breakdown.docsAndCodeBytes +
-                        breakdown.archivesBytes
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    // Main Internal Storage: Hollow Drive
-                    GoogleFilesStorageDeviceCard(
-                        title = "Hollow Drive (Isolated Storage)",
-                        subtitle = "${formatBytes(workspaceUsedBytes)} • Private vault storage shared with isolated apps",
-                        icon = Icons.Default.Folder,
-                        progressFraction = 0.28f,
-                        position = M3EGroupPosition.TOP,
-                        onClick = { onOpenFolder(StorageRootType.WORKSPACE, null) }
-                    )
-
-                    val diskTotal = breakdown.totalDiskBytes.coerceAtLeast(1L)
-                    val diskUsedFraction = (breakdown.usedDiskBytes.toFloat() / diskTotal.toFloat()).coerceIn(0.05f, 0.98f)
-
-                    // Real Phone Storage for direct folder browsing & 1-tap copy into Hollow Drive
-                    GoogleFilesStorageDeviceCard(
-                        title = "Phone Storage (/storage/emulated/0)",
-                        subtitle = "${formatBytes(breakdown.freeDiskBytes)} free of ${formatBytes(breakdown.totalDiskBytes)} • Browse & copy to Hollow Drive",
-                        icon = Icons.Default.Storage,
-                        progressFraction = diskUsedFraction,
-                        position = M3EGroupPosition.BOTTOM,
-                        onClick = { onOpenFolder(StorageRootType.SHARED_STORAGE, null) }
-                    )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            GoogleFilesCollectionCard(
+                                title = "Safe Folder",
+                                subtitle = "${formatItemCount(vaultFiles.size)} • ${formatBytes(totalEncryptedBytes)}",
+                                icon = Icons.Default.Lock,
+                                accent = scheme.onSurface,
+                                onClick = onOpenSafeFolder,
+                                modifier = Modifier.weight(1f)
+                            )
+                            GoogleFilesCollectionCard(
+                                title = "Recycle Bin",
+                                subtitle = if (trashItems.isEmpty()) "Empty" else "${formatItemCount(trashItems.size)} • ${formatBytes(totalTrashBytes)}",
+                                icon = Icons.Default.Delete,
+                                accent = scheme.error,
+                                onClick = onOpenRecycleBin,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("card_browse_recycle_bin")
+                            )
+                        }
+                    }
                 }
 
-                // Isolated App Storage Access (both Separate Drives and Hollow Drive app folders like WhatsApp Media)
+                // 4. Storage Devices: Internal Storage (Hollow Drive) & Phone Storage
+                item(key = "home_storage_devices") {
+                    val workspaceUsedBytes = breakdown.imagesBytes +
+                            breakdown.videosBytes +
+                            breakdown.audioBytes +
+                            breakdown.docsAndCodeBytes +
+                            breakdown.archivesBytes
+
+                    val portalSt by com.hollow.mount.isolation.mount.PortalFolderManager.status.collectAsState()
+                    val workspaceFraction = if (breakdown.totalDiskBytes > 0L && workspaceUsedBytes > 0L) {
+                        (workspaceUsedBytes.toFloat() / breakdown.totalDiskBytes.toFloat()).coerceIn(0.02f, 1f)
+                    } else null
+                    val diskUsedFraction = if (breakdown.totalDiskBytes > 0L) {
+                        (breakdown.usedDiskBytes.toFloat() / breakdown.totalDiskBytes.toFloat()).coerceIn(0.02f, 0.98f)
+                    } else null
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 14.dp)
+                    ) {
+                        M3ESectionHeader(title = "Storage Devices")
+
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            GoogleFilesStorageDeviceCard(
+                                title = "Hollow Drive (Isolated Storage)",
+                                subtitle = "${formatBytes(workspaceUsedBytes)} • Private vault storage shared with isolated apps",
+                                icon = Icons.Default.Folder,
+                                progressFraction = workspaceFraction,
+                                position = M3EGroupPosition.TOP,
+                                onClick = { onOpenFolder(StorageRootType.WORKSPACE, null) }
+                            )
+
+                            GoogleFilesStorageDeviceCard(
+                                title = "Storage Portal (Hollow_Drive/Portal)",
+                                subtitle = if (portalSt.enabled) {
+                                    "${portalSt.phoneVisiblePath} • Live bridge folder inside Hollow Drive"
+                                } else {
+                                    "Hollow_Drive/Portal • Dedicated folder shared with Phone Storage"
+                                },
+                                icon = Icons.Default.DriveFileMove,
+                                progressFraction = null,
+                                position = M3EGroupPosition.MIDDLE,
+                                onClick = {
+                                    onOpenFolder(
+                                        StorageRootType.WORKSPACE,
+                                        com.hollow.mount.isolation.mount.PortalFolderManager.PORTAL_SUBDIR_NAME
+                                    )
+                                }
+                            )
+
+                            GoogleFilesStorageDeviceCard(
+                                title = "Phone Storage (/storage/emulated/0)",
+                                subtitle = if (breakdown.totalDiskBytes > 0L) {
+                                    "${formatBytes(breakdown.freeDiskBytes)} free of ${formatBytes(breakdown.totalDiskBytes)} • Browse & copy to Hollow Drive"
+                                } else {
+                                    "Tap to browse Phone Storage & copy to Hollow Drive"
+                                },
+                                icon = Icons.Default.Storage,
+                                progressFraction = diskUsedFraction,
+                                position = M3EGroupPosition.BOTTOM,
+                                onClick = { onOpenFolder(StorageRootType.SHARED_STORAGE, null) }
+                            )
+                        }
+                    }
+                }
+
+                // 5. Lazy-virtualized Protected App Storage section
                 if (isolatedApps.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    M3ESectionHeader(
-                        title = "Protected App Storage",
-                        countBadge = "${isolatedApps.size}"
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        isolatedApps.forEachIndexed { index, app ->
-                            val isSeparate = app.isolationMode != IsolationMode.SHARED_WORKSPACE
+                    item(key = "protected_apps_header") {
+                        M3ESectionHeader(
+                            title = "Protected App Storage",
+                            countBadge = "${isolatedApps.size}",
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
+                    itemsIndexed(isolatedApps, key = { _, app -> "app_drive_${app.packageName}" }) { index, app ->
+                        val isSeparate = app.isolationMode != IsolationMode.SHARED_WORKSPACE
+                        Box(
+                            modifier = Modifier.padding(
+                                bottom = if (index < isolatedApps.lastIndex) 2.dp else 14.dp
+                            )
+                        ) {
                             GoogleFilesStorageDeviceCard(
                                 title = if (isSeparate) "${app.appName} Drive" else "${app.appName} Media (Hollow Drive)",
                                 subtitle = if (isSeparate) {
@@ -577,7 +712,7 @@ private fun GoogleFilesBrowseHome(
                                     "Shared Hollow Drive folder • Tap to open ${app.appName} files"
                                 },
                                 icon = if (isSeparate) Icons.AutoMirrored.Filled.InsertDriveFile else Icons.Default.Folder,
-                                progressFraction = 0.18f,
+                                progressFraction = null,
                                 position = m3eGroupPosition(index, isolatedApps.size),
                                 onClick = {
                                     if (isSeparate) {
@@ -590,30 +725,34 @@ private fun GoogleFilesBrowseHome(
                         }
                     }
                 } else {
-                    Surface(
-                        color = scheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "All apps use unified Hollow Drive by default. Enable isolation on any app to access its files here.",
-                            fontSize = 13.sp,
-                            color = scheme.onSurfaceVariant,
-                            fontFamily = JakartaFontFamily,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                        )
+                    item(key = "protected_apps_empty") {
+                        Surface(
+                            color = scheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (searchQuery.isNotBlank()) {
+                                    "No protected app drives match \"${searchQuery.trim()}\"."
+                                } else {
+                                    "All apps use unified Hollow Drive by default. Enable isolation on any app to access its files here."
+                                },
+                                fontSize = 13.sp,
+                                color = scheme.onSurfaceVariant,
+                                fontFamily = JakartaFontFamily,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                            )
+                        }
                     }
                 }
             }
-        }
-        }
         }
 
         // Material 3 Expressive "+ New" FAB on Browse Home
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 88.dp)
+                .padding(end = 16.dp, bottom = dockClearance + 16.dp)
         ) {
             M3EExtendedFab(
                 text = "New",
@@ -785,7 +924,7 @@ private fun GoogleFilesStorageDeviceCard(
     title: String,
     subtitle: String,
     icon: ImageVector,
-    progressFraction: Float,
+    progressFraction: Float? = null,
     position: M3EGroupPosition = M3EGroupPosition.SINGLE,
     onClick: () -> Unit
 ) {
@@ -824,23 +963,27 @@ private fun GoogleFilesStorageDeviceCard(
                     overflow = TextOverflow.Ellipsis,
                     fontFamily = JakartaFontFamily
                 )
-                Spacer(modifier = Modifier.height(5.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(scheme.surfaceContainerHigh)
-                ) {
+                if (progressFraction != null) {
+                    Spacer(modifier = Modifier.height(5.dp))
                     Box(
                         modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(progressFraction)
+                            .fillMaxWidth()
+                            .height(5.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(scheme.primary)
-                    )
+                            .background(scheme.surfaceContainerHigh)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(progressFraction.coerceIn(0.01f, 1f))
+                                .clip(RoundedCornerShape(50))
+                                .background(scheme.primary)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                } else {
+                    Spacer(modifier = Modifier.height(2.dp))
                 }
-                Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = subtitle,
                     fontSize = 13.sp,
@@ -958,14 +1101,19 @@ private fun CleanFolderExplorerView(
         }
     }
 
+    val dockClearance = LocalBottomDockClearance.current
+    var showMultiSelectOverflow by remember { mutableStateOf(false) }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = if (uiState.isDualPane) 1100.dp else 900.dp)
                 .fillMaxSize()
                 .statusBarsPadding()
                 .padding(horizontal = if (uiState.isDualPane) 6.dp else 16.dp)
         ) {
-            // Top Header or Multi-Select Action Bar
+            // Top Header or Compact 360dp-safe Multi-Select Action Bar
             if (uiState.selectedPaths.isNotEmpty() && !uiState.isDualPane) {
                 Surface(
                     color = scheme.primaryContainer,
@@ -981,65 +1129,110 @@ private fun CleanFolderExplorerView(
                             .fillMaxWidth()
                             .padding(horizontal = 6.dp, vertical = 4.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { fmViewModel.clearSelection() }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = scheme.onPrimaryContainer)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            IconButton(
+                                onClick = { fmViewModel.clearSelection() },
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear selection", tint = scheme.onPrimaryContainer)
                             }
                             Text(
                                 text = "${uiState.selectedPaths.size} selected",
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.5.sp,
+                                fontSize = 14.sp,
                                 color = scheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 fontFamily = JakartaFontFamily
                             )
                         }
-                        Row {
-                            if (uiState.activeRoot == StorageRootType.SHARED_STORAGE) {
-                                IconButton(onClick = {
-                                    fmViewModel.copyEntriesToHollowDrive(uiState.selectedPaths.toList(), move = false)
-                                }) {
-                                    Icon(Icons.Default.DriveFileMove, contentDescription = "Copy to Hollow Drive", tint = scheme.onPrimaryContainer)
-                                }
-                            }
-                            IconButton(onClick = {
-                                exportTreeTargets = uiState.selectedPaths.toList()
-                                exportTreeLauncher.launch(null)
-                            }) {
-                                Icon(Icons.Default.Download, contentDescription = "Export selected", tint = scheme.onPrimaryContainer)
-                            }
-                            IconButton(onClick = {
-                                val selectedFiles = uiState.selectedPaths
-                                    .map { File(it) }
-                                    .filter { it.isFile && it.exists() }
-                                if (selectedFiles.isNotEmpty()) {
-                                    ShareHelper.shareMultipleFiles(context, selectedFiles)
-                                }
-                            }) {
-                                Icon(Icons.Default.Share, contentDescription = "Share", tint = scheme.onPrimaryContainer)
-                            }
-                            val selectedImages = uiState.entries
-                                .filter { it.path in uiState.selectedPaths && it.category == FileCategory.IMAGE }
-                                .map { it.path }
-                            if (selectedImages.isNotEmpty()) {
-                                IconButton(onClick = { compressImageTargets = selectedImages }) {
-                                    Icon(Icons.Default.Tune, contentDescription = "Compress images", tint = scheme.onPrimaryContainer)
-                                }
-                            }
-                            IconButton(onClick = { fmViewModel.copySelectedToClipboard() }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { fmViewModel.copySelectedToClipboard() },
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            ) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = scheme.onPrimaryContainer)
                             }
-                            IconButton(onClick = { fmViewModel.cutSelectedToClipboard() }) {
+                            IconButton(
+                                onClick = { fmViewModel.cutSelectedToClipboard() },
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            ) {
                                 Icon(Icons.Default.ContentCut, contentDescription = "Move", tint = scheme.onPrimaryContainer)
                             }
-                            IconButton(onClick = {
-                                showZipDialogForPaths = uiState.selectedPaths.toList()
-                            }) {
-                                Icon(Icons.Default.FolderZip, contentDescription = "Compress to ZIP", tint = scheme.onPrimaryContainer)
-                            }
-                            IconButton(onClick = {
-                                deleteTargets = uiState.selectedPaths.toList()
-                            }) {
+                            IconButton(
+                                onClick = { deleteTargets = uiState.selectedPaths.toList() },
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            ) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete", tint = scheme.error)
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { showMultiSelectOverflow = true },
+                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                ) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "More actions", tint = scheme.onPrimaryContainer)
+                                }
+                                DropdownMenu(
+                                    expanded = showMultiSelectOverflow,
+                                    onDismissRequest = { showMultiSelectOverflow = false }
+                                ) {
+                                    if (uiState.activeRoot == StorageRootType.SHARED_STORAGE) {
+                                        DropdownMenuItem(
+                                            text = { Text("Copy to Hollow Drive", fontFamily = JakartaFontFamily) },
+                                            leadingIcon = { Icon(Icons.Default.DriveFileMove, contentDescription = null) },
+                                            onClick = {
+                                                showMultiSelectOverflow = false
+                                                fmViewModel.copyEntriesToHollowDrive(uiState.selectedPaths.toList(), move = false)
+                                            }
+                                        )
+                                    }
+                                    val selectedImages = uiState.entries
+                                        .filter { it.path in uiState.selectedPaths && it.category == FileCategory.IMAGE }
+                                        .map { it.path }
+                                    if (selectedImages.isNotEmpty()) {
+                                        DropdownMenuItem(
+                                            text = { Text("Compress images", fontFamily = JakartaFontFamily) },
+                                            leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                                            onClick = {
+                                                showMultiSelectOverflow = false
+                                                compressImageTargets = selectedImages
+                                            }
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Share selected", fontFamily = JakartaFontFamily) },
+                                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                        onClick = {
+                                            showMultiSelectOverflow = false
+                                            val selectedFiles = uiState.selectedPaths
+                                                .map { File(it) }
+                                                .filter { it.isFile && it.exists() }
+                                            if (selectedFiles.isNotEmpty()) {
+                                                ShareHelper.shareMultipleFiles(context, selectedFiles)
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Export selected", fontFamily = JakartaFontFamily) },
+                                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                                        onClick = {
+                                            showMultiSelectOverflow = false
+                                            exportTreeTargets = uiState.selectedPaths.toList()
+                                            exportTreeLauncher.launch(null)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Compress to ZIP", fontFamily = JakartaFontFamily) },
+                                        leadingIcon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                                        onClick = {
+                                            showMultiSelectOverflow = false
+                                            showZipDialogForPaths = uiState.selectedPaths.toList()
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -1089,7 +1282,7 @@ private fun CleanFolderExplorerView(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         M3ETonalIconButton(
                             onClick = { showSearchBar = !showSearchBar },
@@ -1103,7 +1296,7 @@ private fun CleanFolderExplorerView(
                         M3ETonalIconButton(
                             onClick = { fmViewModel.toggleGridView() },
                             icon = if (uiState.isGridView) Icons.Default.ViewList else Icons.Default.GridView,
-                            contentDescription = "View mode",
+                            contentDescription = if (uiState.isGridView) "Switch to list view" else "Switch to grid view",
                             size = 38.dp,
                             iconSize = 18.dp
                         )
@@ -1111,7 +1304,7 @@ private fun CleanFolderExplorerView(
                             M3ETonalIconButton(
                                 onClick = { showSortMenu = true },
                                 icon = Icons.AutoMirrored.Filled.Sort,
-                                contentDescription = "Sort",
+                                contentDescription = "Sort & options",
                                 size = 38.dp,
                                 iconSize = 18.dp
                             )
@@ -1189,9 +1382,20 @@ private fun CleanFolderExplorerView(
                     value = uiState.searchQuery,
                     onValueChange = { fmViewModel.setSearchQuery(it) },
                     placeholder = "Search in folder...",
+                    imeAction = ImeAction.Search,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 8.dp)
+                )
+            }
+
+            if (uiState.selectedPaths.isNotEmpty() && !uiState.isDualPane) {
+                Text(
+                    text = "Tip: Long-press and drag across items to select ranges.",
+                    fontSize = 11.5.sp,
+                    color = scheme.onSurfaceVariant,
+                    fontFamily = JakartaFontFamily,
+                    modifier = Modifier.padding(bottom = 6.dp)
                 )
             }
 
@@ -1267,6 +1471,7 @@ private fun CleanFolderExplorerView(
                                 fmViewModel = fmViewModel,
                                 onOpenTextEditor = { textEditorTarget = it },
                                 onOpenImagePreview = { imagePreviewTarget = it },
+                                onOpenVideo = { ShareHelper.openFileWithSystem(context, File(it.path)) },
                                 onOpenPdf = { pdfViewerPath = it.path },
                                 onOpenAudio = { audioPlayerPath = it.path },
                                 onOpenArchive = { archiveBrowserTarget = it },
@@ -1290,17 +1495,22 @@ private fun CleanFolderExplorerView(
                     val tabId = uiState.activeTabId
                     if (uiState.isLoading && uiState.entries.isEmpty()) {
                         Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = 8.dp)
                         ) {
-                            M3ELoadingIndicator()
+                            M3ESkeletonList(count = 7)
                         }
                     } else if (uiState.entries.isEmpty()) {
+                        val isSearchEmpty = uiState.errorMessage == null && uiState.searchQuery.isNotBlank()
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 24.dp)
+                            ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
@@ -1309,7 +1519,7 @@ private fun CleanFolderExplorerView(
                                         .background(scheme.surfaceContainerLow)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Folder,
+                                        imageVector = if (isSearchEmpty) Icons.Default.Search else Icons.Default.Folder,
                                         contentDescription = null,
                                         tint = scheme.primary,
                                         modifier = Modifier.size(28.dp)
@@ -1317,7 +1527,11 @@ private fun CleanFolderExplorerView(
                                 }
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
-                                    text = uiState.errorMessage ?: "This folder is empty",
+                                    text = when {
+                                        uiState.errorMessage != null -> uiState.errorMessage!!
+                                        isSearchEmpty -> "No matching files"
+                                        else -> "This folder is empty"
+                                    },
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = JakartaFontFamily,
@@ -1325,11 +1539,23 @@ private fun CleanFolderExplorerView(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Tap '+ New' below to add a folder, note, or file.",
+                                    text = when {
+                                        isSearchEmpty -> "No items match \"${uiState.searchQuery.trim()}\" in this folder."
+                                        else -> "Tap '+ New' below to add a folder, note, or file."
+                                    },
                                     fontSize = 13.sp,
                                     color = scheme.onSurfaceVariant,
                                     fontFamily = JakartaFontFamily
                                 )
+                                if (isSearchEmpty) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    TextButton(
+                                        onClick = { fmViewModel.setSearchQuery("") },
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                    ) {
+                                        Text("Clear search", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                             }
                         }
                     } else if (uiState.isGridView) {
@@ -1350,10 +1576,10 @@ private fun CleanFolderExplorerView(
                         }
                         LazyVerticalGrid(
                             state = gridState,
-                            columns = GridCells.Fixed(2),
+                            columns = GridCells.Adaptive(156.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(bottom = 152.dp),
+                            contentPadding = PaddingValues(bottom = dockClearance + 88.dp),
                             modifier = Modifier
                                 .fillMaxSize()
                                 .hollowDragToSelect(
@@ -1381,6 +1607,7 @@ private fun CleanFolderExplorerView(
                                                 fmViewModel = fmViewModel,
                                                 onOpenTextEditor = { textEditorTarget = it },
                                                 onOpenImagePreview = { imagePreviewTarget = it },
+                                                onOpenVideo = { ShareHelper.openFileWithSystem(context, File(it.path)) },
                                                 onOpenPdf = { pdfViewerPath = it.path },
                                                 onOpenAudio = { audioPlayerPath = it.path },
                                                 onOpenArchive = { archiveBrowserTarget = it },
@@ -1447,7 +1674,7 @@ private fun CleanFolderExplorerView(
                         LazyColumn(
                             state = listState,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
-                            contentPadding = PaddingValues(bottom = 152.dp),
+                            contentPadding = PaddingValues(bottom = dockClearance + 88.dp),
                             modifier = Modifier
                                 .fillMaxSize()
                                 .hollowDragToSelect(
@@ -1476,6 +1703,7 @@ private fun CleanFolderExplorerView(
                                                 fmViewModel = fmViewModel,
                                                 onOpenTextEditor = { textEditorTarget = it },
                                                 onOpenImagePreview = { imagePreviewTarget = it },
+                                                onOpenVideo = { ShareHelper.openFileWithSystem(context, File(it.path)) },
                                                 onOpenPdf = { pdfViewerPath = it.path },
                                                 onOpenAudio = { audioPlayerPath = it.path },
                                                 onOpenArchive = { archiveBrowserTarget = it },
@@ -1533,7 +1761,7 @@ private fun CleanFolderExplorerView(
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 88.dp)
+                .padding(end = 16.dp, bottom = dockClearance + 16.dp)
         ) {
             M3EExtendedFab(
                 text = "New",
@@ -1586,35 +1814,45 @@ private fun CleanFolderExplorerView(
     // Dialogs
     if (showNewFolderDialog) {
         var folderName by remember { mutableStateOf("") }
+        var nameError by remember { mutableStateOf<String?>(null) }
+        val submitFolder = {
+            val err = validateEntryName(folderName)
+            if (err != null) {
+                nameError = err
+            } else {
+                fmViewModel.createNewFolder(folderName.trim())
+                showNewFolderDialog = false
+            }
+        }
         AlertDialog(
             onDismissRequest = { showNewFolderDialog = false },
             shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surfaceContainerHigh,
             title = { Text("New folder", fontWeight = FontWeight.Bold, fontFamily = JakartaFontFamily) },
             text = {
                 OutlinedTextField(
                     value = folderName,
-                    onValueChange = { folderName = it },
+                    onValueChange = { folderName = it; nameError = null },
                     label = { Text("Folder name", fontFamily = JakartaFontFamily) },
+                    isError = nameError != null,
+                    supportingText = nameError?.let { msg -> { Text(msg, fontFamily = JakartaFontFamily) } },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitFolder() }),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        if (folderName.isNotBlank()) {
-                            fmViewModel.createNewFolder(folderName)
-                            showNewFolderDialog = false
-                        }
-                    },
-                    shape = RoundedCornerShape(50)
-                ) {
+                M3EButton(onClick = submitFolder) {
                     Text("Create", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showNewFolderDialog = false }) {
+                TextButton(
+                    onClick = { showNewFolderDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Cancel", fontFamily = JakartaFontFamily)
                 }
             }
@@ -1624,17 +1862,31 @@ private fun CleanFolderExplorerView(
     if (showNewNoteDialog) {
         var fileName by remember { mutableStateOf("Note.txt") }
         var content by remember { mutableStateOf("") }
+        var nameError by remember { mutableStateOf<String?>(null) }
+        val submitNote = {
+            val err = validateEntryName(fileName)
+            if (err != null) {
+                nameError = err
+            } else {
+                fmViewModel.createNewTextFile(fileName.trim(), content)
+                showNewNoteDialog = false
+            }
+        }
         AlertDialog(
             onDismissRequest = { showNewNoteDialog = false },
             shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surfaceContainerHigh,
             title = { Text("New text note", fontWeight = FontWeight.Bold, fontFamily = JakartaFontFamily) },
             text = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
                         value = fileName,
-                        onValueChange = { fileName = it },
+                        onValueChange = { fileName = it; nameError = null },
                         label = { Text("File name", fontFamily = JakartaFontFamily) },
+                        isError = nameError != null,
+                        supportingText = nameError?.let { msg -> { Text(msg, fontFamily = JakartaFontFamily) } },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1651,20 +1903,15 @@ private fun CleanFolderExplorerView(
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        if (fileName.isNotBlank()) {
-                            fmViewModel.createNewTextFile(fileName, content)
-                            showNewNoteDialog = false
-                        }
-                    },
-                    shape = RoundedCornerShape(50)
-                ) {
+                M3EButton(onClick = submitNote) {
                     Text("Save", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showNewNoteDialog = false }) {
+                TextButton(
+                    onClick = { showNewNoteDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Cancel", fontFamily = JakartaFontFamily)
                 }
             }
@@ -1673,34 +1920,44 @@ private fun CleanFolderExplorerView(
 
     renameTarget?.let { target ->
         var newName by remember(target.path) { mutableStateOf(target.name) }
+        var nameError by remember(target.path) { mutableStateOf<String?>(null) }
+        val submitRename = {
+            val err = validateEntryName(newName)
+            if (err != null) {
+                nameError = err
+            } else {
+                fmViewModel.renameEntry(target, newName.trim())
+                renameTarget = null
+            }
+        }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
             shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surfaceContainerHigh,
             title = { Text("Rename", fontWeight = FontWeight.Bold, fontFamily = JakartaFontFamily) },
             text = {
                 OutlinedTextField(
                     value = newName,
-                    onValueChange = { newName = it },
+                    onValueChange = { newName = it; nameError = null },
+                    isError = nameError != null,
+                    supportingText = nameError?.let { msg -> { Text(msg, fontFamily = JakartaFontFamily) } },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitRename() }),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        if (newName.isNotBlank()) {
-                            fmViewModel.renameEntry(target, newName)
-                            renameTarget = null
-                        }
-                    },
-                    shape = RoundedCornerShape(50)
-                ) {
+                M3EButton(onClick = submitRename) {
                     Text("Rename", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) {
+                TextButton(
+                    onClick = { renameTarget = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Cancel", fontFamily = JakartaFontFamily)
                 }
             }
@@ -1709,33 +1966,45 @@ private fun CleanFolderExplorerView(
 
     showZipDialogForPaths?.let { paths ->
         var zipName by remember { mutableStateOf("Archive.zip") }
+        var zipError by remember { mutableStateOf<String?>(null) }
+        val submitZip = {
+            val err = validateEntryName(zipName)
+            if (err != null) {
+                zipError = err
+            } else {
+                fmViewModel.compressToZip(paths, zipName.trim())
+                showZipDialogForPaths = null
+            }
+        }
         AlertDialog(
             onDismissRequest = { showZipDialogForPaths = null },
             shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surfaceContainerHigh,
             title = { Text("Compress to ZIP", fontWeight = FontWeight.Bold, fontFamily = JakartaFontFamily) },
             text = {
                 OutlinedTextField(
                     value = zipName,
-                    onValueChange = { zipName = it },
+                    onValueChange = { zipName = it; zipError = null },
                     label = { Text("Archive name", fontFamily = JakartaFontFamily) },
+                    isError = zipError != null,
+                    supportingText = zipError?.let { msg -> { Text(msg, fontFamily = JakartaFontFamily) } },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitZip() }),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        fmViewModel.compressToZip(paths, zipName)
-                        showZipDialogForPaths = null
-                    },
-                    shape = RoundedCornerShape(50)
-                ) {
+                M3EButton(onClick = submitZip) {
                     Text("Compress", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showZipDialogForPaths = null }) {
+                TextButton(
+                    onClick = { showZipDialogForPaths = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Cancel", fontFamily = JakartaFontFamily)
                 }
             }
@@ -1746,6 +2015,7 @@ private fun CleanFolderExplorerView(
         AlertDialog(
             onDismissRequest = { deleteTargets = null },
             shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surfaceContainerHigh,
             title = { Text("Delete ${paths.size} item(s)?", fontWeight = FontWeight.Bold, fontFamily = JakartaFontFamily) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1758,7 +2028,8 @@ private fun CleanFolderExplorerView(
                             fmViewModel.deleteEntries(paths)
                             deleteTargets = null
                         },
-                        contentPadding = PaddingValues(0.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text(
                             text = "Delete permanently instead",
@@ -1771,18 +2042,20 @@ private fun CleanFolderExplorerView(
                 }
             },
             confirmButton = {
-                Button(
+                M3EButton(
                     onClick = {
                         fmViewModel.moveEntriesToTrash(paths)
                         deleteTargets = null
-                    },
-                    shape = RoundedCornerShape(50)
+                    }
                 ) {
                     Text("Move to Bin", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTargets = null }) {
+                TextButton(
+                    onClick = { deleteTargets = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Cancel", fontFamily = JakartaFontFamily)
                 }
             }
@@ -1866,15 +2139,20 @@ private fun CleanFolderExplorerView(
     }
 
     imagePreviewTarget?.let { target ->
-        val bmp by produceState<ImageBitmap?>(initialValue = null, target.path) {
-            value = fmViewModel.loadEntryThumbnail(target, maxSidePx = 1024)?.asImageBitmap()
-                ?: try {
-                    BitmapFactory.decodeFile(target.path)?.asImageBitmap()
-                } catch (_: Throwable) { null }
+        val previewState by produceState<Pair<Boolean, ImageBitmap?>>(initialValue = false to null, target.path) {
+            val loaded = withContext(Dispatchers.IO) {
+                com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(File(target.path))
+                fmViewModel.loadEntryThumbnail(target, maxSidePx = 1024)?.asImageBitmap()
+                    ?: try {
+                        BitmapFactory.decodeFile(target.path)?.asImageBitmap()
+                    } catch (_: Throwable) { null }
+            }
+            value = true to loaded
         }
         AlertDialog(
             onDismissRequest = { imagePreviewTarget = null },
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surfaceContainerHigh,
             title = {
                 Column {
                     Text(target.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, fontFamily = JakartaFontFamily)
@@ -1892,11 +2170,11 @@ private fun CleanFolderExplorerView(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(280.dp)
+                            .heightIn(min = 140.dp, max = 280.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(scheme.surfaceContainerLow)
                     ) {
-                        val image = bmp
+                        val (isLoaded, image) = previewState
                         if (image != null) {
                             Image(
                                 bitmap = image,
@@ -1904,8 +2182,27 @@ private fun CleanFolderExplorerView(
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
                             )
-                        } else {
+                        } else if (!isLoaded) {
                             M3ELoadingIndicator(size = 40.dp)
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(16.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Image,
+                                    contentDescription = null,
+                                    tint = scheme.onSurfaceVariant,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                Text(
+                                    text = "Preview unavailable — use Open with below",
+                                    fontSize = 12.5.sp,
+                                    color = scheme.onSurfaceVariant,
+                                    fontFamily = JakartaFontFamily
+                                )
+                            }
                         }
                     }
                     Row(
@@ -1916,7 +2213,9 @@ private fun CleanFolderExplorerView(
                             onClick = {
                                 ShareHelper.openFileWithSystem(context, File(target.path))
                             },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
                         ) {
                             Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -1926,7 +2225,9 @@ private fun CleanFolderExplorerView(
                             onClick = {
                                 ShareHelper.shareFile(context, File(target.path))
                             },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
                         ) {
                             Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -1937,24 +2238,22 @@ private fun CleanFolderExplorerView(
             },
             confirmButton = {
                 if (uiState.activeRoot == StorageRootType.SHARED_STORAGE) {
-                    Button(
+                    M3EButton(
                         onClick = {
                             fmViewModel.copyEntriesToHollowDrive(listOf(target.path), move = false)
                             imagePreviewTarget = null
-                        },
-                        shape = RoundedCornerShape(50)
+                        }
                     ) {
                         Icon(Icons.Default.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Copy to Hollow Drive", fontFamily = JakartaFontFamily)
                     }
                 } else {
-                    Button(
+                    M3EButton(
                         onClick = {
                             fmViewModel.encryptEntriesToLocker(listOf(target.path), shredOriginals = false)
                             imagePreviewTarget = null
-                        },
-                        shape = RoundedCornerShape(50)
+                        }
                     ) {
                         Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
@@ -1963,7 +2262,10 @@ private fun CleanFolderExplorerView(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { imagePreviewTarget = null }) {
+                TextButton(
+                    onClick = { imagePreviewTarget = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Close", fontFamily = JakartaFontFamily)
                 }
             }
@@ -1981,7 +2283,8 @@ private fun CleanFolderExplorerView(
         }
         AlertDialog(
             onDismissRequest = { propertiesTarget = null },
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surfaceContainerHigh,
             title = {
                 Text(
                     text = target.name,
@@ -2002,7 +2305,7 @@ private fun CleanFolderExplorerView(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(160.dp)
+                                .heightIn(min = 100.dp, max = 160.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(scheme.surfaceContainerLow)
                                 .clickable {
@@ -2079,7 +2382,9 @@ private fun CleanFolderExplorerView(
                                 onClick = {
                                     ShareHelper.openFileWithSystem(context, File(target.path))
                                 },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -2093,7 +2398,9 @@ private fun CleanFolderExplorerView(
                                 onClick = {
                                     ShareHelper.shareFile(context, File(target.path))
                                 },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -2105,31 +2412,32 @@ private fun CleanFolderExplorerView(
             },
             confirmButton = {
                 if (uiState.activeRoot == StorageRootType.SHARED_STORAGE) {
-                    Button(
+                    M3EButton(
                         onClick = {
                             fmViewModel.copyEntriesToHollowDrive(listOf(target.path), move = false)
                             propertiesTarget = null
-                        },
-                        shape = RoundedCornerShape(50)
+                        }
                     ) {
                         Icon(Icons.Default.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Copy to Hollow Drive", fontFamily = JakartaFontFamily)
                     }
                 } else if (!target.isDirectory) {
-                    Button(
+                    M3EButton(
                         onClick = {
                             ShareHelper.openFileWithSystem(context, File(target.path))
                             propertiesTarget = null
-                        },
-                        shape = RoundedCornerShape(50)
+                        }
                     ) {
                         Text("Open", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                     }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { propertiesTarget = null }) {
+                TextButton(
+                    onClick = { propertiesTarget = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Close", fontFamily = JakartaFontFamily)
                 }
             }
@@ -2164,6 +2472,7 @@ private fun handleFileOpen(
     fmViewModel: FileManagerViewModel,
     onOpenTextEditor: (FileEntryItem) -> Unit,
     onOpenImagePreview: (FileEntryItem) -> Unit,
+    onOpenVideo: (FileEntryItem) -> Unit,
     onOpenPdf: (FileEntryItem) -> Unit,
     onOpenAudio: (FileEntryItem) -> Unit,
     onOpenArchive: (FileEntryItem) -> Unit,
@@ -2172,6 +2481,7 @@ private fun handleFileOpen(
     when {
         entry.isDirectory -> fmViewModel.navigateToPath(entry.path)
         entry.category == FileCategory.IMAGE -> onOpenImagePreview(entry)
+        entry.category == FileCategory.VIDEO -> onOpenVideo(entry)
         entry.category == FileCategory.PDF_OR_DOC && entry.extension == "pdf" -> onOpenPdf(entry)
         entry.category == FileCategory.AUDIO -> onOpenAudio(entry)
         entry.category == FileCategory.CODE_OR_TEXT -> onOpenTextEditor(entry)
@@ -2213,13 +2523,13 @@ private fun CleanFileRowCard(
 
     val (icon, tint) = when {
         entry.isDirectory -> Icons.Default.Folder to scheme.primary
-        entry.category == FileCategory.IMAGE -> Icons.Default.Image to Color(0xFFD93025)
-        entry.category == FileCategory.VIDEO -> Icons.Default.VideoFile to Color(0xFF188038)
-        entry.category == FileCategory.AUDIO -> Icons.Default.AudioFile to Color(0xFFE37400)
+        entry.category == FileCategory.IMAGE -> Icons.Default.Image to scheme.tertiary
+        entry.category == FileCategory.VIDEO -> Icons.Default.VideoFile to scheme.secondary
+        entry.category == FileCategory.AUDIO -> Icons.Default.AudioFile to scheme.primary
         entry.category == FileCategory.APK -> Icons.Default.Apps to scheme.primary
-        entry.category == FileCategory.ARCHIVE -> Icons.Default.FolderZip to Color(0xFF0B57D0)
+        entry.category == FileCategory.ARCHIVE -> Icons.Default.FolderZip to scheme.secondary
         entry.category == FileCategory.CODE_OR_TEXT || entry.category == FileCategory.PDF_OR_DOC ->
-            Icons.Default.Description to Color(0xFF7627BB)
+            Icons.Default.Description to scheme.onSurfaceVariant
         else -> Icons.AutoMirrored.Filled.InsertDriveFile to scheme.onSurfaceVariant
     }
 

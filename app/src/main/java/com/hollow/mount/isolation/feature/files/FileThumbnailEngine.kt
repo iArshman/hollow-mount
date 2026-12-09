@@ -31,7 +31,7 @@ import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * High-performance 2-tier thumbnail engine:
+ * High-performance 2-tier thumbnail engine modeled on Findex's Thumbnails pipeline:
  * - Parallelism capped at 3 concurrent decoders so fast scrolling stays 60/120fps smooth.
  * - Memory LruCache (sized in KB) + persistent WebP disk cache keyed by (path, lastModified, maxSidePx).
  * - Option B privacy hardening: thumbnails for vault paths or when Encrypted Hollow Mount is enabled
@@ -106,8 +106,10 @@ object FileThumbnailEngine {
             }
 
             val file = File(entry.path)
-            if (!file.exists() || !file.canRead()) {
-                missingThumbKeys.add(key)
+            if (!com.hollow.mount.isolation.mount.RootStorageShield.ensureFileReadableBlocking(file)) {
+                if (!IsolationRuleManager.isVaultPath(file.absolutePath) && file.exists()) {
+                    missingThumbKeys.add(key)
+                }
                 return@withContext null
             }
 

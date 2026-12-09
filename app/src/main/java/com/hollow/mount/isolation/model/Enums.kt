@@ -6,23 +6,23 @@ enum class IsolationMode(
     val badge: String
 ) {
     SHARED_WORKSPACE(
-        title = "Hollow Drive (Default)",
-        description = "Connects this app to Hollow Drive — the default shared virtual storage and gallery used across isolated apps.",
-        badge = "Hollow Drive"
+        title = "Shared Private Drive (Default)",
+        description = "Stores app files inside your main Private Drive, shared across isolated apps.",
+        badge = "Private Drive"
     ),
     SANDBOX_REDIRECT(
-        title = "Separate App Drive",
-        description = "Assigns this app its own Separate Drive that appears below Hollow Drive in Files like an SD card.",
-        badge = "Separate Drive"
+        title = "Separate App Folder",
+        description = "Gives this app its own isolated folder, separate from other apps.",
+        badge = "Separate Folder"
     ),
     FAKE_EMPTY(
-        title = "Blank Gallery",
-        description = "Shows an empty gallery and folder list so your personal media stays unseen.",
-        badge = "Blank Gallery"
+        title = "Empty Gallery",
+        description = "Shows an empty gallery and folder list so your personal media stays hidden.",
+        badge = "Empty Gallery"
     ),
     READ_ONLY(
         title = "View Only",
-        description = "Stops the app from creating extra clutter or hidden folders on your phone.",
+        description = "Stops the app from creating extra files or folders on your phone.",
         badge = "View Only"
     );
 
@@ -78,7 +78,7 @@ enum class HollowIconTheme(
 }
 
 /**
- * Unlock policy for the dm-crypt encrypted Hollow Mount container.
+ * Unlock policy for the encrypted Hollow Mount container.
  * Note: After a device reboot, PIN / manual unlock is ALWAYS required regardless of mode.
  */
 enum class EncryptedVaultUnlockMode(
@@ -86,12 +86,12 @@ enum class EncryptedVaultUnlockMode(
     val subtitle: String
 ) {
     AUTO_ON_APP_OPEN(
-        title = "Auto-Unlock on App Open",
-        subtitle = "Unlocks automatically (~80ms) when an isolated app opens. Still requires PIN/manual unlock after reboot."
+        title = "Auto-unlock when apps open",
+        subtitle = "Unlocks automatically in the background once you've entered your PIN after a restart."
     ),
     MANUAL_PIN_SESSION(
-        title = "Manual / PIN Session Unlock",
-        subtitle = "Stays locked until you manually unlock with your Recovery PIN/Passphrase inside HollowMount."
+        title = "Always ask for password",
+        subtitle = "Stays locked until you open Hollow Mount and unlock it manually."
     );
 
     companion object {

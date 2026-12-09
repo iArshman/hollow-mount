@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,7 +45,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -161,12 +166,15 @@ import com.hollow.mount.isolation.ui.components.VercelSearchBar
 import com.hollow.mount.isolation.ui.viewmodel.AppViewModelProvider
 import com.hollow.mount.isolation.util.ShareHelper
 import com.hollow.mount.isolation.util.formatBytes
+import com.hollow.mount.ui.m3e.LocalBottomDockClearance
+import com.hollow.mount.ui.m3e.M3EButton
 import com.hollow.mount.ui.m3e.M3EConnectedButtonGroup
 import com.hollow.mount.ui.m3e.M3EExtendedFab
 import com.hollow.mount.ui.m3e.M3EGroupPosition
 import com.hollow.mount.ui.m3e.M3EGroupedCard
 import com.hollow.mount.ui.m3e.M3ELoadingIndicator
 import com.hollow.mount.ui.m3e.M3EMotion
+import com.hollow.mount.ui.m3e.M3ESkeletonList
 import com.hollow.mount.ui.m3e.M3ETonalIconButton
 import com.hollow.mount.ui.theme.JakartaFontFamily
 import com.hollow.mount.ui.theme.JetBrainsMonoFontFamily as MonoFontFamily
@@ -295,6 +303,9 @@ fun GalleryScreen(
         }
     }
 
+    val dockClearance = LocalBottomDockClearance.current
+    var showMultiSelectOverflow by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -302,11 +313,13 @@ fun GalleryScreen(
     ) {
         Column(
             modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = 960.dp)
                 .fillMaxSize()
                 .statusBarsPadding()
                 .padding(horizontal = 16.dp)
         ) {
-            // Header Row or Multi-Select Action Bar
+            // Header Row or Compact Multi-Select Action Bar
             if (proState.selectedIds.isNotEmpty()) {
                 val selectedLocalImages = remember(proState.items, proState.selectedIds) {
                     proState.items.filter {
@@ -329,15 +342,23 @@ fun GalleryScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 6.dp, vertical = 4.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { gallery.clearSelection() }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = scheme.onPrimaryContainer)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            IconButton(
+                                onClick = { gallery.clearSelection() },
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear selection", tint = scheme.onPrimaryContainer)
                             }
                             Text(
                                 text = "${proState.selectedIds.size} selected",
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.5.sp,
+                                fontSize = 14.sp,
                                 color = scheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 fontFamily = JakartaFontFamily
                             )
                         }
@@ -350,58 +371,80 @@ fun GalleryScreen(
                                         gallery.selectAllItems()
                                     }
                                 },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Text(
                                     text = if (proState.selectedIds.size == proState.items.size) "None" else "All",
-                                    fontSize = 12.sp,
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = scheme.onPrimaryContainer,
                                     fontFamily = JakartaFontFamily
                                 )
                             }
-                            if (selectedLocalImages.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { showCompressDialog = true },
-                                    modifier = Modifier.testTag("btn_gallery_compress_selected")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Tune,
-                                        contentDescription = "Compress / Convert Images",
-                                        tint = scheme.onPrimaryContainer
-                                    )
-                                }
-                            }
-                            IconButton(onClick = {
-                                val selectedFiles = proState.items
-                                    .filter { it.id in proState.selectedIds }
-                                    .mapNotNull { it.localFile }
-                                if (selectedFiles.isNotEmpty()) {
-                                    ShareHelper.shareMultipleFiles(context, selectedFiles)
-                                }
-                            }) {
-                                Icon(
-                                    imageVector = Icons.Default.Share,
-                                    contentDescription = "Share",
-                                    tint = scheme.onPrimaryContainer
-                                )
-                            }
-                            IconButton(onClick = {
-                                gallery.batchLockSelectedToVault()
-                                onMediaChanged()
-                            }) {
+                            IconButton(
+                                onClick = {
+                                    gallery.batchLockSelectedToVault()
+                                    onMediaChanged()
+                                },
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.Lock,
                                     contentDescription = "Move to Safe Folder",
                                     tint = scheme.onPrimaryContainer
                                 )
                             }
-                            IconButton(onClick = { showDeleteConfirmDialog = true }) {
+                            IconButton(
+                                onClick = { showDeleteConfirmDialog = true },
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.Delete,
                                     contentDescription = "Delete",
                                     tint = scheme.error
                                 )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { showMultiSelectOverflow = true },
+                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = "More actions",
+                                        tint = scheme.onPrimaryContainer
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showMultiSelectOverflow,
+                                    onDismissRequest = { showMultiSelectOverflow = false }
+                                ) {
+                                    if (selectedLocalImages.isNotEmpty()) {
+                                        DropdownMenuItem(
+                                            text = { Text("Compress / Convert Images", fontFamily = JakartaFontFamily) },
+                                            leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                                            onClick = {
+                                                showMultiSelectOverflow = false
+                                                showCompressDialog = true
+                                            },
+                                            modifier = Modifier.testTag("btn_gallery_compress_selected")
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Share selected", fontFamily = JakartaFontFamily) },
+                                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                        onClick = {
+                                            showMultiSelectOverflow = false
+                                            val selectedFiles = proState.items
+                                                .filter { it.id in proState.selectedIds }
+                                                .mapNotNull { it.localFile }
+                                            if (selectedFiles.isNotEmpty()) {
+                                                ShareHelper.shareMultipleFiles(context, selectedFiles)
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -539,6 +582,7 @@ fun GalleryScreen(
                     value = proState.searchQuery,
                     onValueChange = { gallery.setSearchQuery(it) },
                     placeholder = "Search media...",
+                    imeAction = ImeAction.Search,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 8.dp)
@@ -603,31 +647,43 @@ fun GalleryScreen(
                 onDismiss = { gallery.clearNotice() }
             )
 
-            // Main Content: Albums Grid OR Drag-Select Photo/Video/Audio Grid
+            if (proState.selectedIds.isNotEmpty()) {
+                Text(
+                    text = "Tip: Long-press and drag across tiles to select ranges.",
+                    fontSize = 11.5.sp,
+                    color = scheme.onSurfaceVariant,
+                    fontFamily = JakartaFontFamily,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+            }
+
+            // Main Content: Albums Grid OR Findex-Optimized Drag-Select Photo/Video/Audio Grid
             if (proState.isLoading && proState.items.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
                 ) {
-                    M3ELoadingIndicator()
+                    M3ESkeletonList(count = 6)
                 }
             } else if (activePill == "ALBUMS" && proState.activeAlbum == null) {
                 if (proState.albums.isEmpty()) {
                     GalleryCategoryEmptyState(
                         initialMode = initialMode,
                         activePill = activePill,
+                        searchQuery = proState.searchQuery,
+                        onClearSearch = { gallery.setSearchQuery("") },
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                     )
                 } else {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
+                        columns = GridCells.Adaptive(156.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(bottom = 152.dp),
+                        contentPadding = PaddingValues(bottom = dockClearance + 88.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         items(proState.albums, key = { it.name }) { album ->
@@ -646,6 +702,8 @@ fun GalleryScreen(
                 GalleryCategoryEmptyState(
                     initialMode = initialMode,
                     activePill = activePill,
+                    searchQuery = proState.searchQuery,
+                    onClearSearch = { gallery.setSearchQuery("") },
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -656,7 +714,7 @@ fun GalleryScreen(
                     columns = GridCells.Fixed(proState.gridColumns.coerceIn(1, 4)),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(bottom = 152.dp),
+                    contentPadding = PaddingValues(bottom = dockClearance + 88.dp),
                     modifier = Modifier
                         .weight(1f)
                         .galleryDragToSelect(
@@ -716,18 +774,18 @@ fun GalleryScreen(
             contentColor = scheme.onPrimary,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 88.dp)
+                .padding(end = 16.dp, bottom = dockClearance + 16.dp)
                 .testTag("fab_gallery_add_media")
         )
     }
 
-    // Full-Screen Media Viewer with HorizontalPager, Filmstrip, Inline VideoView & EXIF Details Sheet
+    // Findex-Style Full-Screen Media Viewer with HorizontalPager, Filmstrip, Inline VideoView & EXIF Details Sheet
     activeLightboxItem?.let { initialItem ->
         val viewerItems = remember(proState.items, initialItem.id) {
             val mediaOnly = proState.items.filter { it.kind == FileKind.IMAGE || it.kind == FileKind.VIDEO }
             if (mediaOnly.any { it.id == initialItem.id }) mediaOnly else listOf(initialItem)
         }
-        HollowMediaViewerDialog(
+        FindexMediaViewerDialog(
             items = viewerItems,
             initialItem = initialItem,
             gallery = gallery,
@@ -795,6 +853,7 @@ fun GalleryScreen(
         AlertDialog(
             onDismissRequest = { showDeleteConfirmDialog = false },
             shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surfaceContainerHigh,
             title = {
                 Text(
                     text = "Delete $count item(s)?",
@@ -803,42 +862,46 @@ fun GalleryScreen(
                 )
             },
             text = {
-                Text(
-                    text = "Move selected media to the Recycle Bin (recoverable for 30 days) or delete permanently.",
-                    fontFamily = JakartaFontFamily
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDeleteConfirmDialog = false
-                        gallery.batchDeleteSelected(permanent = false)
-                        onMediaChanged()
-                    },
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Text("Move to Bin", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = { showDeleteConfirmDialog = false }) {
-                        Text("Cancel", fontFamily = JakartaFontFamily)
-                    }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Move selected media to the Recycle Bin (recoverable for 30 days) or delete permanently.",
+                        fontFamily = JakartaFontFamily
+                    )
                     TextButton(
                         onClick = {
                             showDeleteConfirmDialog = false
                             gallery.batchDeleteSelected(permanent = true)
                             onMediaChanged()
-                        }
+                        },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text(
-                            text = "Delete Forever",
+                            text = "Delete Forever instead",
                             color = scheme.error,
                             fontWeight = FontWeight.Bold,
                             fontFamily = JakartaFontFamily
                         )
                     }
+                }
+            },
+            confirmButton = {
+                M3EButton(
+                    onClick = {
+                        showDeleteConfirmDialog = false
+                        gallery.batchDeleteSelected(permanent = false)
+                        onMediaChanged()
+                    }
+                ) {
+                    Text("Move to Bin", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirmDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Cancel", fontFamily = JakartaFontFamily)
                 }
             }
         )
@@ -846,37 +909,53 @@ fun GalleryScreen(
 
     if (showCreateAlbumDialog) {
         var albumName by remember { mutableStateOf("") }
+        var albumError by remember { mutableStateOf<String?>(null) }
+        val submitAlbum = {
+            val trimmed = albumName.trim()
+            val err = when {
+                trimmed.isEmpty() -> "Album name cannot be empty."
+                trimmed == "." || trimmed == ".." -> "Invalid album name."
+                trimmed.contains('/') || trimmed.contains('\\') -> "Album name cannot contain slashes."
+                else -> null
+            }
+            if (err != null) {
+                albumError = err
+            } else {
+                gallery.createNewAlbum(trimmed)
+                showCreateAlbumDialog = false
+            }
+        }
         AlertDialog(
             onDismissRequest = { showCreateAlbumDialog = false },
             shape = RoundedCornerShape(24.dp),
+            containerColor = scheme.surfaceContainerHigh,
             title = {
                 Text("New Album", fontWeight = FontWeight.Bold, fontFamily = JakartaFontFamily)
             },
             text = {
                 OutlinedTextField(
                     value = albumName,
-                    onValueChange = { albumName = it },
+                    onValueChange = { albumName = it; albumError = null },
                     label = { Text("Album name", fontFamily = JakartaFontFamily) },
+                    isError = albumError != null,
+                    supportingText = albumError?.let { msg -> { Text(msg, fontFamily = JakartaFontFamily) } },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitAlbum() }),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        if (albumName.isNotBlank()) {
-                            gallery.createNewAlbum(albumName.trim())
-                            showCreateAlbumDialog = false
-                        }
-                    },
-                    shape = RoundedCornerShape(50)
-                ) {
+                M3EButton(onClick = submitAlbum) {
                     Text("Create", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateAlbumDialog = false }) {
+                TextButton(
+                    onClick = { showCreateAlbumDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Cancel", fontFamily = JakartaFontFamily)
                 }
             }
@@ -888,10 +967,18 @@ fun GalleryScreen(
 private fun GalleryCategoryEmptyState(
     initialMode: String,
     activePill: String,
+    searchQuery: String = "",
+    onClearSearch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
+    val isSearchEmpty = searchQuery.isNotBlank()
     val (icon, title, subtitle) = when {
+        isSearchEmpty -> Triple(
+            Icons.Default.Search,
+            "No matching media",
+            "No items match \"${searchQuery.trim()}\"."
+        )
         activePill == "ALBUMS" -> Triple(
             Icons.Default.PhotoAlbum,
             "No albums yet",
@@ -963,12 +1050,21 @@ private fun GalleryCategoryEmptyState(
                 fontFamily = JakartaFontFamily,
                 textAlign = TextAlign.Center
             )
+            if (isSearchEmpty) {
+                Spacer(modifier = Modifier.height(10.dp))
+                TextButton(
+                    onClick = onClearSearch,
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Clear search", fontFamily = JakartaFontFamily, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
     }
 }
 
 /**
- * Drag-to-Select modifier for Gallery LazyVerticalGrid.
+ * Google Photos / Findex-style Drag-to-Select modifier for Gallery LazyVerticalGrid.
  */
 @Composable
 private fun Modifier.galleryDragToSelect(
@@ -1302,7 +1398,7 @@ private fun CleanPhotoTile(
 }
 
 /**
- * Full-Screen Media Viewer with:
+ * Findex-Ported Full-Screen Media Viewer with:
  * - HorizontalPager swipe between all photos & videos
  * - Animated Bottom Thumbnail Filmstrip bar (`MediaFilmstripBar`)
  * - Pass-through single-finger swipe when unzoomed + smooth 1x..6x pinch-to-zoom & pan when zoomed
@@ -1312,7 +1408,7 @@ private fun CleanPhotoTile(
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun HollowMediaViewerDialog(
+private fun FindexMediaViewerDialog(
     items: List<GalleryMediaItem>,
     initialItem: GalleryMediaItem,
     gallery: GalleryViewModel,
@@ -1375,7 +1471,7 @@ private fun HollowMediaViewerDialog(
                     val pageIsVideo = pageItem.kind == FileKind.VIDEO
                     val isCurrentPage = page == pagerState.currentPage
                     if (pageIsVideo) {
-                        HollowMediaVideoSlide(
+                        FindexMediaVideoSlide(
                             item = pageItem,
                             gallery = gallery,
                             isCurrentPage = isCurrentPage,
@@ -1383,7 +1479,7 @@ private fun HollowMediaViewerDialog(
                             onOpenExternal = { ShareHelper.playMediaItem(context, pageItem) }
                         )
                     } else {
-                        HollowMediaImageSlide(
+                        FindexMediaImageSlide(
                             item = pageItem,
                             gallery = gallery,
                             rotationDegrees = if (isCurrentPage) pageRotation else 0f,
@@ -1500,7 +1596,7 @@ private fun HollowMediaViewerDialog(
                     }
                 }
 
-                // Bottom Chrome: Filter Studio + Floating Action Pill + Thumbnail Filmstrip
+                // Bottom Chrome: Filter Studio + Floating Action Pill + Findex Thumbnail Filmstrip
                 AnimatedVisibility(
                     visible = showChrome,
                     enter = fadeIn() + slideInVertically { it / 2 },
@@ -1655,10 +1751,10 @@ private fun HollowMediaViewerDialog(
                             }
                         }
 
-                        // Horizontal Thumbnail Filmstrip Bar
+                        // Findex Horizontal Thumbnail Filmstrip Bar
                         if (items.size > 1) {
                             Spacer(modifier = Modifier.height(10.dp))
-                            HollowMediaFilmstripBar(
+                            FindexMediaFilmstripBar(
                                 items = items,
                                 selectedIndex = currentIndex,
                                 gallery = gallery,
@@ -1743,11 +1839,11 @@ private fun ExifDetailRow(label: String, value: String) {
 }
 
 /**
- * Bottom horizontal filmstrip showing thumbnail previews of all images and videos
+ * Findex-ported bottom horizontal filmstrip showing thumbnail previews of all images and videos
  * in the current gallery list with expressive size/border transition on the active item.
  */
 @Composable
-private fun HollowMediaFilmstripBar(
+private fun FindexMediaFilmstripBar(
     items: List<GalleryMediaItem>,
     selectedIndex: Int,
     gallery: GalleryViewModel,
@@ -1860,12 +1956,12 @@ private fun HollowMediaFilmstripBar(
 }
 
 /**
- * Interactive zoomable, rotatable image page.
+ * Findex-ported interactive zoomable, rotatable image page.
  * Single-finger horizontal drags pass through to HorizontalPager when unzoomed (`scale <= 1.01f`),
  * preventing gesture conflicts while preserving smooth pinch-to-zoom (1x..6x) and pan.
  */
 @Composable
-private fun HollowMediaImageSlide(
+private fun FindexMediaImageSlide(
     item: GalleryMediaItem,
     gallery: GalleryViewModel,
     rotationDegrees: Float,
@@ -1988,12 +2084,12 @@ private fun HollowMediaImageSlide(
 }
 
 /**
- * Inline Video Slide inside the Media Viewer:
+ * Findex-ported inline Video Slide inside the Media Viewer:
  * Shows the cached video frame thumbnail with a prominent inline Play button (using Android VideoView)
  * plus a one-tap option to open in an external video player.
  */
 @Composable
-private fun HollowMediaVideoSlide(
+private fun FindexMediaVideoSlide(
     item: GalleryMediaItem,
     gallery: GalleryViewModel,
     isCurrentPage: Boolean,
@@ -2166,12 +2262,14 @@ private fun LightboxBottomButton(
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
         modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
-        Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
         Spacer(modifier = Modifier.height(3.dp))
         Text(text = label, color = tint, fontSize = 10.5.sp, fontFamily = JakartaFontFamily)
     }

@@ -1,11 +1,6 @@
-name: Build & Release HollowMount
+name: Build & Release Hollow Mount
 
 on:
-  push:
-    branches: [ "main" ]
-    tags: [ "v*" ]
-  pull_request:
-    branches: [ "main" ]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -79,7 +74,7 @@ jobs:
           fi
           TITLE="${{ github.event.inputs.release_name }}"
           if [ -z "$TITLE" ]; then
-            TITLE="HollowMount ${TAG}"
+            TITLE="Hollow Mount ${TAG}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
@@ -166,7 +161,7 @@ jobs:
                       return resp.status, (json.loads(raw) if raw else {})
               except urllib.error.HTTPError as e:
                   return e.code, e.read().decode(errors="replace")
-          rel_name = input_name or f"HollowMount {tag_name}"
+          rel_name = input_name or f"Hollow Mount {tag_name}"
           rel_body = ""
           st, dev_rel = req_json("GET", f"https://api.github.com/repos/{dev_repo}/releases/tags/{tag_name}", dev_token)
           if st == 200 and isinstance(dev_rel, dict):
