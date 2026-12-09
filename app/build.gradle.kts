@@ -9,11 +9,11 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.hollow.wcxakk"
+    applicationId = "com.hollow.mount"
     minSdk = 24
     targetSdk = 36
-    versionCode = 5
-    versionName = "3.0.1"
+    versionCode = 6
+    versionName = "3.5"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
