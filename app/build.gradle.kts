@@ -12,8 +12,10 @@ android {
     applicationId = "com.hollow.mount"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "3.5"
+    val ciVersionName = providers.gradleProperty("versionNameOverride").orNull?.takeIf { it.isNotBlank() }
+    val ciVersionCode = providers.gradleProperty("versionCodeOverride").orNull?.toIntOrNull()
+    versionCode = ciVersionCode ?: 7
+    versionName = ciVersionName ?: "4.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
