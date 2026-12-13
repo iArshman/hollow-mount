@@ -565,6 +565,8 @@ private fun DashboardDriveLockStorageCard(
     val isCheckingRoot = rootStatus.equals("Checking...", ignoreCase = true) || rootStatus.equals("Not checked", ignoreCase = true)
     val isEnvironmentReady = hasRoot && (isLsposedActive || portalActive)
 
+    val mountEpoch by com.hollow.mount.isolation.mount.RootStorageShield.mountEpoch.collectAsState()
+
     // Live storage calculation for Hollow_Drive / dm-crypt container
     val driveUsedBytes by produceState(
         initialValue = if (hasVault) {
@@ -572,7 +574,9 @@ private fun DashboardDriveLockStorageCard(
         } else 0L,
         vaultState,
         hasVault,
-        isMounted
+        isMounted,
+        mountEpoch,
+        rootStatus
     ) {
         value = if (hasVault) {
             if (isMounted) vaultState?.vaultFilesUsedBytes ?: 0L else vaultState?.physicalUsedBytes ?: 0L

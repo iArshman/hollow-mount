@@ -152,6 +152,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
     var unlockError by remember { mutableStateOf<String?>(null) }
     var showUnlockPin by remember { mutableStateOf(false) }
     var backgroundedAtMs by remember { mutableLongStateOf(0L) }
+    var lastDiagRefreshMs by remember { mutableLongStateOf(0L) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var currentScreen by remember { mutableStateOf(NavDestination.APPS) }
@@ -173,14 +174,17 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
                     backgroundedAtMs = System.currentTimeMillis()
                 }
                 Lifecycle.Event.ON_START -> {
-                    val elapsed = if (backgroundedAtMs > 0L) System.currentTimeMillis() - backgroundedAtMs else 0L
+                    val now = System.currentTimeMillis()
+                    val elapsed = if (backgroundedAtMs > 0L) now - backgroundedAtMs else 0L
+                    val wasBackgrounded = backgroundedAtMs > 0L
                     backgroundedAtMs = 0L
                     if (elapsed > 30_000L &&
                         com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.isAppLockConfigured(context)
                     ) {
                         com.hollow.mount.isolation.crypto.PasswordDerivedKeyProvider.lockApp()
                         isUnlocked = false
-                    } else if (isUnlocked) {
+                    } else if (isUnlocked && wasBackgrounded && (now - lastDiagRefreshMs) > 1_500L) {
+                        lastDiagRefreshMs = now
                         viewModel.refreshDiagnostics()
                         com.hollow.mount.isolation.mount.PortalFolderManager.syncWithCurrentStateAsync(context)
                     }
@@ -194,6 +198,7 @@ fun MainAppContainer(viewModel: SettingsViewModel = viewModel(factory = AppViewM
 
     LaunchedEffect(isUnlocked) {
         if (isUnlocked) {
+            lastDiagRefreshMs = System.currentTimeMillis()
             viewModel.refreshDiagnostics()
             viewModel.checkRoot()
             com.hollow.mount.isolation.util.AppUpdater.checkInBackgroundAndNotify(context)

@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 data class PortalFolderStatus(
     val enabled: Boolean = false,
@@ -70,6 +71,7 @@ object PortalFolderManager {
 
     private val _status = MutableStateFlow(PortalFolderStatus())
     val status: StateFlow<PortalFolderStatus> = _status.asStateFlow()
+    private val lastLoggedStatusEngine = AtomicReference<String?>(null)
 
     fun buildPhoneVisiblePath(relativePath: String): String {
         val clean = SettingsStore.sanitizePortalRelativePath(relativePath)
@@ -308,9 +310,15 @@ object PortalFolderManager {
             return s
         }
 
+        val dmBin = EncryptedVaultManager.resolveDmHelperPath(context)
         val probeScript = """
+            DM_BIN=${shellQuote(dmBin)}
             SRC=${shellQuote(src)}
             DST=${shellQuote(lowerDst)}
+            if [ -e "${'$'}DM_BIN" ]; then chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true; fi
+            if [ -x "${'$'}DM_BIN" ]; then
+                exec "${'$'}DM_BIN" portal-status "${'$'}SRC" "${'$'}DST"
+            fi
             SRC_STAT=${'$'}(nsenter -t 1 -m -- stat -L -c '%d:%i' "${'$'}SRC" 2>/dev/null || stat -L -c '%d:%i' "${'$'}SRC" 2>/dev/null || echo '')
             DST_PID1=${'$'}(nsenter -t 1 -m -- stat -L -c '%d:%i' "${'$'}DST" 2>/dev/null || echo '')
             MP_PID=${'$'}(pidof com.android.providers.media.module com.google.android.providers.media.module android.process.media 2>/dev/null | awk '{print ${'$'}1}')
@@ -324,7 +332,7 @@ object PortalFolderManager {
             if [ -z "${'$'}MP_PID" ] || { [ -n "${'$'}SRC_STAT" ] && [ "${'$'}SRC_STAT" = "${'$'}DST_MP" ]; }; then
                 MATCH_MP=1
             fi
-            echo "MATCH_1=${'$'}MATCH_1 MATCH_MP=${'$'}MATCH_MP SRC=${'$'}SRC_STAT DST1=${'$'}DST_PID1 DSTMP=${'$'}DST_MP"
+            echo "MATCH_1=${'$'}MATCH_1 MATCH_MP=${'$'}MATCH_MP SRC=${'$'}SRC_STAT DST1=${'$'}DST_PID1 DSTMP=${'$'}DST_MP ENGINE=FALLBACK"
         """.trimIndent()
 
         val res = runCatching { MountManager.runAsRoot(probeScript, timeoutSeconds = 6L) }.getOrNull()
@@ -332,6 +340,17 @@ object PortalFolderManager {
         val match1 = line.contains("MATCH_1=1")
         val matchMp = line.contains("MATCH_MP=1")
         val isMounted = match1 && matchMp
+        if (line.isNotEmpty()) {
+            val usedNative = line.contains("ENGINE=NATIVE")
+            val modeKey = if (usedNative) "NATIVE" else "FALLBACK"
+            if (lastLoggedStatusEngine.getAndSet(modeKey) != modeKey) {
+                MountManager.recordEngineLog(
+                    component = "Portal",
+                    usingNative = usedNative,
+                    detail = "portal-status (active=$isMounted, path=$rel)"
+                )
+            }
+        }
 
         val s = _status.value.copy(
             enabled = true,
@@ -689,6 +708,7 @@ object PortalFolderManager {
             DM_NAME=${shellQuote(EncryptedVaultManager.DM_NAME)}
             ENC_ACTIVE=${if (encActive) "1" else "0"}
             MARKER=${shellQuote(IsolationRuleManager.ENCRYPTED_MOUNT_MARKER)}
+            if [ -e "${'$'}DM_BIN" ]; then chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true; fi
 
             # 1. Ensure Hollow_Drive keeps .nomedia intact and create dedicated Portal subfolder (${'$'}SRC)
             chmod 0711 /data /data/local "${'$'}VAULT" 2>/dev/null || true
@@ -747,14 +767,23 @@ object PortalFolderManager {
             }
 
             # 2. If DST_MEDIA currently has a stale/older bind-mount (e.g. previous full Hollow_Drive mount),
-            #    ALWAYS unmount it first across all namespaces before checking or migrating files.
+            #    unmount stale paths in ONE /proc scan across all namespaces before checking or migrating files.
             DST_CUR_STAT=${'$'}(nsenter -t 1 -m -- stat -L -c '%d:%i' "${'$'}DST_MEDIA" 2>/dev/null || echo '')
-            DST_ESC=${'$'}(printf '%s' "${'$'}DST_MEDIA" | sed 's/ /\\\\040/g')
+            REL_ESC=${'$'}(printf '%s' "${'$'}REL" | sed 's/ /\\\\040/g')
             if [ "${'$'}DST_CUR_STAT" != "${'$'}SRC_STAT" ]; then
-                if [ "${'$'}DST_CUR_STAT" = "${'$'}DRIVE_ROOT_STAT" ] || grep -q " ${'$'}DST_ESC " /proc/*/mountinfo 2>/dev/null; then
-                    for BASE in /data/media/0 /mnt/pass_through/0/emulated/0 /mnt/runtime/default/emulated/0 /mnt/runtime/read/emulated/0 /mnt/runtime/write/emulated/0 /mnt/runtime/full/emulated/0 /mnt/androidwritable/0/emulated/0 /mnt/installer/0/emulated/0 /storage/emulated/0; do
-                        umount_path_all_ns "${'$'}BASE/${'$'}REL"
-                    done
+                STALE_MIS=${'$'}(grep -l "/${'$'}REL_ESC " /proc/[0-9]*/mountinfo 2>/dev/null || true)
+                if [ "${'$'}DST_CUR_STAT" = "${'$'}DRIVE_ROOT_STAT" ] || [ -n "${'$'}STALE_MIS" ]; then
+                    if [ -x "${'$'}DM_BIN" ]; then
+                        "${'$'}DM_BIN" portal-umount "${'$'}REL" >/dev/null 2>&1 || true
+                    else
+                        for BASE in /data/media/0 /mnt/pass_through/0/emulated/0 /mnt/runtime/default/emulated/0 /mnt/runtime/read/emulated/0 /mnt/runtime/write/emulated/0 /mnt/runtime/full/emulated/0 /mnt/androidwritable/0/emulated/0 /mnt/installer/0/emulated/0 /storage/emulated/0; do
+                            TP="${'$'}BASE/${'$'}REL"
+                            TP_ESC=${'$'}(printf '%s' "${'$'}TP" | sed 's/ /\\\\040/g')
+                            if grep -q " ${'$'}TP_ESC " /proc/1/mountinfo ${'$'}STALE_MIS 2>/dev/null; then
+                                umount_path_all_ns "${'$'}TP"
+                            fi
+                        done
+                    fi
                     DST_CUR_STAT=${'$'}(nsenter -t 1 -m -- stat -L -c '%d:%i' "${'$'}DST_MEDIA" 2>/dev/null || echo '')
                 fi
             fi
@@ -840,6 +869,10 @@ object PortalFolderManager {
                 find "${'$'}SRC" -maxdepth 4 \( ! -user 1023 -o ! -group 1023 \) -exec chown 1023:1023 {} + -exec chcon u:object_r:media_rw_data_file:s0 {} + 2>/dev/null || true
             fi
 
+            if [ -x "${'$'}DM_BIN" ]; then
+                exec "${'$'}DM_BIN" portal-mount "${'$'}VAULT" "${'$'}SRC" "${'$'}REL" "${'$'}DST_MEDIA" "${'$'}PHONE_DST" "${'$'}MY_PID" "${'$'}ENC_ACTIVE" "${'$'}DM_NAME" "${'$'}MARKER" "Hollow_Drive/$PORTAL_SUBDIR_NAME"
+            fi
+
             DM_DEV=""
             MNT_OPTS="rw,noatime"
             if [ "${'$'}ENC_ACTIVE" = "1" ] && [ -x "${'$'}DM_BIN" ]; then
@@ -849,62 +882,121 @@ object PortalFolderManager {
                 fi
             fi
 
-            is_fuse_base() {
-                PID="${'$'}1"
-                BASE="${'$'}2"
-                awk -v base="${'$'}BASE" '
+            HOST_BASES=""
+            for BASE in /mnt/pass_through/0/emulated /mnt/runtime/default/emulated /mnt/runtime/read/emulated /mnt/runtime/write/emulated /mnt/runtime/full/emulated /mnt/androidwritable/0/emulated /mnt/installer/0/emulated; do
+                [ -d "${'$'}BASE/0" ] && HOST_BASES="${'$'}HOST_BASES ${'$'}BASE"
+            done
+
+            inspect_pid_mountinfo() {
+                MI_PATH="${'$'}1"
+                awk -v vault="${'$'}VAULT" -v dst_media="${'$'}DST_MEDIA" -v phone_dst="${'$'}PHONE_DST" -v rel="${'$'}REL" -v portal_needle="Hollow_Drive/$PORTAL_SUBDIR_NAME" -v host_bases="${'$'}HOST_BASES" '
+                    BEGIN {
+                        nb = split(host_bases, blist, " ")
+                    }
                     {
                         mp=${'$'}5
-                        if (mp == base) {
-                            for (i=6; i<=NF; i++) {
-                                if (${'$'}i == "-") {
-                                    fs=${'$'}(i+1)
-                                    if (fs == "fuse" || fs == "fuseblk") { found=1 }
-                                }
-                            }
+                        gsub(/\\040/, " ", mp)
+                        rt=${'$'}4
+                        gsub(/\\040/, " ", rt)
+                        fs=""
+                        for (i=6; i<=NF; i++) {
+                            if (${'$'}i == "-") { fs=${'$'}(i+1); break }
+                        }
+                        if (mp == vault) { vault_mnt=1 }
+                        if (mp == "/data/media" || mp == "/data/media/0") { has_media=1 }
+                        if (mp == "/storage/emulated" || mp == "/storage/emulated/0") {
+                            if (index(rt, "Hollow_Drive") > 0 || index(rt, "Drives/") > 0 || index(rt, "empty_ro") > 0) { isolated=1 }
+                            if (fs != "fuse" && fs != "fuseblk") { nonfuse=1 }
+                        }
+                        if (mp == dst_media && index(rt, portal_needle) > 0) { dst_ok=1 }
+                        if (mp == phone_dst && index(rt, portal_needle) > 0) { phone_ok=1 }
+                        for (k=1; k<=nb; k++) {
+                            b=blist[k]
+                            if (mp == b && (fs == "fuse" || fs == "fuseblk")) { fuse_b[k]=1 }
+                            if (mp == (b "/0/" rel) && index(rt, portal_needle) > 0) { bound_b[k]=1 }
                         }
                     }
-                    END { exit(found ? 0 : 1) }
-                ' "/proc/${'$'}PID/mountinfo" 2>/dev/null
+                    END {
+                        if (isolated) { print "ISOLATED"; exit }
+                        ntype = nonfuse ? "PASSTHROUGH" : (has_media ? "MEDIA" : "OTHER")
+                        out = ntype " " (vault_mnt ? "1" : "0") " " (dst_ok ? "1" : "0") " " (phone_ok ? "1" : "0")
+                        for (k=1; k<=nb; k++) {
+                            if (!fuse_b[k] && !bound_b[k]) {
+                                out = out " " blist[k]
+                            }
+                        }
+                        print out
+                    }
+                ' "${'$'}MI_PATH" 2>/dev/null || echo "OTHER 0 0 0"
             }
 
-            bind_target_in_pid() {
-                PID="${'$'}1"
-                TP="${'$'}2"
-                [ -d "${'$'}TP" ] || nsenter -t "${'$'}PID" -m -- test -d "${'$'}TP" 2>/dev/null || return 0
-                CUR=${'$'}(nsenter -t "${'$'}PID" -m -- stat -L -c '%d:%i' "${'$'}TP" 2>/dev/null || echo '')
-                [ "${'$'}CUR" = "${'$'}SRC_STAT" ] && return 0
-                nsenter -t "${'$'}PID" -m -- mount --bind "${'$'}SRC" "${'$'}TP" 2>/dev/null || return 1
-                return 0
+            apply_portal_in_pid_batch() {
+                TARGET_PID="${'$'}1"
+                NEED_VAULT="${'$'}2"
+                NEED_DST="${'$'}3"
+                NEED_PHONE="${'$'}4"
+                shift 4
+                EXTRA_BASES="${'$'}*"
+
+                # Fast exit: if everything is already verified mounted in mountinfo, zero nsenter calls needed
+                if [ "${'$'}NEED_VAULT" = "0" ] && [ "${'$'}NEED_DST" = "0" ] && [ "${'$'}NEED_PHONE" = "0" ] && [ -z "${'$'}EXTRA_BASES" ]; then
+                    return 0
+                fi
+
+                nsenter -t "${'$'}TARGET_PID" -m -- sh -c '
+                    SRC="${'$'}1"; SRC_STAT="${'$'}2"; VAULT="${'$'}3"; MARKER="${'$'}4"
+                    DM_DEV="${'$'}5"; MNT_OPTS="${'$'}6"; ENC_ACTIVE="${'$'}7"
+                    DST_MEDIA="${'$'}8"; PHONE_DST="${'$'}9"; REL="${'$'}{10}"
+                    NEED_VAULT="${'$'}{11}"; NEED_DST="${'$'}{12}"; NEED_PHONE="${'$'}{13}"
+                    shift 13
+                    if [ "${'$'}ENC_ACTIVE" = "1" ] && [ "${'$'}NEED_VAULT" = "1" ] && [ -b "${'$'}DM_DEV" ]; then
+                        if [ ! -f "${'$'}VAULT/${'$'}MARKER" ]; then
+                            mount -t ext4 -o "${'$'}MNT_OPTS" "${'$'}DM_DEV" "${'$'}VAULT" 2>/dev/null || true
+                        fi
+                    fi
+                    if [ "${'$'}NEED_DST" = "1" ] && [ -d "${'$'}DST_MEDIA" ]; then
+                        CUR=${'$'}(stat -L -c "%d:%i" "${'$'}DST_MEDIA" 2>/dev/null || echo "")
+                        [ "${'$'}CUR" = "${'$'}SRC_STAT" ] || mount --bind "${'$'}SRC" "${'$'}DST_MEDIA" 2>/dev/null || true
+                    fi
+                    if [ "${'$'}NEED_PHONE" = "1" ]; then
+                        [ -d "${'$'}PHONE_DST" ] || mkdir -p "${'$'}PHONE_DST" 2>/dev/null || true
+                        CUR=${'$'}(stat -L -c "%d:%i" "${'$'}PHONE_DST" 2>/dev/null || echo "")
+                        [ "${'$'}CUR" = "${'$'}SRC_STAT" ] || mount --bind "${'$'}SRC" "${'$'}PHONE_DST" 2>/dev/null || true
+                    fi
+                    for B in "${'$'}@"; do
+                        [ -n "${'$'}B" ] || continue
+                        TP="${'$'}B/0/${'$'}REL"
+                        [ -d "${'$'}TP" ] || mkdir -p "${'$'}TP" 2>/dev/null || true
+                        CUR=${'$'}(stat -L -c "%d:%i" "${'$'}TP" 2>/dev/null || echo "")
+                        [ "${'$'}CUR" = "${'$'}SRC_STAT" ] || mount --bind "${'$'}SRC" "${'$'}TP" 2>/dev/null || true
+                    done
+                ' _ "${'$'}SRC" "${'$'}SRC_STAT" "${'$'}VAULT" "${'$'}MARKER" "${'$'}DM_DEV" "${'$'}MNT_OPTS" "${'$'}ENC_ACTIVE" "${'$'}DST_MEDIA" "${'$'}PHONE_DST" "${'$'}REL" "${'$'}NEED_VAULT" "${'$'}NEED_DST" "${'$'}NEED_PHONE" ${'$'}EXTRA_BASES 2>/dev/null || true
             }
 
             mount_portal_in_pid() {
                 PID="${'$'}1"
+                FORCE_CHECK="${'$'}{2:-0}"
                 [ -d "/proc/${'$'}PID" ] || return 0
-
-                # If encrypted vault is active, ensure DM_DEV is mounted at VAULT inside TARGET_PID first
-                if [ "${'$'}ENC_ACTIVE" = "1" ] && [ -b "${'$'}DM_DEV" ]; then
-                    if ! nsenter -t "${'$'}PID" -m -- test -f "${'$'}VAULT/${'$'}MARKER" 2>/dev/null; then
-                        nsenter -t "${'$'}PID" -m -- mount -t ext4 -o "${'$'}MNT_OPTS" "${'$'}DM_DEV" "${'$'}VAULT" 2>/dev/null || true
-                    fi
+                INFO=${'$'}(inspect_pid_mountinfo "/proc/${'$'}PID/mountinfo")
+                set -- ${'$'}INFO
+                NTYPE="${'$'}1"; HAS_V="${'$'}2"; HAS_D="${'$'}3"; HAS_P="${'$'}4"
+                [ "${'$'}NTYPE" = "ISOLATED" ] && return 0
+                if [ "${'$'}FORCE_CHECK" = "0" ] && [ "${'$'}NTYPE" != "PASSTHROUGH" ] && [ "${'$'}NTYPE" != "MEDIA" ]; then
+                    return 0
                 fi
-
-                bind_target_in_pid "${'$'}PID" "${'$'}DST_MEDIA" || true
-
-                # Also bind lower pass-through / runtime directories when they are NOT FUSE mounts
-                for BASE in /mnt/pass_through/0/emulated /mnt/runtime/default/emulated /mnt/runtime/read/emulated /mnt/runtime/write/emulated /mnt/runtime/full/emulated /mnt/androidwritable/0/emulated /mnt/installer/0/emulated; do
-                    if [ -d "${'$'}BASE/0" ] && ! is_fuse_base "${'$'}PID" "${'$'}BASE"; then
-                        TP="${'$'}BASE/0/${'$'}REL"
-                        if ! nsenter -t "${'$'}PID" -m -- test -d "${'$'}TP" 2>/dev/null; then
-                            nsenter -t "${'$'}PID" -m -- mkdir -p "${'$'}TP" 2>/dev/null || true
-                        fi
-                        bind_target_in_pid "${'$'}PID" "${'$'}TP" || true
-                    fi
-                done
+                shift 4 || true
+                EXTRAS="${'$'}*"
+                NEED_V=0; [ "${'$'}ENC_ACTIVE" = "1" ] && [ "${'$'}HAS_V" != "1" ] && NEED_V=1
+                NEED_D=0; [ "${'$'}HAS_D" != "1" ] && NEED_D=1
+                NEED_P=0; [ "${'$'}NTYPE" = "PASSTHROUGH" ] && [ "${'$'}HAS_P" != "1" ] && NEED_P=1
+                if [ "${'$'}FORCE_CHECK" = "1" ]; then
+                    NEED_D=1
+                fi
+                apply_portal_in_pid_batch "${'$'}PID" "${'$'}NEED_V" "${'$'}NEED_D" "${'$'}NEED_P" ${'$'}EXTRAS
             }
 
             # 4. Mount in PID 1 FIRST so master:N propagation handles child namespaces cleanly
-            mount_portal_in_pid 1
+            mount_portal_in_pid 1 1
 
             # 5. Mount explicitly into MediaProvider FUSE daemon, vold, installd, zygote, USAP, and HollowMount
             DAEMON_PIDS=${'$'}(pidof com.android.providers.media.module com.google.android.providers.media.module android.process.media vold installd zygote64 zygote usap64 usap32 2>/dev/null || true)
@@ -917,11 +1009,11 @@ object PortalFolderManager {
                     case " ${'$'}SEEN_NS " in *" ${'$'}NS "*) continue ;; esac
                     SEEN_NS="${'$'}SEEN_NS ${'$'}NS"
                 fi
-                mount_portal_in_pid "${'$'}P"
+                mount_portal_in_pid "${'$'}P" 1
             done
 
             # 6. Pre-filter /proc mountinfo in one fast grep pass so we skip kernel threads & native daemons,
-            #    then mount only into unique running non-isolated app namespaces.
+            #    then inspect each unique namespace with ONE awk pass and zero nsenter calls when already propagated.
             CANDIDATE_MIS=${'$'}(grep -lE ' (/data/media|/storage/emulated)' /proc/[0-9]*/mountinfo 2>/dev/null || true)
             for MI in ${'$'}CANDIDATE_MIS; do
                 P="${'$'}{MI#/proc/}"
@@ -932,38 +1024,7 @@ object PortalFolderManager {
                     case " ${'$'}SEEN_NS " in *" ${'$'}NS "*) continue ;; esac
                     SEEN_NS="${'$'}SEEN_NS ${'$'}NS"
                 fi
-                NS_TYPE=${'$'}(awk '
-                    {
-                        mp=${'$'}5
-                        if (mp == "/data/media" || mp == "/data/media/0") {
-                            has_media=1
-                        }
-                        if (mp == "/storage/emulated" || mp == "/storage/emulated/0") {
-                            for (i=6; i<=NF; i++) {
-                                if (${'$'}i == "-") {
-                                    fs=${'$'}(i+1); rt=${'$'}4
-                                    if (index(rt, "Hollow_Drive") > 0 || index(rt, "Drives/") > 0 || index(rt, "empty_ro") > 0) { isolated=1 }
-                                    if (fs != "fuse" && fs != "fuseblk") { nonfuse=1 }
-                                }
-                            }
-                        }
-                    }
-                    END {
-                        if (isolated) print "ISOLATED"
-                        else if (nonfuse) print "PASSTHROUGH"
-                        else if (has_media) print "MEDIA"
-                        else print "OTHER"
-                    }
-                ' "${'$'}MI" 2>/dev/null || echo "OTHER")
-                if [ "${'$'}NS_TYPE" = "PASSTHROUGH" ] || [ "${'$'}NS_TYPE" = "MEDIA" ]; then
-                    mount_portal_in_pid "${'$'}P"
-                    if [ "${'$'}NS_TYPE" = "PASSTHROUGH" ]; then
-                        if ! nsenter -t "${'$'}P" -m -- test -d "${'$'}PHONE_DST" 2>/dev/null; then
-                            nsenter -t "${'$'}P" -m -- mkdir -p "${'$'}PHONE_DST" 2>/dev/null || true
-                        fi
-                        bind_target_in_pid "${'$'}P" "${'$'}PHONE_DST" || true
-                    fi
-                fi
+                mount_portal_in_pid "${'$'}P" 0
             done
 
             # 7. Verify mount in PID 1 and MediaProvider points strictly to SRC (Hollow_Drive/Portal), never DRIVE_ROOT
@@ -982,7 +1043,7 @@ object PortalFolderManager {
                 fi
             fi
 
-            echo "PORTAL_MOUNTED_OK:${'$'}SRC_STAT"
+            echo "PORTAL_MOUNTED_OK:${'$'}SRC_STAT ENGINE=FALLBACK"
         """.trimIndent()
 
         val res = runCatching { MountManager.runAsRoot(script, timeoutSeconds = 20L) }
@@ -992,11 +1053,21 @@ object PortalFolderManager {
             val errLines = res.output.lines().map { it.trim() }.filter { it.isNotBlank() }
             val errMsg = if (errLines.isNotEmpty()) errLines.takeLast(2).joinToString(" | ")
             else "Failed to mount Portal Folder (exit ${res.exitCode})"
+            MountManager.recordEngineLog(
+                component = "Portal",
+                usingNative = res.output.contains("ENGINE=NATIVE"),
+                detail = "portal-mount failed ($rel): $errMsg"
+            )
             val cur = refreshStatusBlocking(context)
             _status.value = cur.copy(isBusy = false, lastError = errMsg)
             return PortalOpResult(false, errMsg)
         }
 
+        MountManager.recordEngineLog(
+            component = "Portal",
+            usingNative = res.output.contains("ENGINE=NATIVE"),
+            detail = "portal-mount active ($phoneDst -> Hollow_Drive/$PORTAL_SUBDIR_NAME)"
+        )
         setLastMountedRel(context, rel)
         refreshMediaStoreForPortal(context, phoneDst, hideFromGallery)
 
@@ -1033,13 +1104,16 @@ object PortalFolderManager {
         val phoneDst = buildPhoneVisiblePath(rel)
         val removeFlag = if (removeEmptyDir) "1" else "0"
 
+        val dmBin = EncryptedVaultManager.resolveDmHelperPath(context)
         val script = """
+            DM_BIN=${shellQuote(dmBin)}
             DRIVE_ROOT=${shellQuote(driveRoot)}
             SRC=${shellQuote(src)}
             REL=${shellQuote(rel)}
             DST_MEDIA=${shellQuote(lowerDst)}
             PHONE_DST=${shellQuote(phoneDst)}
             REMOVE_EMPTY=$removeFlag
+            if [ -e "${'$'}DM_BIN" ]; then chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true; fi
 
             DRIVE_ROOT_STAT=${'$'}(nsenter -t 1 -m -- stat -L -c '%d:%i' "${'$'}DRIVE_ROOT" 2>/dev/null || stat -L -c '%d:%i' "${'$'}DRIVE_ROOT" 2>/dev/null || echo '')
             SRC_STAT=${'$'}(nsenter -t 1 -m -- stat -L -c '%d:%i' "${'$'}SRC" 2>/dev/null || stat -L -c '%d:%i' "${'$'}SRC" 2>/dev/null || echo '')
@@ -1068,10 +1142,15 @@ object PortalFolderManager {
                 umount "${'$'}TP" 2>/dev/null || umount -l "${'$'}TP" 2>/dev/null || true
             }
 
-            for BASE in /data/media/0 /mnt/pass_through/0/emulated/0 /mnt/runtime/default/emulated/0 /mnt/runtime/read/emulated/0 /mnt/runtime/write/emulated/0 /mnt/runtime/full/emulated/0 /mnt/androidwritable/0/emulated/0 /mnt/installer/0/emulated/0 /storage/emulated/0; do
-                TP="${'$'}BASE/${'$'}REL"
-                umount_path_all_ns "${'$'}TP"
-            done
+            if [ -x "${'$'}DM_BIN" ]; then
+                UMNT_NATIVE_OUT=${'$'}("${'$'}DM_BIN" portal-umount "${'$'}REL" 2>/dev/null || true)
+            else
+                UMNT_NATIVE_OUT=""
+                for BASE in /data/media/0 /mnt/pass_through/0/emulated/0 /mnt/runtime/default/emulated/0 /mnt/runtime/read/emulated/0 /mnt/runtime/write/emulated/0 /mnt/runtime/full/emulated/0 /mnt/androidwritable/0/emulated/0 /mnt/installer/0/emulated/0 /storage/emulated/0; do
+                    TP="${'$'}BASE/${'$'}REL"
+                    umount_path_all_ns "${'$'}TP"
+                done
+            fi
 
             AFTER_STAT=${'$'}(nsenter -t 1 -m -- stat -L -c '%d:%i' "${'$'}DST_MEDIA" 2>/dev/null || echo '')
             if [ -n "${'$'}SRC_STAT" ] && [ "${'$'}AFTER_STAT" = "${'$'}SRC_STAT" ]; then
@@ -1097,13 +1176,22 @@ object PortalFolderManager {
                     chmod 0000 "${'$'}DST_MEDIA" 2>/dev/null || true
                 fi
             fi
-            echo "PORTAL_UNMOUNT_OK"
+            case "${'$'}UMNT_NATIVE_OUT" in
+                *ENGINE=NATIVE*) echo "PORTAL_UNMOUNT_OK ENGINE=NATIVE" ;;
+                *) echo "PORTAL_UNMOUNT_OK ENGINE=FALLBACK" ;;
+            esac
         """.trimIndent()
 
         val res = runCatching { MountManager.runAsRoot(script, timeoutSeconds = 12L) }
             .getOrElse { MountManager.ShellResult(1, it.message ?: "Unmount failed", false) }
 
-        return if (res.exitCode == 0 && res.output.contains("PORTAL_UNMOUNT_OK")) {
+        val ok = res.exitCode == 0 && res.output.contains("PORTAL_UNMOUNT_OK")
+        MountManager.recordEngineLog(
+            component = "Portal",
+            usingNative = res.output.contains("ENGINE=NATIVE"),
+            detail = "portal-umount ($rel, ok=$ok)"
+        )
+        return if (ok) {
             PortalOpResult(true, "Portal folder unmounted cleanly.")
         } else {
             PortalOpResult(false, res.output.ifBlank { "Unmount failed (exit ${res.exitCode})" })

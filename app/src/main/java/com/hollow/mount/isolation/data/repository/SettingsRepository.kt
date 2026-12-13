@@ -74,6 +74,12 @@ class SettingsRepository(
     val rootStatus: StateFlow<String> = _rootStatus.asStateFlow()
 
     init {
+        val bufferedEngineLogs = MountManager.attachEngineLogListener { logLine ->
+            appendTerminalLog(logLine)
+        }
+        if (bufferedEngineLogs.isNotEmpty()) {
+            _terminalLogs.update { (bufferedEngineLogs + it).distinct().takeLast(150) }
+        }
         IsolationRuleManager.getActiveBaseFolderName(context)
         ensureMainActivityEnabled()
         refreshDiagnostics()
@@ -186,7 +192,7 @@ class SettingsRepository(
         cleanName
     }
 
-    fun refreshDiagnostics() {
+    fun refreshDiagnostics(includePortalStatus: Boolean = true) {
         appScope.launch(Dispatchers.IO) {
             runHollowCatching("SettingsRepository") {
                 val status = com.hollow.mount.isolation.hook.IsoVaultHookBridge.checkStatus(context)
@@ -194,15 +200,18 @@ class SettingsRepository(
                 _systemMounts.value = MountManager.readSystemMounts()
                 _selinuxStatus.value = MountManager.getSelinuxStatus()
                 _isLsposedActive.value = status.isHookActive
-                com.hollow.mount.isolation.mount.PortalFolderManager.refreshStatusBlocking(context)
+                if (includePortalStatus) {
+                    com.hollow.mount.isolation.mount.PortalFolderManager.refreshStatusBlocking(context)
+                }
             }
         }
     }
 
     suspend fun checkRoot(): Boolean = withContext(Dispatchers.IO) {
         _rootStatus.value = "Checking..."
+        val dmBin = com.hollow.mount.isolation.mount.EncryptedVaultManager.resolveDmHelperPath(context)
         val diag = runHollowCatching("SettingsRepository") {
-            MountManager.getDetailedRootDiagnostics()
+            MountManager.getDetailedRootDiagnostics(dmBin)
         }.getOrNull()
         val granted = diag?.isRootAvailable ?: false
         _rootStatus.value = if (granted) "Root UID 0 verified (${diag?.suVersion})" else "No root access"

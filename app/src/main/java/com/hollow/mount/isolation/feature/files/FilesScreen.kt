@@ -337,13 +337,15 @@ private fun GoogleFilesBrowseHome(
     val vaultFiles by isoViewModel.vaultFiles.collectAsState()
     val totalEncryptedBytes by isoViewModel.totalEncryptedBytes.collectAsState()
     val notice by fmViewModel.notice.collectAsState()
+    val vaultState by com.hollow.mount.isolation.mount.EncryptedVaultManager.state.collectAsState()
+    val mountEpoch by com.hollow.mount.isolation.mount.RootStorageShield.mountEpoch.collectAsState()
     val breakdown = uiState.storageBreakdown
     val totalTrashBytes = remember(trashItems) { trashItems.sumOf { it.sizeBytes } }
 
     var searchQuery by remember { mutableStateOf("") }
     var showHomeNewMenu by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(vaultState.isMounted, mountEpoch) {
         fmViewModel.refreshStorageBreakdown()
     }
 

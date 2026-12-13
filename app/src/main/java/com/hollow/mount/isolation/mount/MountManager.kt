@@ -3,6 +3,7 @@ package com.hollow.mount.isolation.mount
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import android.util.Log
 import java.io.BufferedReader
 import com.hollow.mount.isolation.crypto.AesVaultCipher
 import java.io.File
@@ -47,6 +48,31 @@ object MountManager {
     internal const val LONG_TIMEOUT_SECONDS = 600L
 
     private val locks = ConcurrentHashMap<String, Any>()
+    private val engineLogLock = Any()
+    private val engineLogBuffer = ArrayDeque<String>()
+    @Volatile
+    private var engineLogListener: ((String) -> Unit)? = null
+
+    fun recordEngineLog(component: String, usingNative: Boolean, detail: String) {
+        val mode = if (usingNative) "NATIVE" else "FALLBACK"
+        val stamp = android.text.format.DateFormat.format("HH:mm:ss", System.currentTimeMillis())
+        val line = "[$component] Engine=$mode — $detail"
+        Log.i("HollowEngine", line)
+        val stamped = "[$stamp] $line"
+        val listener = synchronized(engineLogLock) {
+            if (engineLogBuffer.size >= 80) engineLogBuffer.removeFirst()
+            engineLogBuffer.addLast(stamped)
+            engineLogListener
+        }
+        listener?.invoke(line)
+    }
+
+    fun attachEngineLogListener(listener: (String) -> Unit): List<String> {
+        return synchronized(engineLogLock) {
+            engineLogListener = listener
+            engineLogBuffer.toList()
+        }
+    }
 
     /** Every attach / detach / seal / unseal / purge of one app runs under this lock. */
     private fun lockFor(packageName: String): Any = locks.getOrPut(packageName) { Any() }
@@ -118,23 +144,54 @@ object MountManager {
         val selinuxMode: String,
         val suVersion: String,
         val nsenterSupported: Boolean,
+        val nativeEngineAvailable: Boolean,
         val activeMountsCount: Int,
         val details: String
     )
 
-    fun getDetailedRootDiagnostics(): DetailedRootDiagnostics {
-        val rootOk = isRootAvailable()
+    fun getDetailedRootDiagnostics(dmBinPath: String? = null): DetailedRootDiagnostics {
+        val quotedBin = dmBinPath.orEmpty().replace("'", "'\"'\"'")
+        val probeScript = """
+            DM_BIN='$quotedBin'
+            UID_VAL=${'$'}(id -u 2>/dev/null || echo '')
+            SU_VER=${'$'}(su -v 2>/dev/null || su --version 2>/dev/null || echo 'standard')
+            NS_OK=0
+            if command -v nsenter >/dev/null 2>&1 || [ -x /system/bin/nsenter ]; then
+                NS_OK=1
+            fi
+            NATIVE_OK=0
+            if [ -n "${'$'}DM_BIN" ] && [ -e "${'$'}DM_BIN" ]; then
+                chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true
+                if [ -x "${'$'}DM_BIN" ]; then
+                    NATIVE_OK=1
+                fi
+            fi
+            echo "UID=${'$'}UID_VAL"
+            echo "SU=${'$'}SU_VER"
+            echo "NS=${'$'}NS_OK"
+            echo "NATIVE=${'$'}NATIVE_OK"
+        """.trimIndent()
+        val res = runAsRoot(probeScript, timeoutSeconds = 8L)
+        val lines = res.output.lines()
+        val rootOk = res.exitCode == 0 && lines.any { it.trim() == "UID=0" }
+        val suVer = lines.firstOrNull { it.startsWith("SU=") }?.removePrefix("SU=")?.trim().orEmpty().ifBlank { "unknown" }
+        val nsenterOk = lines.any { it.trim() == "NS=1" }
+        val nativeOk = lines.any { it.trim() == "NATIVE=1" }
         val selinux = getSelinuxStatus()
-        val suVerResult = runAsRoot("su -v 2>/dev/null || su --version 2>/dev/null || echo 'standard'")
-        val suVer = suVerResult.output.lines().firstOrNull()?.trim() ?: "unknown"
-        val nsenterResult = runAsRoot("which nsenter 2>/dev/null || [ -x /system/bin/nsenter ] && echo 'ok' || echo 'missing'")
-        val nsenterOk = nsenterResult.output.contains("nsenter") || nsenterResult.output.contains("ok")
         val mounts = readSystemMounts()
+
+        val engineSummary = if (nativeOk) {
+            "NATIVE (libhollow_dm.so syscall engine active)"
+        } else {
+            "FALLBACK (shell script mode — native helper missing or not executable)"
+        }
+        Log.i("HollowEngine", "[Startup] Engine=$engineSummary | root=$rootOk su=$suVer nsenter=$nsenterOk")
 
         val details = buildString {
             append("Root: ${if (rootOk) "UID 0 (Available)" else "Not Available"}\n")
             append("SELinux: $selinux\n")
             append("SU binary: $suVer\n")
+            append("Native C engine: $engineSummary\n")
             append("Namespace isolation (nsenter): ${if (nsenterOk) "Supported" else "Missing / Unavailable"}\n")
             append("Active visible mounts: ${mounts.size}")
         }
@@ -144,6 +201,7 @@ object MountManager {
             selinuxMode = selinux,
             suVersion = suVer,
             nsenterSupported = nsenterOk,
+            nativeEngineAvailable = nativeOk,
             activeMountsCount = mounts.size,
             details = details
         )

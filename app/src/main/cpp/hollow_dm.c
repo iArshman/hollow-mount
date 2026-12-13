@@ -18,6 +18,7 @@
  */
 
 #define _GNU_SOURCE
+#include "hollow_dm.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/dm-ioctl.h>
@@ -120,12 +121,12 @@ static int ensure_dm_block_node(uint64_t dm_dev, char *out_path, size_t out_size
 
     snprintf(out_path, out_size, "/dev/block/dm-%u", min_num);
 
-    /* Wait briefly for ueventd to populate /dev/block/dm-<minor> */
-    for (int i = 0; i < 15; i++) {
+    /* Wait briefly for ueventd to populate /dev/block/dm-<minor> before creating node directly */
+    for (int i = 0; i < 3; i++) {
         if (stat(out_path, &st) == 0 && S_ISBLK(st.st_mode)) {
             return 0;
         }
-        usleep(20000);
+        usleep(5000);
     }
 
     /* Directly create /dev/block/dm-<minor> if ueventd did not create it */
@@ -151,7 +152,7 @@ static int ensure_dm_block_node(uint64_t dm_dev, char *out_path, size_t out_size
     return -1;
 }
 
-static int cmd_status(const char *name) {
+int dm_get_status_dev(const char *name, char *out_path, size_t out_size) {
     int fd = open_dm_control();
     if (fd < 0) return 1;
 
@@ -169,14 +170,21 @@ static int cmd_status(const char *name) {
         return 1;
     }
 
-    char dev_path[64];
-    if (ensure_dm_block_node(dm->dev, dev_path, sizeof(dev_path)) < 0) {
+    if (ensure_dm_block_node(dm->dev, out_path, out_size) < 0) {
         close(fd);
         return 1;
     }
-    printf("%s\n", dev_path);
     close(fd);
     return 0;
+}
+
+static int cmd_status(const char *name) {
+    char dev_path[64];
+    int rc = dm_get_status_dev(name, dev_path, sizeof(dev_path));
+    if (rc == 0) {
+        printf("%s\n", dev_path);
+    }
+    return rc;
 }
 
 static int cmd_wipe_key(const char *name) {
@@ -391,6 +399,10 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "verify") == 0) {
         return cmd_verify(argv[2]);
+    }
+    int ns_rc = hollow_ns_dispatch(argc, argv);
+    if (ns_rc >= 0) {
+        return ns_rc;
     }
     fprintf(stderr, "hollow_dm: unknown command '%s'\n", argv[1]);
     return 2;

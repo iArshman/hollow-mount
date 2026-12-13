@@ -15,6 +15,7 @@ import java.io.File
 import java.security.GeneralSecurityException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 data class EncryptedVaultState(
     val isEnabledInSettings: Boolean = false,
@@ -82,6 +83,7 @@ object EncryptedVaultManager {
     private val encryptedEnabledFlag = AtomicBoolean(false)
     private val mountedFlag = AtomicBoolean(false)
     private val hasProbedOnce = AtomicBoolean(false)
+    private val lastLoggedProbeEngine = AtomicReference<String?>(null)
     private val mountedPidsCache = ConcurrentHashMap.newKeySet<Int>()
 
     /** Fast synchronous seed from SharedPreferences during Application.onCreate() (<1ms, no root shell). */
@@ -174,6 +176,12 @@ object EncryptedVaultManager {
                 MY_PID=$myPid
                 MOUNT_ERR=""
 
+                if [ -e "${'$'}DM_BIN" ]; then chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true; fi
+                if [ -x "${'$'}DM_BIN" ]; then
+                    "${'$'}DM_BIN" ns-mount-ext4 "${'$'}MY_PID" "${'$'}DM_DEV" "${'$'}MNT" ${shellQuote(MOUNT_MARKER)} "${'$'}IMG" $pkgPidArgs
+                    return ${'$'}?
+                fi
+
                 # 1. Mount ONCE in PID 1 first: on Android /data is shared in init and slave (master:N)
                 #    in zygote64 & all apps, so this single mount propagates cleanly to every app!
                 if ! detect_existing_mnt_opts; then
@@ -240,9 +248,16 @@ object EncryptedVaultManager {
             unmount_all_namespaces() {
                 MY_SELF_PID=$myPid
 
+                if [ -e "${'$'}DM_BIN" ]; then chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true; fi
+                if [ -x "${'$'}DM_BIN" ]; then
+                    "${'$'}DM_BIN" ns-umount-all "${'$'}MNT" "${'$'}MY_SELF_PID"
+                    return ${'$'}?
+                fi
+
                 # Fast O(1)-fork check: if MNT is not mounted in ANY namespace, return immediately (<10ms)
                 MNT_FILES=${'$'}(grep -l " ${'$'}MNT " /proc/[0-9]*/mounts 2>/dev/null || true)
                 if [ -z "${'$'}MNT_FILES" ]; then
+                    echo "UNMOUNT_OK ENGINE=FALLBACK"
                     return 0
                 fi
 
@@ -286,6 +301,7 @@ object EncryptedVaultManager {
                     nsenter -t "${'$'}P" -m -- umount -l "${'$'}MNT" 2>/dev/null || true
                 done
                 umount "${'$'}MNT" 2>/dev/null || umount -l "${'$'}MNT" 2>/dev/null || true
+                echo "UNMOUNT_OK ENGINE=FALLBACK"
             }
         """.trimIndent()
     }
@@ -429,6 +445,10 @@ object EncryptedVaultManager {
             HDR=${shellQuote(CONTAINER_HDR_PATH)}
             MNT=${shellQuote(mnt)}
             MY_PID=$myPid
+            if [ -e "${'$'}DM_BIN" ]; then chmod 0755 "${'$'}DM_BIN" 2>/dev/null || true; fi
+            if [ -x "${'$'}DM_BIN" ]; then
+                exec "${'$'}DM_BIN" vault-probe "${'$'}DM_NAME" "${'$'}IMG" "${'$'}HDR" "${'$'}MNT" "${'$'}MY_PID"
+            fi
             HAS_IMG=0; [ -f "${'$'}IMG" ] && HAS_IMG=1
             HAS_HDR=0; [ -f "${'$'}HDR" ] && HAS_HDR=1
             IS_MNT_SELF=0
@@ -470,12 +490,13 @@ object EncryptedVaultManager {
             fi
             FILES_BYTES=0
             if [ "${'$'}IS_MNT_SELF" = "1" ]; then
-                # O(1) instant superblock usage via df -k (never walks directory trees or times out)
-                F_KB=${'$'}(nsenter -t "${'$'}MY_PID" -m -- df -k "${'$'}MNT" 2>/dev/null | tail -n1 | tr -s ' ' | cut -d' ' -f3 || echo 0)
+                # O(1) instant superblock usage via POSIX df -Pk (handles wrapped device lines safely)
+                DF_OUT=${'$'}(nsenter -t "${'$'}MY_PID" -m -- df -Pk "${'$'}MNT" 2>/dev/null || nsenter -t "${'$'}MY_PID" -m -- df -k "${'$'}MNT" 2>/dev/null || true)
+                F_KB=${'$'}(printf '%s\n' "${'$'}DF_OUT" | awk '${'$'}NF ~ /^\// && NF>=5 {print ${'$'}(NF-3); exit}')
                 case "${'$'}F_KB" in ''|*[!0-9]*) F_KB=0 ;; esac
                 FILES_BYTES=${'$'}((F_KB * 1024))
             fi
-            echo "IMG=${'$'}HAS_IMG HDR=${'$'}HAS_HDR MNT=${'$'}IS_MNT_SELF PHYS=${'$'}PHYS FILES=${'$'}FILES_BYTES"
+            echo "IMG=${'$'}HAS_IMG HDR=${'$'}HAS_HDR MNT=${'$'}IS_MNT_SELF PHYS=${'$'}PHYS FILES=${'$'}FILES_BYTES ENGINE=FALLBACK"
         """.trimIndent()
 
         val res = try {
@@ -500,6 +521,21 @@ object EncryptedVaultManager {
                 physBytes = m.groupValues[4].toLongOrNull() ?: 0L
                 filesBytes = m.groupValues.getOrNull(5)?.toLongOrNull() ?: 0L
             }
+            val usedNative = line.contains("ENGINE=NATIVE")
+            val modeKey = if (usedNative) "NATIVE" else "FALLBACK"
+            if (lastLoggedProbeEngine.getAndSet(modeKey) != modeKey) {
+                MountManager.recordEngineLog(
+                    component = "Vault",
+                    usingNative = usedNative,
+                    detail = "vault-probe (mounted=$isMounted, files=${filesBytes}B, phys=${physBytes}B)"
+                )
+            }
+        }
+        if (isMounted && filesBytes <= 0L) {
+            filesBytes = runCatching {
+                val st = android.os.StatFs(mnt)
+                (st.totalBytes - st.availableBytes).coerceAtLeast(0L)
+            }.getOrDefault(0L)
         }
 
         val effectiveEnabled = settings.encryptedContainerEnabled || (hasImg && hasHdr) || isMounted
@@ -1082,14 +1118,20 @@ object EncryptedVaultManager {
         val unsealed = EncryptedVaultHeader.loadKeystoreSlotWithProfile(context)
             ?: return EncryptedVaultOpResult(false, "Hardware Keystore slot missing — enter Recovery Passphrase.")
 
+        _state.value = _state.value.copy(isBusy = true, lastError = null, lastStatus = "Unlocking container...")
         return try {
             val res = mountContainerWithKeyLocked(context, unsealed.masterKey, unsealed.profile, isolatedPackages)
             if (res.success) {
                 EncryptedVaultHeader.setManuallyLocked(context, false)
             } else {
+                _state.value = _state.value.copy(isBusy = false, lastError = res.message)
                 refreshState(context)
             }
             res
+        } catch (t: Throwable) {
+            val msg = t.message ?: "Unlock failed"
+            _state.value = _state.value.copy(isBusy = false, lastError = msg)
+            EncryptedVaultOpResult(false, msg)
         } finally {
             unsealed.masterKey.fill(0)
         }
@@ -1186,6 +1228,11 @@ object EncryptedVaultManager {
 
         val res = MountManager.runAsRoot(lockScript, timeoutSeconds = 15L)
         val unmountedOk = res.exitCode == 0 && (res.output.contains("LOCKED_OK") || res.output.contains("LOCKED_WARN:"))
+        MountManager.recordEngineLog(
+            component = "Vault",
+            usingNative = res.output.contains("ENGINE=NATIVE"),
+            detail = "ns-umount-all lock (ok=$unmountedOk)"
+        )
         if (unmountedOk) {
             if (requirePinNextUnlock) {
                 EncryptedVaultHeader.clearBootSessionAuthenticated(context)
@@ -1530,6 +1577,7 @@ object EncryptedVaultManager {
             MNT=${shellQuote(mnt)}
             DM_NAME=${shellQuote(DM_NAME)}
             DM_DEV=${shellQuote(dmDev)}
+            MY_PID=$myPid
 
             ${mountAllNamespacesShellHelper(myPid, cleanPkgs)}
 
@@ -1540,15 +1588,23 @@ object EncryptedVaultManager {
 
             MNT_OUT=${'$'}(mount_all_namespaces 2>&1)
             if [ ${'$'}? -eq 0 ]; then
-                PHYS=0
-                if [ -f "${'$'}IMG" ]; then
-                    BLOCKS=${'$'}(stat -c %b "${'$'}IMG" 2>/dev/null || echo 0)
-                    PHYS=${'$'}((BLOCKS * 512))
-                fi
-                F_KB=${'$'}(nsenter -t "${'$'}MY_PID" -m -- df -k "${'$'}MNT" 2>/dev/null | tail -n1 | tr -s ' ' | cut -d' ' -f3 || echo 0)
-                case "${'$'}F_KB" in ''|*[!0-9]*) F_KB=0 ;; esac
-                FILES_BYTES=${'$'}((F_KB * 1024))
-                echo "MOUNTED_OK:${'$'}DM_DEV PHYS=${'$'}PHYS FILES=${'$'}FILES_BYTES"
+                case "${'$'}MNT_OUT" in
+                    MOUNTED_OK:*)
+                        printf '%s\n' "${'$'}MNT_OUT" | grep 'MOUNTED_OK:' | tail -n1
+                        ;;
+                    *)
+                        PHYS=0
+                        if [ -f "${'$'}IMG" ]; then
+                            BLOCKS=${'$'}(stat -c %b "${'$'}IMG" 2>/dev/null || echo 0)
+                            PHYS=${'$'}((BLOCKS * 512))
+                        fi
+                        DF_OUT=${'$'}(nsenter -t "${'$'}MY_PID" -m -- df -Pk "${'$'}MNT" 2>/dev/null || nsenter -t "${'$'}MY_PID" -m -- df -k "${'$'}MNT" 2>/dev/null || true)
+                        F_KB=${'$'}(printf '%s\n' "${'$'}DF_OUT" | awk '${'$'}NF ~ /^\// && NF>=5 {print ${'$'}(NF-3); exit}')
+                        case "${'$'}F_KB" in ''|*[!0-9]*) F_KB=0 ;; esac
+                        FILES_BYTES=${'$'}((F_KB * 1024))
+                        echo "MOUNTED_OK:${'$'}DM_DEV PHYS=${'$'}PHYS FILES=${'$'}FILES_BYTES ENGINE=FALLBACK"
+                        ;;
+                esac
             else
                 "${'$'}DM_BIN" remove "${'$'}DM_NAME" 2>/dev/null || true
                 for L in ${'$'}((losetup -j "${'$'}IMG" 2>/dev/null || losetup -a 2>/dev/null | grep -F "${'$'}IMG" || true) | cut -d: -f1); do
@@ -1566,13 +1622,29 @@ object EncryptedVaultManager {
         if (res.exitCode != 0 || !res.output.contains("MOUNTED_OK:")) {
             val errLines = res.output.lines().map { it.trim() }.filter { it.isNotBlank() }
             val err = if (errLines.isNotEmpty()) errLines.takeLast(3).joinToString(" | ") else "Mount failed (exit ${res.exitCode})"
+            MountManager.recordEngineLog(
+                component = "Vault",
+                usingNative = res.output.contains("ENGINE=NATIVE"),
+                detail = "ns-mount-ext4 failed: $err"
+            )
             return EncryptedVaultOpResult(false, err)
         }
 
         val okLine = res.output.lines().lastOrNull { it.contains("MOUNTED_OK:") }.orEmpty()
+        MountManager.recordEngineLog(
+            component = "Vault",
+            usingNative = okLine.contains("ENGINE=NATIVE"),
+            detail = "ns-mount-ext4 unlocked across namespaces ($dmDev)"
+        )
         val statsMatch = Regex("""PHYS=(\d+)\s+FILES=(\d+)""").find(okLine)
         val physBytes = statsMatch?.groupValues?.getOrNull(1)?.toLongOrNull() ?: _state.value.physicalUsedBytes
-        val filesBytes = statsMatch?.groupValues?.getOrNull(2)?.toLongOrNull() ?: _state.value.vaultFilesUsedBytes
+        var filesBytes = statsMatch?.groupValues?.getOrNull(2)?.toLongOrNull() ?: 0L
+        if (filesBytes <= 0L) {
+            filesBytes = runCatching {
+                val st = android.os.StatFs(mnt)
+                (st.totalBytes - st.availableBytes).coerceAtLeast(0L)
+            }.getOrDefault(0L)
+        }
 
         encryptedEnabledFlag.set(true)
         mountedFlag.set(true)

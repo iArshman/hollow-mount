@@ -104,12 +104,14 @@ fun MountTerminalScreen(
             TerminalLogFilter.MOUNTS -> terminalLogs.filter {
                 it.contains("mount", ignoreCase = true) ||
                     it.contains("portal", ignoreCase = true) ||
-                    it.contains("Root", ignoreCase = true)
+                    it.contains("Root", ignoreCase = true) ||
+                    it.contains("Engine=", ignoreCase = true)
             }
             TerminalLogFilter.VAULT -> terminalLogs.filter {
                 it.contains("dm-crypt", ignoreCase = true) ||
                     it.contains("vault", ignoreCase = true) ||
-                    it.contains("seal", ignoreCase = true)
+                    it.contains("seal", ignoreCase = true) ||
+                    it.contains("Engine=", ignoreCase = true)
             }
         }
     }

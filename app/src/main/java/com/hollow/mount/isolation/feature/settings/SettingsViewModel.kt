@@ -118,8 +118,8 @@ class SettingsViewModel(
         }
     }
 
-    fun refreshDiagnostics() {
-        settingsRepository.refreshDiagnostics()
+    fun refreshDiagnostics(includePortalStatus: Boolean = true) {
+        settingsRepository.refreshDiagnostics(includePortalStatus = includePortalStatus)
     }
 
     fun runRootCheck() {
@@ -186,7 +186,7 @@ class SettingsViewModel(
             settingsRepository.syncFromStore()
             settingsRepository.postStatusMessage(res.message)
             settingsRepository.appendTerminalLog("[dm-crypt] ${res.message}")
-            settingsRepository.refreshDiagnostics()
+            settingsRepository.refreshDiagnostics(includePortalStatus = false)
             onComplete(res.success, res.message)
         }
     }
@@ -214,7 +214,7 @@ class SettingsViewModel(
             } else {
                 settingsRepository.syncFromStore()
                 settingsRepository.postStatusMessage(res.message)
-                settingsRepository.refreshDiagnostics()
+                settingsRepository.refreshDiagnostics(includePortalStatus = false)
             }
         }
     }
